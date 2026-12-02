@@ -1,0 +1,16 @@
+JMdict / KANJIDIC 数据版权声明
+================================
+
+本软件「注音」功能内置的日文词表由 JMdict 数据整理而成。
+
+JMdict / KANJIDIC 版权归 Electronic Dictionary Research and Development Group
+(EDRDG, https://www.edrdg.org/) 所有，以 CC BY-SA 4.0 许可发布：
+https://creativecommons.org/licenses/by-sa/4.0/
+
+- 内置轻量词表（resources/dict_light.json.gz）是 JMdict 的衍生数据，
+  同样以 CC BY-SA 4.0 发布。
+- 「下载完整词表」会在用户本机下载 JMdict_e.gz 并生成本地词表文件，
+  该文件同样遵循 CC BY-SA 4.0，仅保存在用户数据目录。
+- 完整的版权与许可文本见 https://www.edrdg.org/edrdg/licence.html
+
+JMdict 数据由 Jim Breen 与众多贡献者维护，特此致谢。

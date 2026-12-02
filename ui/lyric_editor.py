@@ -1,0 +1,1089 @@
+"""歌词编辑页：顶部标签页，每页三个框 —— 原词 / 翻译 / 合成。
+
+命名约定：<模块>.<角色>，例如 LyricEditorPage.OriginalEditor。
+第一页的「原词」是管线输入；其余页（对唱 / 和声 / 自定义）只做编辑辅助。
+"""
+from __future__ import annotations
+
+import re
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QApplication, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
+    QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QSizePolicy,
+    QTabBar, QVBoxLayout, QWidget,
+)
+
+from .theme import C
+from .widgets import Card, Chip, EditorFrame, PillButton, Segmented, button
+
+TS_RE = re.compile(r"^\[(\d{1,2}):(\d{2})(?:[.:](\d{2,3}))?\]")
+HEADER_RE = re.compile(r"^\[(ti|ar|al|by|offset|length|re|ve)\s*:", re.I)
+CREDIT_RE = re.compile(r"^\s*(作词|作詞|作曲|编曲|編曲|混音|母带|母帶|"
+                       r"lyrics?|composer|arranger|mixed\s*by)\s*[:：]", re.I)
+
+
+def _is_header(line: str) -> bool:
+    s = line.strip()
+    return bool(HEADER_RE.match(s) or (TS_RE.match(s) and " - " in s) or CREDIT_RE.match(s))
+
+
+def _content(text: str) -> list[str]:
+    return [l.strip() for l in text.split("\n") if l.strip() and not _is_header(l)]
+
+
+def combine_basic(original: str, translated: str) -> str:
+    a, b = _content(original), _content(translated)
+    out = []
+    for i in range(max(len(a), len(b))):
+        if i < len(a):
+            out.append(a[i])
+        if i < len(b):
+            out.append(b[i])
+    return "\n".join(out)
+
+
+def split_basic(combined: str) -> tuple[str, str]:
+    orig, trans = [], []
+    for i, line in enumerate(_content(combined)):
+        (orig if i % 2 == 0 else trans).append(line)
+    return "\n".join(orig), "\n".join(trans)
+
+
+def clear_timestamps(text: str) -> str:
+    out = []
+    for line in text.split("\n"):
+        s = line.strip()
+        m = TS_RE.match(s)
+        out.append(s[m.end():].strip() if m else s)
+    return "\n".join(out)
+
+
+def count_timestamps(text: str) -> int:
+    return sum(1 for l in text.split("\n") if TS_RE.match(l.strip()))
+
+
+def has_timestamps(text: str) -> bool:
+    return any(TS_RE.match(l.strip()) for l in text.split("\n") if l.strip())
+
+
+def overlay_timestamps(reference: str, target: str) -> str:
+    """按内容行把 reference 的时间戳覆盖到 target；空行/头标签不参与配对。"""
+    ref_lines = [l for l in reference.split("\n") if l.strip() and not _is_header(l)]
+    out = []
+    idx = 0
+    for line in target.split("\n"):
+        s = line.strip()
+        if not s or _is_header(s):
+            out.append(s)
+            continue
+        stamp = ""
+        if idx < len(ref_lines):
+            m = TS_RE.match(ref_lines[idx])
+            if m:
+                stamp = m.group(0)
+        idx += 1
+        body = TS_RE.sub("", s).strip()
+        out.append(f"{stamp}{body}" if stamp else body)
+    return "\n".join(out)
+
+
+class NameDialog(QDialog):
+    """通用命名对话框（重命名标签页等）。"""
+
+    def __init__(self, parent, title: str, hint: str, initial: str = ""):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setModal(True)
+        self.resize(400, 230)
+        self._drag = None
+        self._value: str | None = None
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 16, 16, 16)
+        card = QFrame()
+        card.setObjectName("DialogCard")
+        outer.addWidget(card)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(22, 18, 22, 18)
+        lay.setSpacing(10)
+
+        head = QHBoxLayout()
+        col = QVBoxLayout()
+        col.setSpacing(3)
+        t = QLabel(title)
+        t.setObjectName("DialogTitle")
+        h = QLabel(hint)
+        h.setObjectName("DialogHint")
+        h.setWordWrap(True)
+        col.addWidget(t)
+        col.addWidget(h)
+        head.addLayout(col, 1)
+        close = button("✕", "Ghost")
+        close.setFixedSize(30, 30)
+        close.clicked.connect(self.reject)
+        head.addWidget(close, 0, Qt.AlignTop)
+        lay.addLayout(head)
+
+        self.edit = QLineEdit(initial)
+        self.edit.selectAll()
+        lay.addWidget(self.edit)
+
+        foot = QHBoxLayout()
+        foot.addStretch(1)
+        cancel = button("取消", "Secondary")
+        ok = button("确定", "Primary")
+        foot.addWidget(cancel)
+        foot.addWidget(ok)
+        lay.addLayout(foot)
+        cancel.clicked.connect(self.reject)
+        ok.clicked.connect(self._accept)
+        self.edit.returnPressed.connect(self._accept)
+        self._center_on_parent()
+
+    def _accept(self) -> None:
+        value = self.edit.text().strip()
+        if not value:
+            self.edit.setFocus()
+            return
+        self._value = value
+        self.accept()
+
+    def value(self) -> str | None:
+        return self._value
+
+    def _center_on_parent(self) -> None:
+        parent = self.parentWidget()
+        if parent is not None:
+            geo = parent.window().geometry()
+            self.move(geo.center().x() - self.width() // 2,
+                      geo.center().y() - self.height() // 2)
+
+    def mousePressEvent(self, e):  # noqa: N802
+        if e.button() == Qt.LeftButton:
+            self._drag = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, e):  # noqa: N802
+        if self._drag is not None and e.buttons() & Qt.LeftButton:
+            self.move(e.globalPosition().toPoint() - self._drag)
+
+    def mouseReleaseEvent(self, e):  # noqa: N802
+        self._drag = None
+
+
+class ImportModeDialog(QDialog):
+    """导入文件时询问：单语 → 原词；双语 → 合成。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setModal(True)
+        self.resize(420, 260)
+        self.choice: str | None = None
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 16, 16, 16)
+        card = QFrame()
+        card.setObjectName("DialogCard")
+        outer.addWidget(card)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(22, 18, 22, 18)
+        lay.setSpacing(12)
+
+        t = QLabel("导入方式")
+        t.setObjectName("DialogTitle")
+        h = QLabel("单语歌词直接进「原词」；双语歌词（原词+翻译交叉）进「合成」。")
+        h.setObjectName("DialogHint")
+        h.setWordWrap(True)
+        lay.addWidget(t)
+        lay.addWidget(h)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        single = button("单语（原词）", "Secondary")
+        dual = button("双语（合成）", "Primary")
+        single.clicked.connect(lambda: self._pick("single"))
+        dual.clicked.connect(lambda: self._pick("dual"))
+        row.addWidget(single)
+        row.addWidget(dual)
+        lay.addLayout(row)
+        lay.addStretch(1)
+
+        foot = QHBoxLayout()
+        foot.addStretch(1)
+        cancel = button("取消", "Secondary")
+        cancel.clicked.connect(self.reject)
+        foot.addWidget(cancel)
+        lay.addLayout(foot)
+        self._center_on_parent()
+
+    def _pick(self, choice: str) -> None:
+        self.choice = choice
+        self.accept()
+
+    def _center_on_parent(self) -> None:
+        parent = self.parentWidget()
+        if parent is not None:
+            geo = parent.window().geometry()
+            self.move(geo.center().x() - self.width() // 2,
+                      geo.center().y() - self.height() // 2)
+
+    def mousePressEvent(self, e):  # noqa: N802
+        if e.button() == Qt.LeftButton:
+            self._drag = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, e):  # noqa: N802
+        if hasattr(self, "_drag") and self._drag is not None and e.buttons() & Qt.LeftButton:
+            self.move(e.globalPosition().toPoint() - self._drag)
+
+    def mouseReleaseEvent(self, e):  # noqa: N802
+        self._drag = None
+
+
+class ChoiceDialog(QDialog):
+    """只给选项按钮的对话框（覆盖方向 / 清除目标）。"""
+
+    def __init__(self, parent, title: str, hint: str, options: list[str]):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setModal(True)
+        self.resize(440, 250)
+        self.choice: str | None = None
+        self._drag = None
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 16, 16, 16)
+        card = QFrame()
+        card.setObjectName("DialogCard")
+        outer.addWidget(card)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(22, 18, 22, 18)
+        lay.setSpacing(12)
+
+        head = QHBoxLayout()
+        col = QVBoxLayout()
+        col.setSpacing(3)
+        t = QLabel(title)
+        t.setObjectName("DialogTitle")
+        h = QLabel(hint)
+        h.setObjectName("DialogHint")
+        h.setWordWrap(True)
+        col.addWidget(t)
+        col.addWidget(h)
+        head.addLayout(col, 1)
+        close = button("✕", "Ghost")
+        close.setFixedSize(30, 30)
+        close.clicked.connect(self.reject)
+        head.addWidget(close, 0, Qt.AlignTop)
+        lay.addLayout(head)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(8)
+        for i, opt in enumerate(options):
+            btn = button(opt, "Secondary")
+            btn.clicked.connect(lambda _=False, o=opt: self._pick(o))
+            grid.addWidget(btn, i // 2, i % 2)
+        for col_i in range(2):
+            grid.setColumnStretch(col_i, 1)
+        lay.addLayout(grid)
+        lay.addStretch(1)
+
+        foot = QHBoxLayout()
+        foot.addStretch(1)
+        cancel = button("取消", "Secondary")
+        cancel.clicked.connect(self.reject)
+        foot.addWidget(cancel)
+        lay.addLayout(foot)
+        self._center_on_parent()
+
+    def _pick(self, choice: str) -> None:
+        self.choice = choice
+        self.accept()
+
+    def _center_on_parent(self) -> None:
+        parent = self.parentWidget()
+        if parent is not None:
+            geo = parent.window().geometry()
+            self.move(geo.center().x() - self.width() // 2,
+                      geo.center().y() - self.height() // 2)
+
+    def mousePressEvent(self, e):  # noqa: N802
+        if e.button() == Qt.LeftButton:
+            self._drag = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, e):  # noqa: N802
+        if getattr(self, "_drag", None) is not None and e.buttons() & Qt.LeftButton:
+            self.move(e.globalPosition().toPoint() - self._drag)
+
+    def mouseReleaseEvent(self, e):  # noqa: N802
+        self._drag = None
+
+
+class EffectiveLinesDialog(QDialog):
+    """列出会进入管线的有效行。"""
+
+    def __init__(self, parent, rows: list[dict]):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setModal(True)
+        self.resize(620, 520)
+        self._drag = None
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 16, 16, 16)
+        card = QFrame()
+        card.setObjectName("DialogCard")
+        outer.addWidget(card)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(22, 18, 22, 18)
+        lay.setSpacing(10)
+
+        head = QHBoxLayout()
+        col = QVBoxLayout()
+        col.setSpacing(3)
+        t = QLabel("有效行")
+        t.setObjectName("DialogTitle")
+        h = QLabel(f"共 {len(rows)} 行（不含空行、头标签、只有时间戳的行）")
+        h.setObjectName("DialogHint")
+        col.addWidget(t)
+        col.addWidget(h)
+        head.addLayout(col, 1)
+        close = button("✕", "Ghost")
+        close.setFixedSize(30, 30)
+        close.clicked.connect(self.reject)
+        head.addWidget(close, 0, Qt.AlignTop)
+        lay.addLayout(head)
+
+        view = QPlainTextEdit()
+        view.setReadOnly(True)
+        view.setObjectName("Mono")
+        lines = []
+        for i, item in enumerate(rows, 1):
+            stamp = ""
+            if item.get("t") is not None:
+                ms = int(item["t"])
+                stamp = f"[{ms // 60000:02d}:{ms % 60000 // 1000:02d}.{ms % 1000 // 10:02d}]"
+            lines.append(f"{i:>3}  {stamp:<11}{item.get('text', '')}")
+        view.setPlainText("\n".join(lines))
+        lay.addWidget(view, 1)
+
+        foot = QHBoxLayout()
+        foot.addStretch(1)
+        ok = button("确认", "Primary")
+        ok.clicked.connect(self.accept)
+        foot.addWidget(ok)
+        lay.addLayout(foot)
+        self._center_on_parent()
+
+    def _center_on_parent(self) -> None:
+        parent = self.parentWidget()
+        if parent is not None:
+            geo = parent.window().geometry()
+            self.move(geo.center().x() - self.width() // 2,
+                      geo.center().y() - self.height() // 2)
+
+    def mousePressEvent(self, e):  # noqa: N802
+        if e.button() == Qt.LeftButton:
+            self._drag = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, e):  # noqa: N802
+        if getattr(self, "_drag", None) is not None and e.buttons() & Qt.LeftButton:
+            self.move(e.globalPosition().toPoint() - self._drag)
+
+    def mouseReleaseEvent(self, e):  # noqa: N802
+        self._drag = None
+
+
+class AddPageDialog(QDialog):
+    """新增歌词标签页：对唱 / 和声 / 自定义。"""
+
+    PRESETS = ("对唱", "和声")
+
+    def __init__(self, parent=None, existing: list[str] | None = None):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setModal(True)
+        self.resize(420, 300)
+        self._existing = existing or []
+        self._drag = None
+        self._name: str | None = None
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 16, 16, 16)
+        card = QFrame()
+        card.setObjectName("DialogCard")
+        outer.addWidget(card)
+
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(22, 18, 22, 18)
+        lay.setSpacing(12)
+
+        head = QHBoxLayout()
+        col = QVBoxLayout()
+        col.setSpacing(3)
+        t = QLabel("新增歌词页")
+        t.setObjectName("DialogTitle")
+        h = QLabel("每页三个框：原词 / 翻译 / 合成。")
+        h.setObjectName("DialogHint")
+        col.addWidget(t)
+        col.addWidget(h)
+        head.addLayout(col, 1)
+        close = button("✕", "Ghost")
+        close.setFixedSize(30, 30)
+        close.clicked.connect(self.reject)
+        head.addWidget(close, 0, Qt.AlignTop)
+        lay.addLayout(head)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        for name in self.PRESETS:
+            b = button(name, "Secondary")
+            b.clicked.connect(lambda _=False, n=name: self._pick(n))
+            row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
+
+        self.name_edit = QLineEdit()
+        self.name_edit.setPlaceholderText("自定义名字，比如：第二段 / 童声 / 旁白")
+        lay.addWidget(self.name_edit)
+
+        foot = QHBoxLayout()
+        foot.addStretch(1)
+        cancel = button("取消", "Secondary")
+        ok = button("创建", "Primary")
+        foot.addWidget(cancel)
+        foot.addWidget(ok)
+        lay.addLayout(foot)
+        cancel.clicked.connect(self.reject)
+        ok.clicked.connect(lambda: self._pick(self.name_edit.text().strip()))
+        self.name_edit.returnPressed.connect(lambda: self._pick(self.name_edit.text().strip()))
+
+        self._center_on_parent()
+
+    def _center_on_parent(self) -> None:
+        parent = self.parentWidget()
+        if parent is not None:
+            geo = parent.window().geometry()
+            self.move(geo.center().x() - self.width() // 2,
+                      geo.center().y() - self.height() // 2)
+
+    def _pick(self, name: str) -> None:
+        name = (name or "").strip()
+        if not name:
+            self.name_edit.setFocus()
+            return
+        base, n = name, 2
+        while name in self._existing:
+            name = f"{base} {n}"
+            n += 1
+        self._name = name
+        self.accept()
+
+    def selected_name(self) -> str | None:
+        return self._name
+
+    def mousePressEvent(self, e):  # noqa: N802
+        if e.button() == Qt.LeftButton:
+            self._drag = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, e):  # noqa: N802
+        if self._drag is not None and e.buttons() & Qt.LeftButton:
+            self.move(e.globalPosition().toPoint() - self._drag)
+
+    def mouseReleaseEvent(self, e):  # noqa: N802
+        self._drag = None
+
+
+class LyricEditorPage(QWidget):
+    edited = Signal(str)
+    pagesChanged = Signal()
+    sampleRequested = Signal()
+    saveRequested = Signal()
+    nextRequested = Signal()
+    notified = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.pages: list[dict] = []
+        self.page_index = 0
+        self._loading = False
+        self._saved_at = ""
+        self.view_mode = "detail"
+        self._times: dict[str, list[str]] = {}
+        self.language_mode = "bilingual"
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(12)
+
+        root.addWidget(self._build_toolbar())
+        root.addWidget(self._build_lyrics_card(), 1)
+        root.addWidget(self._build_action_card())
+
+        self.set_pages([{"name": "主词", "original": "", "translation": "", "combined": ""}])
+        self.set_stats({}, [])
+    # ------------------------------------------------------------ 构建
+    def _build_toolbar(self) -> Card:
+        card = Card()
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.import_button = button("导入文件", "Secondary")
+        self.sample_button = button("载入示例", "Secondary")
+        self.combine_button = button("合成", "Secondary")
+        self.split_button = button("分解", "Secondary")
+        self.overlay_button = button("覆盖时间轴", "Secondary")
+        self.clear_button = button("清除时间轴", "Secondary")
+        self.convert_button = button("繁简", "Secondary")
+        self.convert_button.setToolTip("只转换当前页的翻译")
+        row.addStretch(1)
+        for b in (self.import_button, self.sample_button, self.combine_button,
+                  self.split_button, self.overlay_button, self.clear_button,
+                  self.convert_button):
+            row.addWidget(b)
+        row.addStretch(1)
+        card.v.addLayout(row)
+        self.import_button.clicked.connect(self._import)
+        self.sample_button.clicked.connect(self.sampleRequested.emit)
+        self.combine_button.clicked.connect(self._combine)
+        self.split_button.clicked.connect(self._split)
+        self.overlay_button.clicked.connect(self._overlay)
+        self.clear_button.clicked.connect(self._clear_timestamps)
+        self.convert_button.clicked.connect(self._convert_text)
+        return card
+
+    def _build_lyrics_card(self) -> Card:
+        card = Card("歌词")
+
+        self.language_switch = Segmented(["单语", "双语"], "双语")
+        self.language_switch.setAccessibleName("LyricEditorPage.LanguageSwitch")
+        self.language_switch.changed.connect(self._set_language_mode)
+        self.mode_switch = Segmented(["详细", "友好"], "详细")
+        self.mode_switch.setAccessibleName("LyricEditorPage.ViewModeSwitch")
+        self.mode_switch.changed.connect(self._set_view_mode)
+        card.head.addWidget(self.language_switch)
+        card.head.addWidget(self.mode_switch)
+
+        track = QFrame()
+        track.setObjectName("TabTrack")
+        track_lay = QHBoxLayout(track)
+        track_lay.setContentsMargins(4, 4, 4, 4)
+        track_lay.setSpacing(4)
+        self.tabs = QTabBar()
+        self.tabs.setObjectName("LyricEditorPage.PageTabs")
+        self.tabs.setExpanding(False)
+        self.tabs.setMovable(True)
+        self.tabs.setDrawBase(False)
+        self.tabs.setUsesScrollButtons(False)
+        self.tabs.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        self.tabs.setElideMode(Qt.ElideRight)
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+        self.tabs.tabBarDoubleClicked.connect(self._rename_page)
+        self.tabs.tabMoved.connect(lambda *_: self._rebuild_tab_buttons())
+        self.tabs.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tabs.customContextMenuRequested.connect(self._tab_context_menu)
+        track_lay.addWidget(self.tabs, 0, Qt.AlignVCenter)
+
+        self.new_page_button = PillButton("＋", "secondary", radius=12)
+        self.new_page_button.setObjectName("LyricEditorPage.NewPageButton")
+        self.new_page_button.setFixedSize(26, 26)
+        self.new_page_button.setToolTip("新增歌词页")
+        self.new_page_button.clicked.connect(self._add_page_dialog)
+        track_lay.addWidget(self.new_page_button, 0, Qt.AlignVCenter)
+
+        track.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        card.v.addWidget(track, 0, Qt.AlignHCenter)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(4)
+        self.original_editor, self.original_label, self.original_count, self.original_frame, self.original_header = \
+            self._make_box(grid, 0, "原词", "LyricEditorPage.OriginalEditor", "粘贴或导入歌词，一行一句")
+        self.translation_editor, self.translation_label, self.translation_count, self.translation_frame, self.translation_header = \
+            self._make_box(grid, 1, "翻译", "LyricEditorPage.TranslationEditor", "可选：翻译，按行对应原词")
+        self.combined_editor, self.combined_label, self.combined_count, self.combined_frame, self.combined_header = \
+            self._make_box(grid, 2, "合成", "LyricEditorPage.CombinedEditor", "点「合成」生成原词与翻译的交叉结果")
+        self.lyrics_grid = grid
+        for col, weight in enumerate((5, 4, 3)):
+            grid.setColumnStretch(col, weight)
+        card.v.addLayout(grid)
+
+        self.stats_row = QHBoxLayout()
+        self.stats_row.setSpacing(8)
+        self.total_chip = Chip("总行 0")
+        self.empty_chip = Chip("空行 0")
+        self.timestamp_chip = Chip("带时间 0")
+        for chip in (self.total_chip, self.empty_chip, self.timestamp_chip):
+            self.stats_row.addWidget(chip)
+        self.stats_row.addStretch(1)
+        card.v.addLayout(self.stats_row)
+
+        self.original_editor.textChanged.connect(self._on_text_changed)
+        self.translation_editor.textChanged.connect(self._on_text_changed)
+        self.combined_editor.textChanged.connect(self._on_text_changed)
+        return card
+
+    def _make_box(self, grid: QGridLayout, col: int, name: str,
+                  object_name: str, placeholder: str):
+        header = QWidget()
+        head = QHBoxLayout(header)
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(6)
+        label = QLabel(name)
+        label.setStyleSheet("font-size:12.5px; font-weight:600; color:#2A2F3A;")
+        count = QLabel("0 行")
+        count.setStyleSheet(f"color:{C['faint']}; font-size:11px;")
+        head.addWidget(label)
+        head.addStretch(1)
+        head.addWidget(count)
+        grid.addWidget(header, 0, col)
+        frame = EditorFrame(placeholder)
+        frame.setMinimumHeight(180)
+        frame.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        editor = frame.editor
+        editor.setObjectName(object_name)
+        grid.addWidget(frame, 1, col)
+        return editor, label, count, frame, header
+
+    def _build_action_card(self) -> Card:
+        card = Card()
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.summary_label = QLabel("已保存 —")
+        self.summary_label.setStyleSheet(f"color:{C['sub']}; font-size:12px;")
+        row.addWidget(self.summary_label)
+        row.addStretch(1)
+        self.query_button = button("查询有效行", "Secondary")
+        self.next_button = button("下一步：注音", "Primary")
+        row.addWidget(self.query_button)
+        row.addWidget(self.next_button)
+        card.v.addLayout(row)
+        self.query_button.clicked.connect(self._show_effective_lines)
+        self.next_button.clicked.connect(self.nextRequested.emit)
+        return card
+
+    # ------------------------------------------------------------ 页
+    def _on_tab_changed(self, index: int) -> None:
+        if index < 0 or index >= len(self.pages):
+            return
+        self.page_index = index
+        self._load_page(index)
+
+    def _load_page(self, index: int) -> None:
+        page = self.pages[index]
+        self._loading = True
+        for editor, key in ((self.original_editor, "original"),
+                            (self.translation_editor, "translation"),
+                            (self.combined_editor, "combined")):
+            editor.blockSignals(True)
+            editor.setPlainText(page.get(key) or "")
+            editor.blockSignals(False)
+        self._loading = False
+        if self.view_mode == "friendly":
+            self._apply_friendly()
+        self._update_counts()
+
+    def _boxes(self):
+        return (("original", self.original_editor, self.original_frame),
+                ("translation", self.translation_editor, self.translation_frame),
+                ("combined", self.combined_editor, self.combined_frame))
+
+    @staticmethod
+    def _split_times(text: str) -> tuple[list[str], list[str]]:
+        times: list[str] = []
+        bodies: list[str] = []
+        for line in text.split("\n"):
+            stripped = line.strip()
+            match = TS_RE.match(stripped)
+            if match:
+                times.append(match.group(0))
+                bodies.append(TS_RE.sub("", stripped).strip())
+            else:
+                times.append("")
+                bodies.append(stripped)
+        return times, bodies
+
+    @staticmethod
+    def _compose(times: list[str], bodies: list[str]) -> str:
+        out = []
+        for i, body in enumerate(bodies):
+            stamp = times[i] if i < len(times) else ""
+            out.append(f"{stamp}{body}" if stamp else body)
+        return "\n".join(out)
+
+    def set_language_mode(self, mode: str) -> None:
+        key = "单语" if mode in ("single", "单语") else "双语"
+        for btn in self.language_switch.group.buttons():
+            btn.setChecked(btn.text() == key)
+        self._apply_language(key)
+
+    def _set_language_mode(self, mode: str) -> None:
+        self._apply_language(mode)
+
+    def _apply_language(self, mode: str) -> None:
+        single = mode.startswith("单")
+        self.language_mode = "single" if single else "bilingual"
+        for widget in (self.translation_header, self.translation_frame,
+                       self.combined_header, self.combined_frame):
+            widget.setVisible(not single)
+        for btn in (self.sample_button, self.combine_button, self.split_button,
+                    self.overlay_button, self.clear_button, self.convert_button):
+            btn.setVisible(not single)
+        for i in range(3):
+            weights = (1, 0, 0) if single else (1, 1, 1)
+            self.lyrics_grid.setColumnStretch(i, weights[i])
+        self.pagesChanged.emit()
+
+    def _set_view_mode(self, mode: str) -> None:
+        target = "friendly" if mode in ("友好", "friendly") else "detail"
+        if target == self.view_mode:
+            return
+        if target == "friendly":
+            self.view_mode = "friendly"
+            self._apply_friendly()
+            return
+        # 回到详细模式：把时间拼回文本
+        self._loading = True
+        page = self.pages[self.page_index]
+        for key, editor, frame in self._boxes():
+            bodies = editor.toPlainText().split("\n")
+            composed = self._compose(self._times.get(key, []), bodies)
+            page[key] = composed
+            editor.blockSignals(True)
+            editor.setPlainText(composed)
+            editor.blockSignals(False)
+            frame.hide_gutter()
+        self._loading = False
+        self.view_mode = "detail"
+        self._update_counts()
+        self.pagesChanged.emit()
+
+    @staticmethod
+    def _gutter_lines(times: list[str], dedupe: bool = False) -> list[str]:
+        out = [t.strip("[]") if t else "" for t in times]
+        if dedupe:
+            for i in range(1, len(out)):
+                if out[i] and out[i] == out[i - 1]:
+                    out[i] = ""
+        return out
+
+    def _apply_friendly(self) -> None:
+        page = self.pages[self.page_index]
+        self._times = {}
+        for key, editor, frame in self._boxes():
+            times, bodies = self._split_times(page.get(key) or "")
+            self._times[key] = times
+            editor.blockSignals(True)
+            editor.setPlainText("\n".join(bodies))
+            editor.blockSignals(False)
+            frame.show_gutter(self._gutter_lines(times, dedupe=(key == "combined")))
+        self._update_counts()
+
+    def _field_text(self, key: str) -> str:
+        return self.pages[self.page_index].get(key) or ""
+
+    def _set_field(self, key: str, text: str) -> None:
+        page = self.pages[self.page_index]
+        page[key] = text
+        editor = {"original": self.original_editor,
+                  "translation": self.translation_editor,
+                  "combined": self.combined_editor}[key]
+        frame = {"original": self.original_frame,
+                 "translation": self.translation_frame,
+                 "combined": self.combined_frame}[key]
+        editor.blockSignals(True)
+        if self.view_mode == "friendly":
+            times, bodies = self._split_times(text)
+            self._times[key] = times
+            editor.setPlainText("\n".join(bodies))
+            frame.show_gutter(self._gutter_lines(times, dedupe=(key == "combined")))
+        else:
+            editor.setPlainText(text)
+        editor.blockSignals(False)
+        self._update_counts()
+        self.pagesChanged.emit()
+        if key == "original":
+            self.edited.emit(self.text())
+
+    def _on_text_changed(self) -> None:
+        if self._loading or not (0 <= self.page_index < len(self.pages)):
+            return
+        page = self.pages[self.page_index]
+        if self.view_mode == "friendly":
+            for key, editor, _frame in self._boxes():
+                bodies = editor.toPlainText().split("\n")
+                page[key] = self._compose(self._times.get(key, []), bodies)
+        else:
+            page["original"] = self.original_editor.toPlainText()
+            page["translation"] = self.translation_editor.toPlainText()
+            page["combined"] = self.combined_editor.toPlainText()
+        self._update_counts()
+        self.pagesChanged.emit()
+        if self.page_index == 0:
+            self.edited.emit(self.text())
+
+    def _update_counts(self) -> None:
+        for editor, label in ((self.original_editor, self.original_count),
+                              (self.translation_editor, self.translation_count),
+                              (self.combined_editor, self.combined_count)):
+            n = len([l for l in editor.toPlainText().split("\n") if l.strip()])
+            label.setText(f"{n} 行")
+
+    def _rebuild_tab_buttons(self) -> None:
+        """主词页没有关闭键；其它页像资源管理器一样在标签内带 ×。"""
+        for i in range(self.tabs.count()):
+            old = self.tabs.tabButton(i, QTabBar.RightSide)
+            if old is not None:
+                self.tabs.setTabButton(i, QTabBar.RightSide, None)
+                old.deleteLater()
+            if i == 0:
+                continue
+            btn = PillButton("✕", "ghost", radius=9)
+            btn.setFixedSize(18, 18)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setToolTip("删除此页")
+            btn.clicked.connect(lambda _=False, idx=i: self._delete_page(idx))
+            self.tabs.setTabButton(i, QTabBar.RightSide, btn)
+
+    def _rename_page(self, index: int) -> None:
+        if index <= 0 or index >= len(self.pages):
+            return
+        dialog = NameDialog(self, "重命名歌词页", "标签名会显示在顶部标签栏。",
+                            self.pages[index]["name"])
+        if not dialog.exec() or not dialog.value():
+            return
+        name = dialog.value()
+        used = {p["name"] for i, p in enumerate(self.pages) if i != index}
+        base, n = name, 2
+        while name in used:
+            name = f"{base} {n}"
+            n += 1
+        self.pages[index]["name"] = name
+        self.tabs.setTabText(index, name)
+        self.pagesChanged.emit()
+
+    def _tab_context_menu(self, pos) -> None:
+        index = self.tabs.tabAt(pos)
+        if index < 0:
+            return
+        menu = QMenu(self)
+        rename = menu.addAction("重命名")
+        delete = menu.addAction("删除此页")
+        delete.setEnabled(index > 0 and len(self.pages) > 1)
+        action = menu.exec(self.tabs.mapToGlobal(pos))
+        if action is rename:
+            self._rename_page(index)
+        elif action is delete:
+            self._delete_page_confirmed(index)
+
+    def _delete_page(self, index: int) -> None:
+        """点标签里的 × 直接删（和资源管理器一致，主词不可删）。"""
+        if index <= 0 or index >= len(self.pages):
+            return
+        self._close_page(index)
+
+    def _delete_page_confirmed(self, index: int) -> None:
+        if index <= 0 or index >= len(self.pages):
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("删除歌词页")
+        box.setText(f"删除「{self.pages[index]['name']}」？这一页的原词、翻译、合成都会删掉。")
+        box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+        box.setDefaultButton(QMessageBox.No)
+        if box.exec() == QMessageBox.Yes:
+            self._close_page(index)
+
+    def _add_page_dialog(self) -> None:
+        dialog = AddPageDialog(self, [p["name"] for p in self.pages])
+        if dialog.exec() and dialog.selected_name():
+            self.add_page(dialog.selected_name())
+
+    def add_page(self, name: str, original: str = "",
+                 translation: str = "", combined: str = "") -> None:
+        self.pages.append({"name": name, "original": original,
+                           "translation": translation, "combined": combined})
+        self.tabs.blockSignals(True)
+        self.tabs.addTab(name)
+        self.tabs.blockSignals(False)
+        index = len(self.pages) - 1
+        self.tabs.setCurrentIndex(index)
+        self.page_index = index
+        self._load_page(index)
+        self._rebuild_tab_buttons()
+        self.pagesChanged.emit()
+
+    def _close_page(self, index: int) -> None:
+        if index <= 0 or len(self.pages) <= 1:
+            return
+        self.pages.pop(index)
+        self.tabs.blockSignals(True)
+        self.tabs.removeTab(index)
+        self.tabs.blockSignals(False)
+        self.page_index = min(index, len(self.pages) - 1)
+        self.tabs.setCurrentIndex(self.page_index)
+        self._load_page(self.page_index)
+        self._rebuild_tab_buttons()
+        self.pagesChanged.emit()
+
+    # ------------------------------------------------------------ 数据
+    def text(self) -> str:
+        return self.pages[0].get("original", "") if self.pages else ""
+
+    def set_text(self, text: str) -> None:
+        if not self.pages:
+            self.add_page("主词")
+        if self.page_index == 0:
+            self._set_field("original", text)
+        else:
+            self.pages[0]["original"] = text
+
+    def pages_data(self) -> list[dict]:
+        return [
+            {"name": p.get("name") or "主词",
+             "original": p.get("original") or "",
+             "translation": p.get("translation") or "",
+             "combined": p.get("combined") or ""}
+            for p in self.pages
+        ]
+
+    def set_pages(self, pages: list[dict]) -> None:
+        self.pages = []
+        self.tabs.blockSignals(True)
+        while self.tabs.count():
+            self.tabs.removeTab(0)
+        self.tabs.blockSignals(False)
+        for page in pages or []:
+            self.pages.append({
+                "name": page.get("name") or "主词",
+                "original": page.get("original") or page.get("text") or "",
+                "translation": page.get("translation") or "",
+                "combined": page.get("combined") or "",
+            })
+        if not self.pages:
+            self.pages = [{"name": "主词", "original": "",
+                           "translation": "", "combined": ""}]
+        # 第一页固定叫「主词」，且不可删除 / 重命名
+        self.pages[0]["name"] = "主词"
+        self.tabs.blockSignals(True)
+        for page in self.pages:
+            self.tabs.addTab(page["name"])
+        self.tabs.blockSignals(False)
+        self.page_index = 0
+        self.tabs.setCurrentIndex(0)
+        self._load_page(0)
+        self._rebuild_tab_buttons()
+
+    def set_stats(self, stats: dict, issues: list | None = None) -> None:
+        self.total_chip.setText(f"总行 {stats.get('total', 0)}")
+        self.empty_chip.setText(f"空行 {stats.get('empty', 0)}")
+        self.timestamp_chip.setText(f"带时间 {stats.get('with_time', 0)}")
+        self._effective = stats.get("effective", 0)
+        self._errors = sum(1 for i in (issues or []) if i.get("level") == "error")
+        self._refresh_summary()
+
+    def set_saved(self, stamp: str) -> None:
+        self._saved_at = stamp
+        self._refresh_summary()
+
+    def _refresh_summary(self) -> None:
+        if hasattr(self, "summary_label"):
+            saved = f"已保存 {self._saved_at}" if self._saved_at else "已保存 —"
+            self.summary_label.setText(saved)
+
+    # ------------------------------------------------------------ 动作
+    def _convert_text(self) -> None:
+        text = self.pages[self.page_index].get("translation") or ""
+        if not text.strip():
+            self.notified.emit("当前页没有翻译")
+            return
+        dialog = ChoiceDialog(self, "繁简转换", "只转换当前页的翻译。",
+                              ["简体 → 繁体", "繁体 → 简体"])
+        if not dialog.exec() or not dialog.choice:
+            return
+        from core.convert import to_simplified, to_traditional
+        convert = to_traditional if dialog.choice.startswith("简") else to_simplified
+        self._set_field("translation", convert(text))
+        self.notified.emit("翻译已转换为繁体" if dialog.choice.startswith("简") else "翻译已转换为简体")
+
+    def _show_effective_lines(self) -> None:
+        from core.pipeline import effective_lines
+        rows = effective_lines(self.text())
+        EffectiveLinesDialog(self, rows).exec()
+
+    def _import(self) -> None:
+        from pathlib import Path
+        path, _ = QFileDialog.getOpenFileName(
+            self, "导入歌词", "", "歌词文件 (*.lrc *.txt);;所有文件 (*)")
+        if not path:
+            return
+        try:
+            text = Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return
+        dialog = ImportModeDialog(self)
+        if not dialog.exec() or not dialog.choice:
+            return
+        if dialog.choice == "dual":
+            self._set_field("combined", text)
+        else:
+            self._set_field("original", text)
+
+    def _combine(self) -> None:
+        text = combine_basic(self._field_text("original"),
+                             self._field_text("translation"))
+        self._set_field("combined", text)
+
+    def _split(self) -> None:
+        original, translation = split_basic(self._field_text("combined"))
+        self._set_field("original", original)
+        self._set_field("translation", translation)
+
+    def _overlay(self) -> None:
+        dialog = ChoiceDialog(self, "覆盖时间轴",
+                              "把时间戳从一栏覆盖到另一栏。",
+                              ["原词 → 翻译", "翻译 → 原词"])
+        if dialog.exec() and dialog.choice:
+            self._do_overlay(dialog.choice)
+
+    def _do_overlay(self, direction: str) -> None:
+        if direction.startswith("原词"):
+            src_key, dst_key = "original", "translation"
+        else:
+            src_key, dst_key = "translation", "original"
+        source = self._field_text(src_key)
+        if not has_timestamps(source):
+            self.state_chip.setText("来源那一栏没有时间戳")
+            self.state_chip.set_variant("warn")
+            return
+        lines = self._field_text(dst_key).split("\n")
+        lines = overlay_timestamps(source, "\n".join(lines)).split("\n")
+        self._set_field(dst_key, "\n".join(lines))
+        self.state_chip.setText(f"已覆盖到{'翻译' if dst_key == 'translation' else '原词'}")
+        self.state_chip.set_variant("strong")
+
+    def _clear_timestamps(self) -> None:
+        dialog = ChoiceDialog(self, "清除时间轴", "选择要清除的栏。",
+                              ["原词", "翻译", "合成", "全部"])
+        if dialog.exec() and dialog.choice:
+            self._do_clear(dialog.choice)
+
+    def _do_clear(self, choice: str) -> None:
+        keys = {"原词": ["original"], "翻译": ["translation"],
+                "合成": ["combined"], "全部": ["original", "translation", "combined"]}[choice]
+
+        removed = 0
+        for key in keys:
+            lines = (self.pages[self.page_index].get(key) or "").split("\n")
+            for i, line in enumerate(lines):
+                stripped = TS_RE.sub("", line.strip()).strip()
+                if stripped != line.strip():
+                    removed += 1
+                lines[i] = stripped
+            self._set_field(key, "\n".join(lines))
+        self.state_chip.setText(f"已清除 {removed} 处时间戳" if removed else "这些行没有时间戳")
+        self.state_chip.set_variant("strong" if removed else "warn")

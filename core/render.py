@@ -1,0 +1,891 @@
+"""⑥ 压制导出：ffmpeg 烧字幕 + NVEncC 编码 → 输出成品 mkv。
+
+视频只编码一次；音轨可以「复制」或「自定义 WAV」：
+    ffmpeg 解码 + 烧 main.ass → yuv4mpegpipe
+      → NVEncC 编码（H.264/HEVC/AV1，VBR/CBR）→ 纯视频 mkv
+      → ffmpeg 复制视频 + 混入音轨：
+          on vocal  ：源视频第 1 条音轨（复制 / 或 WAV 自定义）
+          off vocal ：分离出的伴奏 FLAC（复制 / 或 WAV 自定义）
+      → 工程目录下的 `【标签】歌名 - 歌手 - 原唱.mkv` / `... - 伴奏.mkv`
+
+「复制」完全不重编码；「自定义」会解码成 WAV PCM（可选位深/采样率）。
+分离伴奏见 core/separate.py（MiliKara 运行时自带模型）。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from . import audio, projects, separate, storage
+
+CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+DEFAULTS = {
+    "codec": "hevc",          # hevc / h264 / av1
+    "rate_mode": "vbr",       # vbr / cbr
+    "bitrate": 800,           # kbps
+    "vbr_quality": 0,         # 0 = auto；VBR 模式下的质量目标（0-51）
+    "preset": "quality",      # performance / default / quality
+    "depth": 8,               # 8 / 10
+    "decode": "hw",           # hw / sw
+    "scale": "source",        # source / 1080p / 720p
+    "burn": True,
+    "gop": 0,                 # 0 = auto
+    "custom": "",
+    # 音频轨（两条都可以保留 / 自定义参数）
+    "orig_enabled": True,
+    "inst_enabled": True,
+    "orig_keep": True,
+    "inst_keep": True,
+    "orig_format": "copy",    # copy / custom
+    "orig_codec": "wav",      # wav / aac（自定义时）
+    "orig_depth": 24,         # 16 / 24（WAV 时）
+    "orig_rate": 48000,       # 44100 / 48000（自定义时）
+    "orig_bitrate": 320,      # kbps（AAC 时）
+    "orig_import": "",        # 导入文件路径（format=import 时）
+    "inst_format": "copy",
+    "inst_codec": "wav",
+    "inst_depth": 24,
+    "inst_rate": 48000,
+    "inst_bitrate": 320,
+    "inst_import": "",
+    # 输出
+    "export_cover": False,
+    "name": "",
+}
+
+CODEC_NAMES = {"hevc": "HEVC", "h264": "H.264", "av1": "AV1"}
+AUDIO_KINDS = {"orig": ("原唱", "on vocal"), "inst": ("伴奏", "off vocal")}
+_TMP_VIDEO = "render_tmp_video.mkv"
+_FRAMES_RE = re.compile(r"(\d+)\s+frames")
+_CHANNELS = 2
+
+
+class RenderError(RuntimeError):
+    """压制失败。"""
+
+
+class Cancelled(RuntimeError):
+    """用户取消。"""
+
+
+# ---------------------------------------------------------------- 工具链
+def toolchain_info() -> dict:
+    root = storage.program_dir()
+    nvenc = root / "tools" / "NVEncC" / "NVEncC64.exe"
+    ffmpeg = shutil.which("ffmpeg")
+    info = {"ok": False, "reason": "", "nvenc": "", "ffmpeg": "", "version": ""}
+    info["nvenc"] = str(nvenc) if nvenc.is_file() else ""
+    info["ffmpeg"] = ffmpeg or ""
+    if not nvenc.is_file():
+        info["reason"] = f"缺少 NVEncC：{nvenc}"
+        return info
+    if not ffmpeg:
+        info["reason"] = "找不到 ffmpeg（PATH 里没有）"
+        return info
+    try:
+        proc = subprocess.run([str(nvenc), "--version"], capture_output=True,
+                              timeout=30, creationflags=CREATE_NO_WINDOW)
+        text = (proc.stdout or proc.stderr).decode("utf-8", "replace")
+        first = text.strip().splitlines()[0] if text.strip() else ""
+        info["version"] = first[:120]
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    info["ok"] = True
+    return info
+
+
+def _probe(media: Path) -> dict:
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        raise RenderError("找不到 ffprobe（PATH 里没有），无法读取视频信息")
+    cmd = [ffprobe, "-v", "error",
+           "-show_entries", ("stream=codec_type,codec_name,width,height,"
+                             "r_frame_rate,sample_rate,channels,bit_rate:"
+                             "format=duration"),
+           "-of", "json", str(media)]
+    proc = subprocess.run(cmd, capture_output=True, timeout=120,
+                          creationflags=CREATE_NO_WINDOW)
+    if proc.returncode != 0:
+        raise RenderError("ffprobe 读取视频失败")
+    try:
+        data = json.loads(proc.stdout.decode("utf-8", "replace") or "{}")
+        streams = data.get("streams") or []
+        video = next((s for s in streams if s.get("codec_type") == "video"), {})
+        audio_s = next((s for s in streams if s.get("codec_type") == "audio"), {})
+        duration = float((data.get("format") or {}).get("duration") or 0)
+        num, _, den = str(video.get("r_frame_rate") or "0/1").partition("/")
+        fps = float(num) / float(den or 1) if float(num or 0) else 0.0
+        return {"duration_s": duration, "fps": fps,
+                "width": int(video.get("width") or 0),
+                "height": int(video.get("height") or 0),
+                "audio": {"codec": str(audio_s.get("codec_name") or ""),
+                          "sample_rate": int(audio_s.get("sample_rate") or 0),
+                          "channels": int(audio_s.get("channels") or 0),
+                          "bit_rate": int(audio_s.get("bit_rate") or 0)}}
+    except (ValueError, KeyError):
+        raise RenderError("ffprobe 输出解析失败") from None
+
+
+_AUDIO_PROBE_CACHE: dict[str, tuple[int, int, dict]] = {}
+
+
+def _probe_audio_file(path: str | Path) -> dict:
+    f = Path(path)
+    try:
+        st = f.stat()
+    except OSError:
+        return {}
+    key = str(f.resolve())
+    hit = _AUDIO_PROBE_CACHE.get(key)
+    if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+        return dict(hit[2])
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        return {}
+    cmd = [ffprobe, "-v", "error", "-select_streams", "a:0",
+           "-show_entries",
+           ("stream=codec_name,sample_rate,channels,bit_rate,"
+            "bits_per_sample,bits_per_raw_sample,sample_fmt:"
+            "format=duration,size"),
+           "-of", "json", str(f)]
+    proc = subprocess.run(cmd, capture_output=True, timeout=120,
+                          creationflags=CREATE_NO_WINDOW)
+    if proc.returncode != 0:
+        return {}
+    try:
+        data = json.loads(proc.stdout.decode("utf-8", "replace") or "{}")
+        stream = (data.get("streams") or [{}])[0]
+        fmt = data.get("format") or {}
+        info = {"codec": str(stream.get("codec_name") or ""),
+                "sample_rate": int(stream.get("sample_rate") or 0),
+                "channels": int(stream.get("channels") or 0),
+                "bit_rate": int(stream.get("bit_rate") or 0),
+                "bits": int(stream.get("bits_per_sample")
+                            or stream.get("bits_per_raw_sample") or 0),
+                "sample_fmt": str(stream.get("sample_fmt") or ""),
+                "duration_s": float(fmt.get("duration") or 0),
+                "size": int(fmt.get("size") or st.st_size)}
+    except (ValueError, KeyError, TypeError):
+        return {}
+    _AUDIO_PROBE_CACHE[key] = (st.st_mtime_ns, st.st_size, dict(info))
+    return info
+
+
+# ---------------------------------------------------------------- 输出命名
+def _safe_name(text: str) -> str:
+    text = str(text or "").replace("/", "／")   # 文件名里不能有半角斜杠
+    text = re.sub(r'[\\:*?"<>|]+', "_", text).strip(" .")
+    return text or "未命名"
+
+
+def base_name(project: dict, plan: dict | None = None) -> str:
+    custom = str((plan or {}).get("name") or "").strip()
+    if custom:
+        return _safe_name(custom)
+    meta = project.get("meta") or {}
+    title = _safe_name(meta.get("title") or "未命名")
+    artist = _safe_name(meta.get("artist") or "")
+    return f"{title} - {artist}" if artist else title
+
+
+def planned_outputs(project: dict, params: dict | None = None) -> list[dict]:
+    """按参数算出要导出哪些文件（路径可以是还没生成的）。"""
+    plan = _plan(params)
+    base = base_name(project, plan)
+    d = projects.project_dir(project)
+    items: list[dict] = []
+    for kind in ("orig", "inst"):
+        if not plan[f"{kind}_enabled"]:
+            continue
+        label = AUDIO_KINDS[kind][0]
+        items.append({
+            "kind": kind,
+            "label": label,
+            "format": plan[f"{kind}_format"],
+            "codec": plan[f"{kind}_codec"],
+            "depth": plan[f"{kind}_depth"],
+            "rate": plan[f"{kind}_rate"],
+            "bitrate": plan[f"{kind}_bitrate"],
+            "keep": plan[f"{kind}_keep"],
+            "import": plan[f"{kind}_import"],
+            "path": str(d / f"{base} - {label}.mkv"),
+        })
+    return items
+
+
+# ---------------------------------------------------------------- 参数
+def audio_suffix(item: dict, source_codec: str = "") -> str:
+    """单独音轨文件的扩展名（复制时尽量保持源容器）。"""
+    if item.get("format") == "custom":
+        return ".wav" if item.get("codec") == "wav" else ".aac"
+    if item.get("format") == "import":
+        codec = (source_codec or "").lower()
+        if codec.startswith("pcm"):
+            return ".wav"
+        if codec == "flac":
+            return ".flac"
+        if codec == "aac":
+            return ".aac"
+        return ".mka"
+    if item["kind"] == "inst":
+        return ".flac"
+    codec = (source_codec or "").lower()
+    return ".aac" if codec in ("aac",) else (".flac" if codec == "flac" else ".mka")
+
+
+def audio_path_for(item: dict, source_codec: str = "") -> Path:
+    return Path(item["path"]).with_suffix(audio_suffix(item, source_codec))
+
+
+def _extract_audio(src: Path, out: Path, item: dict, log) -> int:
+    ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
+    cmd = [ffmpeg, "-v", "error", "-y", "-i", str(src),
+           "-map", "0:a:0", "-vn"]
+    if item.get("format") == "custom":
+        rate = int(item.get("rate") or 48000)
+        if item.get("codec") == "aac":
+            cmd += ["-c:a", "aac", "-b:a", f"{int(item.get('bitrate') or 320)}k",
+                    "-ar", str(rate), "-ac", str(_CHANNELS)]
+        else:
+            depth = int(item.get("depth") or 24)
+            cmd += ["-c:a", ("pcm_s24le" if depth >= 24 else "pcm_s16le"),
+                    "-ar", str(rate), "-ac", str(_CHANNELS)]
+    else:
+        cmd += ["-c:a", "copy"]
+    cmd.append(str(out))
+    log(f"› 提取音轨 {out.name}")
+    proc = subprocess.run(cmd, capture_output=True, timeout=1800,
+                          creationflags=CREATE_NO_WINDOW)
+    if proc.returncode != 0 or not out.is_file():
+        err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise RenderError("提取音轨失败：" + (err[-1] if err else "未知错误"))
+    return out.stat().st_size
+
+
+def _plan(params: dict) -> dict:
+    p = {**DEFAULTS, **(params or {})}
+    codec = str(p.get("codec") or "hevc").lower()
+    if codec not in CODEC_NAMES:
+        codec = "hevc"
+    rate = str(p.get("rate_mode") or "vbr").lower()
+    preset = str(p.get("preset") or "quality").lower()
+    if preset not in ("performance", "default", "quality"):
+        preset = "quality"
+    depth = 10 if int(p.get("depth") or 8) >= 10 and codec in ("hevc", "av1") else 8
+    scale = str(p.get("scale") or "source").lower()
+
+    def audio_format(key: str) -> str:
+        raw = str(p.get(key) or "copy").lower()
+        if raw == "import":
+            return "import"
+        return "custom" if raw in ("wav", "custom") else "copy"
+
+    def audio_codec(key: str) -> str:
+        return "aac" if str(p.get(key) or "wav").lower() == "aac" else "wav"
+
+    def audio_bitrate(key: str) -> int:
+        try:
+            return max(32, min(512, int(p.get(key) or 320)))
+        except (TypeError, ValueError):
+            return 320
+
+    def audio_depth(key: str) -> int:
+        try:
+            return 24 if int(p.get(key) or 24) >= 24 else 16
+        except (TypeError, ValueError):
+            return 24
+
+    def audio_rate(key: str) -> int:
+        try:
+            return 44100 if int(p.get(key) or 48000) == 44100 else 48000
+        except (TypeError, ValueError):
+            return 48000
+
+    def flag(key: str, default: bool = True) -> bool:
+        return bool(p.get(key, default))
+
+    return {
+        "codec": codec, "rate_mode": "cbr" if rate == "cbr" else "vbr",
+        "bitrate": max(100, int(p.get("bitrate") or 800)),
+        "vbr_quality": max(0.0, min(63.0, float(p.get("vbr_quality") or 0))),
+        "preset": preset, "depth": depth,
+        "decode": "sw" if str(p.get("decode") or "hw").lower() == "sw" else "hw",
+        "scale": scale if scale in ("1080p", "720p") else "source",
+        "burn": bool(p.get("burn", True)),
+        "gop": max(0, int(p.get("gop") or 0)),
+        "custom": str(p.get("custom") or "").strip(),
+        "orig_enabled": flag("orig_enabled"),
+        "inst_enabled": flag("inst_enabled"),
+        "orig_keep": flag("orig_keep"),
+        "inst_keep": flag("inst_keep"),
+        "orig_format": audio_format("orig_format"),
+        "orig_codec": audio_codec("orig_codec"),
+        "orig_depth": audio_depth("orig_depth"),
+        "orig_rate": audio_rate("orig_rate"),
+        "orig_bitrate": audio_bitrate("orig_bitrate"),
+        "orig_import": str(p.get("orig_import") or "").strip(),
+        "inst_format": audio_format("inst_format"),
+        "inst_codec": audio_codec("inst_codec"),
+        "inst_depth": audio_depth("inst_depth"),
+        "inst_rate": audio_rate("inst_rate"),
+        "inst_bitrate": audio_bitrate("inst_bitrate"),
+        "inst_import": str(p.get("inst_import") or "").strip(),
+        "export_cover": bool(p.get("export_cover", False)),
+        "name": str(p.get("name") or "").strip(),
+    }
+
+
+def _scale_size(plan: dict, probe: dict) -> tuple[int, int] | None:
+    if plan["scale"] == "source":
+        return None
+    w, h = (1920, 1080) if plan["scale"] == "1080p" else (1280, 720)
+    return (w, h)
+
+
+def ffmpeg_prep_command(media: Path, workdir: Path, plan: dict, probe: dict) -> list[str]:
+    """ffmpeg：解码 + 烧字幕 + 缩放 → y4m 到 stdout。"""
+    ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
+    vf = []
+    target = _scale_size(plan, probe)
+    if target:
+        vf.append(f"scale={target[0]}:{target[1]}:flags=lanczos")
+    if plan["burn"]:
+        vf.append("ass=main.ass")
+    fps = round(float(probe.get("fps") or 30.0), 3) or 30.0
+    cmd = [ffmpeg, "-v", "error", "-nostdin"]
+    if plan["decode"] == "hw":
+        cmd += ["-hwaccel", "cuda"]
+    cmd += ["-i", str(media), "-an", "-sn"]
+    if vf:
+        cmd += ["-vf", ",".join(vf)]
+    cmd += ["-fps_mode", "cfr", "-r", f"{fps:g}",
+            "-pix_fmt", "yuv420p", "-f", "yuv4mpegpipe", "-"]
+    return cmd
+
+
+def nvenc_command(plan: dict, out: Path) -> list[str]:
+    nvenc = toolchain_info()["nvenc"]
+    cmd = [nvenc, "--y4m", "-i", "-", "--codec", plan["codec"],
+           "--preset", plan["preset"]]
+    if plan["rate_mode"] == "cbr":
+        cmd += ["--cbr", str(plan["bitrate"])]
+    else:
+        cmd += ["--vbr", str(plan["bitrate"])]
+        if plan["vbr_quality"] > 0:
+            cmd += ["--vbr-quality", f"{plan['vbr_quality']:g}"]
+    if plan["depth"] >= 10:
+        cmd += ["--output-depth", "10"]
+    if plan["gop"] > 0:
+        cmd += ["--gop-len", str(plan["gop"])]
+    if plan["custom"]:
+        try:
+            cmd += shlex.split(plan["custom"])
+        except ValueError:
+            cmd += plan["custom"].split()
+    cmd += ["-o", str(out)]
+    return cmd
+
+
+# ---------------------------------------------------------------- 执行
+def _pump_lines(stream, sink: list, limit: int = 60, progress=None) -> None:
+    """把子进程输出按回车/换行切行（NVEncC 的进度条只回车不换行）。"""
+    buf = ""
+    splitter = "[" + chr(13) + chr(10) + "]"
+    try:
+        while True:
+            chunk = stream.read(256)
+            if not chunk:
+                break
+            buf += chunk.decode("utf-8", "replace")
+            parts = re.split(splitter, buf)
+            buf = parts.pop()
+            for part in parts:
+                text = part.strip()
+                if not text:
+                    continue
+                sink.append(text)
+                del sink[:-limit]
+                if progress is not None:
+                    progress(text)
+    except (OSError, ValueError):
+        pass
+    finally:
+        text = buf.strip()
+        if text:
+            sink.append(text)
+            del sink[:-limit]
+            if progress is not None:
+                progress(text)
+
+
+def _run_pipeline(project: dict, workdir: Path, plan: dict, tmp_video: Path,
+                  progress, log, cancelled) -> dict:
+    media = audio.project_media(project)
+    if not media:
+        raise RenderError("工程里没有视频/音频")
+    probe = _probe(media)
+    if probe["duration_s"] <= 0:
+        raise RenderError("读不到视频时长")
+    fps = probe["fps"] or 30.0
+    total_frames = max(1, int(round(probe["duration_s"] * fps)))
+    ff_cmd = ffmpeg_prep_command(media, workdir, plan, probe)
+    ne_cmd = nvenc_command(plan, tmp_video)
+    log("› ffmpeg → " + Path(ne_cmd[0]).name + "（" + plan["codec"] + "）")
+
+    ff_proc = subprocess.Popen(ff_cmd, cwd=str(workdir), stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               creationflags=CREATE_NO_WINDOW)
+    try:
+        ne_proc = subprocess.Popen(ne_cmd, cwd=str(workdir),
+                                   stdin=ff_proc.stdout, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT,
+                                   creationflags=CREATE_NO_WINDOW)
+    except OSError as exc:
+        ff_proc.kill()
+        raise RenderError(f"启动 NVEncC 失败：{exc}") from exc
+    ff_proc.stdout.close()  # 让 ffmpeg 只把管道交给 NVEncC
+
+    ne_tail: list[str] = []
+    ff_tail: list[str] = []
+    last_pct = -1
+
+    def ne_progress(text: str) -> None:
+        nonlocal last_pct
+        match = _FRAMES_RE.search(text)
+        if match:
+            pct = 2 + int(int(match.group(1)) * 76 / total_frames)
+            pct = max(0, min(80, pct))
+            if pct != last_pct:
+                last_pct = pct
+                progress(pct, f"编码 {pct}%")
+
+    t_ne = threading.Thread(target=_pump_lines, args=(ne_proc.stdout, ne_tail),
+                            kwargs={"progress": ne_progress}, daemon=True)
+    t_ff = threading.Thread(target=_pump_lines, args=(ff_proc.stderr, ff_tail),
+                            daemon=True)
+    t_ne.start()
+    t_ff.start()
+    started = time.monotonic()
+    while True:
+        if cancelled():
+            for proc in (ne_proc, ff_proc):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            for proc in (ne_proc, ff_proc):
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+            t_ne.join(timeout=3)
+            t_ff.join(timeout=3)
+            _unlink(tmp_video)
+            raise Cancelled()
+        if ne_proc.poll() is not None and ff_proc.poll() is not None:
+            break
+        time.sleep(0.1)
+        if time.monotonic() - started > 6 * 3600:
+            raise RenderError("编码超时（>6 小时）")
+    ne_code = ne_proc.wait()
+    ff_code = ff_proc.wait()
+    t_ne.join(timeout=3)
+    t_ff.join(timeout=3)
+    if cancelled():
+        _unlink(tmp_video)
+        raise Cancelled()
+    if ne_code != 0 or not tmp_video.is_file() or tmp_video.stat().st_size < 65536:
+        _unlink(tmp_video)
+        tail = " | ".join((ne_tail or ff_tail or ["未知错误"])[-4:])
+        raise RenderError(f"NVEncC 编码失败（{ne_code}）：{tail[:400]}")
+    if ff_code != 0 and not tmp_video.is_file():
+        _unlink(tmp_video)
+        tail = " | ".join((ff_tail or ["未知错误"])[-4:])
+        raise RenderError(f"ffmpeg 解码/烧字幕失败（{ff_code}）：{tail[:400]}")
+    return probe
+
+
+def _mux(tmp_video: Path, audio_in: Path, out: Path, label: str,
+         item: dict, log) -> dict:
+    ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
+    fmt = item.get("format") or "copy"
+    cmd = [ffmpeg, "-v", "error", "-y", "-i", str(tmp_video), "-i", str(audio_in),
+           "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy"]
+    if fmt == "custom":
+        rate = int(item.get("rate") or 48000)
+        if item.get("codec") == "aac":
+            bitrate = int(item.get("bitrate") or 320)
+            cmd += ["-c:a", "aac", "-b:a", f"{bitrate}k",
+                    "-ar", str(rate), "-ac", str(_CHANNELS)]
+        else:
+            depth = int(item.get("depth") or 24)
+            codec = "pcm_s24le" if depth >= 24 else "pcm_s16le"
+            cmd += ["-c:a", codec, "-ar", str(rate), "-ac", str(_CHANNELS)]
+    else:
+        cmd += ["-c:a", "copy"]
+    cmd += ["-map_metadata", "-1", "-metadata:s:a:0", f"title={label}",
+            "-metadata:s:a:0", "language=jpn", str(out)]
+    log("› 混流 " + out.name)
+    proc = subprocess.run(cmd, capture_output=True, timeout=1800,
+                          creationflags=CREATE_NO_WINDOW)
+    if proc.returncode != 0 or not out.is_file():
+        err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise RenderError("混流失败：" + (err[-1] if err else "未知错误"))
+    return {"path": str(out), "size": out.stat().st_size}
+
+
+def _unlink(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------- 预览
+def _duration_text(seconds: float) -> str:
+    seconds = max(0, int(round(seconds)))
+    return f"{seconds // 60}m{seconds % 60:02d}s"
+
+
+_MEDIA_INFO_CACHE: dict[str, tuple[int, int, dict]] = {}
+
+
+def media_info(project: dict) -> dict:
+    media = audio.project_media(project)
+    if not media:
+        return {}
+    media = Path(media)
+    try:
+        st = media.stat()
+    except OSError:
+        return {}
+    key = str(media.resolve())
+    hit = _MEDIA_INFO_CACHE.get(key)
+    if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+        return dict(hit[2])
+    try:
+        info = _probe(media)
+    except RenderError:
+        return {}
+    info["path"] = str(media)
+    _MEDIA_INFO_CACHE[key] = (st.st_mtime_ns, st.st_size, dict(info))
+    return dict(info)
+
+
+def _audio_line(project: dict, info: dict, item: dict, plan: dict,
+                duration: float) -> str:
+    kind = item["kind"]
+    if item["format"] == "import":
+        path = item.get("import") or ""
+        if not path or not Path(path).is_file():
+            return "未选择导入文件"
+        a = _probe_audio_file(path)
+        if not a:
+            return "导入文件读取失败"
+        codec = (a.get("codec") or "").lower()
+        rate = a.get("sample_rate") or 0
+        kbps = int(a.get("bit_rate") or 0) // 1000
+        bits = a.get("bits") or 0
+        if codec.startswith("pcm"):
+            if not bits:
+                bits = 24 if "24" in (a.get("sample_fmt") or "") else 16
+            return f"WAV・{bits} bits・{rate} Hz・{kbps} kbps"
+        if codec == "flac":
+            if not bits:
+                bits = 24
+            return f"FLAC・{bits} bits・{rate} Hz・{kbps} kbps"
+        if codec == "aac":
+            return f"AAC・{rate} Hz・{kbps} kbps"
+        return f"{(codec or 'AUDIO').upper()}・{rate} Hz・{kbps} kbps"
+    if item["format"] == "custom":
+        rate = int(plan[f"{kind}_rate"])
+        if plan[f"{kind}_codec"] == "aac":
+            return f"AAC・{rate} Hz・{plan[f'{kind}_bitrate']} kbps"
+        depth = int(plan[f"{kind}_depth"])
+        kbps = rate * depth * _CHANNELS // 1000
+        return f"WAV・{depth} bits・{rate} Hz・{kbps} kbps"
+    if kind == "orig":
+        a = info.get("audio") or {}
+        codec = (a.get("codec") or "AAC").upper()
+        rate = a.get("sample_rate") or 0
+        bitrate = int(a.get("bit_rate") or 0)
+        kbps = bitrate // 1000 if bitrate else 320
+        return f"{codec}・{rate or '—'} Hz・{kbps} kbps"
+    meta = separate.load_meta(project) or {}
+    size = int(meta.get("instrumental_size") or 0)
+    if not size:
+        return "FLAC・24 bits・44100 Hz（分离未就绪）"
+    kbps = int(size * 8 / max(duration, 0.1) / 1000)
+    rate = int(meta.get("sample_rate") or 44100)
+    return f"FLAC・24 bits・{rate} Hz・{kbps} kbps"
+
+
+def preview(project: dict, params: dict | None = None) -> dict:
+    """⑥ 输出预览：每个保留音轨一个文件，含视频/音频参数与预计大小。"""
+    info = media_info(project)
+    duration = float(info.get("duration_s") or 0)
+    plan = _plan(params)
+    outputs = planned_outputs(project, plan)
+    video_mb = plan["bitrate"] * 1000 / 8 * duration / 1048576
+    fps = float(info.get("fps") or 0)
+    fps_text = f"{fps:.0f}fps" if fps > 0 else ""
+    video_line = (
+        f"NVENC・{CODEC_NAMES[plan['codec']]}・{plan['rate_mode'].upper()}・"
+        f"{plan['bitrate']} kbps・{fps_text}・{_duration_text(duration)} - "
+        f"{video_mb:.0f}MB")
+    items = []
+    total = 0.0
+    for item in outputs:
+        audio_line = _audio_line(project, info, item, plan, duration)
+        if item["format"] == "import":
+            a = _probe_audio_file(item.get("import") or "")
+            audio_mb = int(a.get("size") or 0) / 1048576
+            codec = str(a.get("codec") or "")
+        elif item["format"] == "custom":
+            if item["codec"] == "aac":
+                audio_mb = item["bitrate"] * duration / 8 / 1024
+            else:
+                audio_mb = (item["rate"] * item["depth"] * _CHANNELS / 8
+                            * duration / 1048576)
+            codec = "pcm_s24le" if item["codec"] == "wav" and item["depth"] >= 24 else (
+                "pcm_s16le" if item["codec"] == "wav" else "aac")
+        elif item["kind"] == "inst":
+            meta = separate.load_meta(project) or {}
+            audio_mb = int(meta.get("instrumental_size") or 0) / 1048576
+            codec = "flac"
+        else:
+            a = info.get("audio") or {}
+            bitrate_bps = int(a.get("bit_rate") or 0) or 320_000
+            audio_mb = bitrate_bps / 8 * duration / 1048576
+            codec = str(a.get("codec") or "")
+        size = video_mb + audio_mb
+        audio_path = audio_path_for(item, codec or "")
+        side = bool(item.get("keep"))
+        total += size + (audio_mb if side else 0)
+        items.append({
+            "kind": item["kind"],
+            "label": item["label"],
+            "keep": side,
+            "format": item["format"],
+            "import": item.get("import", ""),
+            "path": item["path"],
+            "filename": Path(item["path"]).name,
+            "video_line": video_line,
+            "video_size_mb": round(video_mb, 1),
+            "mux_audio_size_mb": round(audio_mb, 1),
+            "audio_path": str(audio_path) if side else "",
+            "audio_filename": audio_path.name if side else "",
+            "audio_size_mb": round(audio_mb, 1) if side else 0.0,
+            "audio_line": audio_line,
+            "size_mb": round(size + (audio_mb if side else 0), 1),
+        })
+    return {"duration_s": round(duration, 2),
+            "items": items,
+            "total_mb": round(total, 1),
+            "cover_filename": f"{base_name(project, plan)} - 封面.jpg",
+            "video_line": video_line if items else ""}
+
+
+def estimate(project: dict, params: dict | None = None) -> dict:
+    prev = preview(project, params)
+    items = prev.get("items") or []
+    info = media_info(project)
+    return {"duration_s": prev.get("duration_s", 0),
+            "width": info.get("width", 0), "height": info.get("height", 0),
+            "fps": round(float(info.get("fps") or 0), 2),
+            "audio": info.get("audio") or {},
+            "files": items,
+            "total_mb": prev.get("total_mb", 0)}
+
+
+def source_audio_line(project: dict, kind: str, params: dict | None = None) -> str:
+    """复制模式下左侧显示的源音轨格式。"""
+    info = media_info(project)
+    if not info:
+        return "—"
+    plan = _plan(params)
+    item = {"kind": kind, "format": "copy"}
+    return _audio_line(project, info, item, plan,
+                       float(info.get("duration_s") or 0))
+
+
+# ---------------------------------------------------------------- 压制
+def encode(project: dict, workdir: Path, params: dict | None = None,
+           progress=None, log=None, cancelled=None) -> dict:
+    """跑完整 ⑥；返回 {"meta": ..., "files": [...], "audio_files": [...]}。"""
+    progress = progress or (lambda pct, msg: None)
+    log = log or (lambda line: None)
+    cancelled = cancelled or (lambda: False)
+    workdir = Path(workdir)
+
+    info = toolchain_info()
+    if not info.get("ok"):
+        raise RenderError(info.get("reason") or "压制工具链不完整")
+    if not (workdir / "main.ass").is_file():
+        raise RenderError("还没有 ⑤ 的 main.ass：先把模板应用完")
+    media = audio.project_media(project)
+    if not media:
+        raise RenderError("工程里没有视频/音频")
+
+    plan = _plan(params)
+    outputs = planned_outputs(project, plan)
+    if not outputs:
+        raise RenderError("没有勾选任何音频轨，不会输出文件")
+    need_inst = any(o["kind"] == "inst" and o["format"] != "import"
+                    for o in outputs)
+    for item in outputs:
+        if item["format"] == "import":
+            imp = item.get("import") or ""
+            if not imp or not Path(imp).is_file():
+                raise RenderError(f"导入的「{item['label']}」文件不存在：{imp or '未选择'}")
+    instrumental = None
+    if need_inst:
+        sep_status = separate.status(project)
+        if sep_status["state"] != "ready":
+            raise RenderError("伴奏还没准备好（" +
+                              (sep_status["reason"] or "人声分离未完成") + "）")
+        instrumental = Path(sep_status["instrumental"])
+
+    log(f"准备：视频源 {media.name}")
+    log(f"字幕：main.ass 已就绪")
+    log(f"开始视频编码：NVENC・{CODEC_NAMES[plan['codec']]}・"
+        f"{plan['rate_mode'].upper()}・{plan['bitrate']}kbps")
+    tmp_video = workdir / _TMP_VIDEO
+    _unlink(tmp_video)
+    started = time.monotonic()
+
+    progress(1, "准备编码")
+    probe = _run_pipeline(project, workdir, plan, tmp_video, progress, log, cancelled)
+    if cancelled():
+        _unlink(tmp_video)
+        raise Cancelled()
+    log("视频编码完成")
+
+    files = []
+    audio_files = []
+    try:
+        n = max(1, len(outputs))
+        for i, item in enumerate(outputs):
+            if cancelled():
+                raise Cancelled()
+            if item["format"] == "import":
+                src = Path(item["import"])
+            else:
+                src = media if item["kind"] == "orig" else instrumental
+            log(f"音源：{Path(src).name}")
+            pct0 = 80 + int(i * 5 / n)
+            progress(pct0, f"混流{item['label']}")
+            out = Path(item["path"])
+            m = _mux(tmp_video, Path(src), out, item["label"], item, log)
+            m.update({"kind": item["kind"], "label": item["label"],
+                      "audio_format": item["format"],
+                      "audio_depth": item["depth"],
+                      "audio_rate": item["rate"]})
+            files.append(m)
+            log(f"视频混流完成：{out.name}")
+
+            if cancelled():
+                raise Cancelled()
+            if item.get("keep"):
+                codec_hint = ""
+                if item["format"] == "import":
+                    codec_hint = str(_probe_audio_file(item["import"]).get("codec") or "")
+                elif item["kind"] == "orig":
+                    codec_hint = str((probe.get("audio") or {}).get("codec") or "")
+                else:
+                    codec_hint = "flac"
+                audio_out = audio_path_for(item, codec_hint)
+                pct1 = 85 + int(i * 5 / n)
+                progress(pct1, f"提取音轨{item['label']}")
+                size = _extract_audio(Path(src), audio_out, item, log)
+                audio_files.append({
+                    "kind": item["kind"], "label": item["label"],
+                    "path": str(audio_out), "size": size,
+                    "format": item["format"], "codec": item["codec"],
+                    "depth": item["depth"], "rate": item["rate"],
+                })
+                log(f"音轨输出完成：{audio_out.name}")
+            else:
+                log(f"不单独输出音轨：{item['label']}")
+            progress(90 + int(i * 7 / n), f"完成{item['label']}")
+    finally:
+        _unlink(tmp_video)
+
+    meta = {
+        "codec": plan["codec"],
+        "codec_name": CODEC_NAMES[plan["codec"]],
+        "rate_mode": plan["rate_mode"],
+        "bitrate": plan["bitrate"],
+        "vbr_quality": plan["vbr_quality"],
+        "preset": plan["preset"],
+        "depth": plan["depth"],
+        "decode": plan["decode"],
+        "scale": plan["scale"],
+        "burn": plan["burn"],
+        "gop": plan["gop"],
+        "custom": plan["custom"],
+        "orig_keep": plan["orig_keep"],
+        "inst_keep": plan["inst_keep"],
+        "orig_format": plan["orig_format"],
+        "inst_format": plan["inst_format"],
+        "name": base_name(project, plan),
+        "files": files,
+        "audio_files": audio_files,
+        "total_size": (sum(f["size"] for f in files)
+                       + sum(f["size"] for f in audio_files)),
+        "duration_s": round(float(probe.get("duration_s") or 0), 3),
+        "elapsed_s": round(time.monotonic() - started, 1),
+        "nvenc": info.get("version", ""),
+        "created": time.time(),
+    }
+    if plan["export_cover"]:
+        try:
+            progress(98, "导出封面")
+            cover = export_cover(project, base_name(project, plan))
+            meta["cover"] = str(cover)
+            log("封面已导出：" + cover.name)
+        except RenderError as exc:
+            log("封面导出失败：" + str(exc))
+            meta["cover_error"] = str(exc)
+    progress(100, "完成")
+    total_mb = meta["total_size"] / 1048576
+    log(f"压制完成：{elapsed_text(meta['elapsed_s'])} · "
+        f"视频 {len(files)} 个 / 音轨 {len(audio_files)} 个 · {total_mb:.1f}MB")
+    return {"meta": meta, "files": files, "audio_files": audio_files}
+
+
+def elapsed_text(seconds: float) -> str:
+    seconds = int(seconds)
+    if seconds >= 60:
+        return f"{seconds // 60}分{seconds % 60:02d}秒"
+    return f"{seconds}秒"
+
+
+def export_cover(project: dict, name: str | None = None) -> Path:
+    """导出封面：优先复制工程里的 cover.jpg，没有就从视频第 2 秒抓一帧。"""
+    d = projects.project_dir(project)
+    base = _safe_name(name or base_name(project))
+    target = d / f"{base} - 封面.jpg"
+    cover = d / "cover.jpg"
+    if cover.is_file():
+        shutil.copyfile(cover, target)
+        return target
+    ffmpeg = shutil.which("ffmpeg")
+    media = audio.project_media(project)
+    if not ffmpeg or not media:
+        raise RenderError("没有封面，也找不到视频/ffmpeg，无法导出封面")
+    proc = subprocess.run(
+        [ffmpeg, "-v", "error", "-y", "-ss", "2", "-i", str(media),
+         "-frames:v", "1", "-q:v", "2", str(target)],
+        capture_output=True, timeout=120, creationflags=CREATE_NO_WINDOW)
+    if proc.returncode != 0 or not target.is_file():
+        raise RenderError("抓取封面失败")
+    return target

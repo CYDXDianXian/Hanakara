@@ -1,0 +1,48 @@
+# Python / PyInstaller
+__pycache__/
+*.py[cod]
+*.pyd
+*.pyo
+build/
+build_*/
+dist/
+dist_*/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 旧版打包脚本/规格（当前使用 Hanakara.spec）
+KaraWorkbench.spec
+KaraWorkbench_v101.spec
+
+# 本地运行数据（工程、样式库、设置、API Key 等，绝不提交）
+/data/
+/data-location.txt
+/portable.flag
+/.shots-data/
+*.log
+
+# 外部工具二进制（体积过大、许可见 tools/README.md；按说明自行下载）
+/tools/NVEncC/
+/tools/aegisub-cli.exe
+/tools/yt-dlp.exe
+/tools/ffmpeg/
+/tools/ffprobe/
+/tools/__pycache__/
+
+# 旧文档截图包含本机路径，不提交；新截图在 docs/screenshots/
+/docs/preview-*.png
+/docs/screenshots/autoalign.png
+/docs/screenshots/edit.png
+/docs/screenshots/template.png
+/docs/screenshots/render.png
+/docs/screenshots/sub.png
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+*.bak

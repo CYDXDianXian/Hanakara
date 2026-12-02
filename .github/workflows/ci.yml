@@ -1,0 +1,35 @@
+name: syntax-check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Compile Python sources
+        run: python -m compileall -q core ui tools main.py
+
+      - name: Check for accidental large files
+        shell: pwsh
+        run: |
+          $limit = 95MB
+          $bad = Get-ChildItem -Recurse -File |
+            Where-Object { $_.Length -gt $limit -and $_.FullName -notmatch '\\.git\\' }
+          if ($bad) {
+            $bad | ForEach-Object { Write-Error ("大文件未排除：" + $_.FullName) }
+            exit 1
+          }
+          Write-Host "No file over 95 MB."

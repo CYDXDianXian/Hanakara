@@ -1,0 +1,925 @@
+"""主窗口：首页（工作区）⇄ 项目工作台。"""
+from __future__ import annotations
+
+import shutil
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QPainter, QShortcut
+from PySide6.QtWidgets import (
+    QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit,
+    QPushButton, QScrollArea, QSizeGrip, QSizePolicy, QStackedWidget,
+    QVBoxLayout, QWidget,
+)
+
+from core import pipeline, projects, singers, storage
+from core.jobs import Job
+from core.sample import build_sample
+from ui import theme
+from ui.auto_align_page import AutoAlignPage
+from ui.home import HomePage
+from ui.lyric_editor import LyricEditorPage
+from ui.new_project import NewProjectDialog
+from ui.pages import StagePage  # noqa: F401  (保留旧阶段页类，当前未挂到 ⑥)
+from ui.reading_page import ReadingPage
+from ui.render_page import RenderPage
+from ui.template_page import TemplatePage
+from ui.timing_editor import TimingPage
+from ui.theme import C
+from ui.widgets import Chip, StepItem, Toast, button
+
+ORDER = [s["id"] for s in pipeline.STAGES]
+
+
+def _load_pages(project: dict) -> list[dict]:
+    """兼容 v0.5/v0.6 的 pages 格式，统一成 {name, original, translation}。"""
+    raw = project["lyrics"].get("raw") or ""
+    pages = project["lyrics"].get("pages") or []
+    out: list[dict] = []
+    for pg in pages:
+        if "original" in pg or "translation" in pg:
+            out.append({"name": pg.get("name") or "原词",
+                        "original": pg.get("original") or "",
+                        "translation": pg.get("translation") or "",
+                        "combined": pg.get("combined") or ""})
+        else:
+            out.append({"name": pg.get("name") or "原词",
+                        "original": pg.get("text") or "",
+                        "translation": "", "combined": ""})
+    # 旧版「原词 + 译词」两页 → 合成一页的原词/翻译
+    if len(out) >= 2 and out[1]["name"].startswith("译词") and not out[0]["translation"]:
+        out[0]["translation"] = out[1]["original"]
+        out.pop(1)
+    if not out:
+        out = [{"name": "主词", "original": raw, "translation": "", "combined": ""}]
+    elif raw and not out[0]["original"]:
+        out[0]["original"] = raw
+    out[0]["name"] = "主词"
+    return out
+
+
+class TitleBar(QWidget):
+    def __init__(self, win: "MainWindow"):
+        super().__init__()
+        self.win = win
+        self.setObjectName("TitleBar")
+        self.setFixedHeight(48)
+        self._drag = None
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 8, 12, 4)
+        lay.setSpacing(8)
+
+        self.back = button("‹ 工作区", "Ghost")
+        self.back.hide()
+        lay.addWidget(self.back)
+
+        dot = QLabel()
+        dot.setFixedSize(10, 10)
+        dot.setStyleSheet(f"background:{C['accent']}; border-radius:5px;")
+        lay.addWidget(dot)
+
+        self.name = QLabel("Hanakara")
+        self.name.setObjectName("AppName")
+        lay.addWidget(self.name)
+
+        self.ver = QLabel("v0.0.1")
+        self.ver.setObjectName("AppVer")
+        lay.addWidget(self.ver)
+        lay.addStretch(1)
+
+        self.btn_data = button("数据", "Ghost")
+        self.btn_log = button("日志", "Ghost")
+        self.btn_reset = button("重置", "Ghost")
+        self.btn_reset.hide()
+        lay.addWidget(self.btn_data)
+        lay.addWidget(self.btn_log)
+        lay.addWidget(self.btn_reset)
+        lay.addSpacing(4)
+
+        for text, kind, slot in (
+            ("—", "window", win.showMinimized),
+            ("□", "window", win.toggle_max),
+            ("✕", "close", win.close),
+        ):
+            b = button(text, kind)
+            b.clicked.connect(slot)
+            lay.addWidget(b)
+
+    # ------------------------------------------------------------ 状态
+    def set_project(self, label: str | None) -> None:
+        self._full = label or "Hanakara"
+        self.ver.setVisible(label is None)
+        self.back.setVisible(label is not None)
+        self.btn_reset.setVisible(label is not None)
+        self._apply_elide()
+
+    def _apply_elide(self) -> None:
+        fm = self.name.fontMetrics()
+        avail = max(160, min(self.width() // 2 - 230, self.width() - 420))
+        self.name.setText(fm.elidedText(getattr(self, "_full", "Hanakara"),
+                                        Qt.ElideRight, avail))
+        self.name.setToolTip(getattr(self, "_full", ""))
+
+    def resizeEvent(self, e):  # noqa: N802
+        super().resizeEvent(e)
+        self._apply_elide()
+
+    # ------------------------------------------------------------ 拖动
+    def mousePressEvent(self, e):  # noqa: N802
+        if e.button() == Qt.LeftButton:
+            self._drag = e.globalPosition().toPoint() - self.win.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, e):  # noqa: N802
+        if self._drag is not None and e.buttons() & Qt.LeftButton and not self.win.isMaximized():
+            self.win.move(e.globalPosition().toPoint() - self._drag)
+
+    def mouseReleaseEvent(self, e):  # noqa: N802
+        self._drag = None
+
+    def mouseDoubleClickEvent(self, e):  # noqa: N802
+        if e.button() == Qt.LeftButton:
+            self.win.toggle_max()
+
+
+class LogDialog(QDialog):
+    def __init__(self, parent, lines: list[str]):
+        super().__init__(parent)
+        self.setWindowTitle("运行日志")
+        self.resize(720, 460)
+        self.setStyleSheet(f"QDialog {{ background:{C['bg']}; }}")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 16, 16, 16)
+        edit = QPlainTextEdit()
+        edit.setObjectName("Log")
+        edit.setReadOnly(True)
+        edit.setPlainText("\n".join(lines[-500:]))
+        lay.addWidget(edit)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        close = button("关闭", "Primary")
+        close.clicked.connect(self.accept)
+        row.addWidget(close)
+        lay.addLayout(row)
+
+
+class MainWindow(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.project: dict | None = None
+        self._log: list[str] = []
+        self._job: Job | None = None
+        self._stage_pages: dict = {}
+
+        self.setWindowTitle("Hanakara")
+        self.setMinimumSize(1180, 720)
+        self.resize(1500, 920)
+        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+
+        self._build()
+        self._wire()
+        self._bootstrap()
+        self._note("v0.0.1：Hanakara 桌面版；③ 自动打轴支持 MiliKara / FA-Kara "
+                   "双引擎，在「打轴引擎」标题右侧切换；FA-Kara 需要外部 Python "
+                   "（torch / torchaudio）与 MMS_FA 模型")
+
+    # ------------------------------------------------------------ 构建
+    def _build(self) -> None:
+        self.outer = QVBoxLayout(self)
+        self.outer.setContentsMargins(14, 14, 14, 14)
+
+        self.root = QFrame()
+        self.root.setObjectName("Root")
+        self.outer.addWidget(self.root)
+
+        lay = QVBoxLayout(self.root)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.titlebar = TitleBar(self)
+        lay.addWidget(self.titlebar)
+
+        body = QHBoxLayout()
+        body.setContentsMargins(12, 4, 12, 8)
+        body.setSpacing(12)
+
+        self.sidebar = QWidget()
+        self.sidebar.setObjectName("Sidebar")
+        self.sidebar.setFixedWidth(214)
+        side_lay = QVBoxLayout(self.sidebar)
+        side_lay.setContentsMargins(6, 6, 6, 6)
+        side_lay.setSpacing(6)
+
+        short = {"edit": "导入并编辑", "reading": "本地 / 在线",
+                 "autoalign": "MiliKara / FA-Kara", "align": "逐行校对",
+                 "sub": "生成 ASS", "render": "硬字幕 / 双音轨"}
+        self.steps: dict[str, StepItem] = {}
+        for i, st in enumerate(pipeline.STAGES):
+            title = st["label"].split(" ", 1)[-1]
+            item = StepItem(st["id"], str(i + 1), title, short.get(st["id"], ""))
+            self.steps[st["id"]] = item
+            side_lay.addWidget(item)
+        side_lay.addStretch(1)
+        self.env_chip = Chip("检测环境…", "normal")
+        side_lay.addWidget(self.env_chip, 0, Qt.AlignLeft)
+        self.sidebar.hide()
+        body.addWidget(self.sidebar)
+
+        self.stack = QStackedWidget()
+        self.home = HomePage()
+        self.stack.addWidget(self.home)
+
+        self.edit_page = LyricEditorPage()
+        self.reading_page = ReadingPage()
+        self.auto_page = AutoAlignPage()
+        self.align_page = TimingPage()
+        self.template_page = TemplatePage()
+        self.render_page = RenderPage()
+        self._stage_pages = {}
+
+        for page in (self.edit_page, self.reading_page, self.auto_page,
+                     self.align_page, self.template_page, self.render_page):
+            self.stack.addWidget(self._wrap(page))
+        body.addWidget(self.stack, 1)
+        lay.addLayout(body, 1)
+
+        status = QWidget()
+        status.setFixedHeight(42)
+        s_lay = QHBoxLayout(status)
+        s_lay.setContentsMargins(20, 0, 12, 8)
+        s_lay.setSpacing(10)
+        self.status_left = QLabel("")
+        self.status_left.setStyleSheet(f"color:{C['sub']}; font-size:11.5px;")
+        self.saved_label = QLabel("")
+        self.saved_label.setStyleSheet(f"color:{C['faint']}; font-size:11px;")
+        self.status_right = QLabel("")
+        self.status_right.setStyleSheet(f"color:{C['faint']}; font-size:11.5px;")
+        s_lay.addWidget(self.status_left)
+        s_lay.addWidget(self.saved_label)
+        s_lay.addStretch(1)
+        s_lay.addWidget(self.status_right)
+        s_lay.addWidget(QSizeGrip(status), 0, Qt.AlignBottom | Qt.AlignRight)
+        lay.addWidget(status)
+
+        self.toast = Toast(self.root)
+        self.toast.hide()
+
+        for i, key in enumerate(ORDER, start=1):
+            sc = QShortcut(QKeySequence(f"Ctrl+{i}"), self)
+            sc.activated.connect(lambda k=key: self.show_step(k))
+
+    def _wrap(self, page: QWidget) -> QScrollArea:
+        sa = QScrollArea()
+        sa.setWidgetResizable(True)
+        sa.setFrameShape(QFrame.NoFrame)
+        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sa.viewport().setAutoFillBackground(False)
+        holder = QWidget()
+        holder.setAutoFillBackground(False)
+        lay = QVBoxLayout(holder)
+        lay.setContentsMargins(10, 8, 12, 8)
+        page.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        lay.addWidget(page, 1)
+        sa.setWidget(holder)
+        return sa
+
+    # ------------------------------------------------------------ 接线
+    def _wire(self) -> None:
+        for key, item in self.steps.items():
+            item.clicked.connect(self.show_step)
+
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(420)
+        self._timer.timeout.connect(self._commit_text)
+
+        self.edit_page.edited.connect(lambda _t: self._timer.start())
+        self.edit_page.edited.connect(self._update_stats_now)
+        self.edit_page.sampleRequested.connect(self._load_sample)
+        self.edit_page.notified.connect(self._toast)
+        self.edit_page.saveRequested.connect(self._save_now)
+        self.edit_page.nextRequested.connect(self._next_step)
+        self.reading_page.nextRequested.connect(self._on_reading_next)
+        self.reading_page.autosaveRequested.connect(self._on_reading_autosave)
+        self.reading_page.notified.connect(self._toast)
+
+        self.align_page.autosaveRequested.connect(self._on_align_autosave)
+        self.align_page.notified.connect(self._toast)
+        self.align_page.nextRequested.connect(self._on_align_next)
+
+        self.auto_page.nextRequested.connect(self._on_auto_next)
+        self.auto_page.skipRequested.connect(self._on_auto_next)
+        self.auto_page.notified.connect(self._toast)
+        self.auto_page.finished.connect(self._on_auto_done)
+        self.auto_page.issueActivated.connect(self._on_auto_issue)
+        self.auto_page.manualRequested.connect(self._on_auto_manual)
+        self.align_page.returnToAutoRequested.connect(
+            self._on_align_return_auto)
+
+        self.template_page.nextRequested.connect(self._on_sub_next)
+        self.template_page.notified.connect(self._toast)
+        self.template_page.finished.connect(self._on_sub_done)
+        self.template_page.templateChanged.connect(self._on_template_changed)
+        self.template_page.editLineRequested.connect(self._on_template_edit_line)
+        self.template_page.dataChanged.connect(self._refresh)
+
+        self.render_page.notified.connect(self._toast)
+        self.render_page.finished.connect(self._on_render_done)
+        self.render_page.sepProgress.connect(self._on_sep_progress)
+        self.render_page.sepDone.connect(self._on_sep_done)
+        self.render_page.sepFailed.connect(self._on_sep_failed)
+
+        # 文本框改动实时落盘（180ms 合并写盘，避免每个键都写磁盘）
+        self._pages_timer = QTimer(self)
+        self._pages_timer.setSingleShot(True)
+        self._pages_timer.setInterval(180)
+        self._pages_timer.timeout.connect(self._commit_pages)
+        self.edit_page.pagesChanged.connect(lambda: self._pages_timer.start())
+
+        self.titlebar.btn_log.clicked.connect(self._show_log)
+        self.titlebar.btn_data.clicked.connect(self._open_data)
+        self.titlebar.btn_reset.clicked.connect(self._reset_project)
+        self.titlebar.back.clicked.connect(self._go_home)
+
+        self.home.newRequested.connect(self._new_project)
+        self.home.openRequested.connect(self._open_project)
+        self.home.deleteRequested.connect(self._delete_project)
+
+    # ------------------------------------------------------------ 启动
+    def _bootstrap(self) -> None:
+        self._go_home()
+        ff = shutil.which("ffmpeg")
+        self.env_chip.setText("ffmpeg 就绪" if ff else "ffmpeg 缺失")
+        self.env_chip.set_variant("ok" if ff else "warn")
+        self.status_right.setText(f"Python 运行时已内嵌 · 数据 {storage.DATA}")
+        self.status_right.setToolTip(
+            f"{storage.REASON}\n{storage.DATA}\n（数据与程序分离，更新 exe 不会清空工程）")
+        if storage.REASON.startswith("程序目录"):
+            self._toast("警告：数据目录回退到程序目录，更新可能丢工程")
+
+    def _note(self, msg: str) -> None:
+        self._log.append(f"{time.strftime('%H:%M:%S')}  {msg}")
+
+    def _toast(self, text: str) -> None:
+        if hasattr(self, "toast"):
+            self.toast.show_text(text)
+
+    def resizeEvent(self, e):  # noqa: N802
+        super().resizeEvent(e)
+        if hasattr(self, "toast"):
+            self.toast.reposition()
+
+    # ------------------------------------------------------------ 导航
+    def _go_home(self) -> None:
+        if self.project:
+            self.template_page.shutdown_preview()
+            self.render_page.stop_render()
+            self._commit_text()
+            self._commit_pages()
+        self.project = None
+        self.home.refresh()
+        self.stack.setCurrentIndex(0)
+        self.stack.update()
+        self.root.update()
+        self.sidebar.hide()
+        self.titlebar.set_project(None)
+        self.setWindowTitle("Hanakara")
+        self.status_left.setText("选择已有项目，或新建一个")
+
+    def _open_project(self, pid: str) -> None:
+        p = projects.load(pid)
+        if not p:
+            self._note(f"项目 {pid} 读取失败")
+            return
+        try:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            QApplication.processEvents()
+            copied = projects.ensure_local_media(p)
+        except OSError as exc:
+            copied = False
+            self._note(f"视频复制到项目文件夹失败：{exc}")
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.project = p
+        # 单演唱者工程：打开时把默认演唱者落实到行/音；多人行则清空行级。
+        if singers.ensure_project_actors(p):
+            try:
+                projects.save(p)
+            except OSError:
+                pass
+        meta = p["meta"]
+        pages = _load_pages(p)
+        self.edit_page.set_pages(pages)
+        self.edit_page.set_language_mode(p["lyrics"].get("language_mode", "bilingual"))
+        self.reading_page.set_project(p, pages, p["artifacts"].get("reading"))
+        self.auto_page.set_project(p)
+        self.align_page.set_project(p)
+        self.template_page.set_project(p)
+        self.render_page.set_project(p)
+        self.stack.setCurrentIndex(1)
+        self.sidebar.show()
+        label = meta.get("title") or "未命名"
+        if meta.get("artist"):
+            label = f"{label} - {meta['artist']}"
+        self.titlebar.set_project(label)
+        self.setWindowTitle(f"{label} · Hanakara")
+        self.show_step("edit")
+        self._refresh()
+        self.stack.update()
+        self.raise_()
+        self.activateWindow()
+        self._note(f"打开项目 {pid}：{label}")
+        self._toast("视频已复制到项目文件夹" if copied else "已打开项目")
+
+    def _new_project(self) -> None:
+        dlg = NewProjectDialog(self)
+        if dlg.exec() and dlg.project:
+            self.home.refresh()
+            self._open_project(dlg.project["id"])
+            if getattr(dlg, "matched_singer", None):
+                self._note(f"已自动加载演唱者配色：{dlg.matched_singer}")
+                self._toast(f"已自动加载演唱者配色：{dlg.matched_singer}")
+
+    def _delete_project(self, pid: str) -> None:
+        p = projects.load(pid)
+        if not p:
+            return
+        title = p["meta"].get("title") or "未命名"
+        box = QMessageBox(self)
+        box.setWindowTitle("删除项目")
+        box.setText(f"删除项目「{title}」？\n项目文件夹（视频、封面、工程）会一起删除。")
+        box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+        box.setDefaultButton(QMessageBox.No)
+        if box.exec() != QMessageBox.Yes:
+            return
+        if self.project and self.project.get("id") == pid:
+            self._go_home()
+        projects.delete(pid)
+        self.home.refresh()
+        self._note(f"已删除项目 {pid}")
+        self._toast("项目已删除")
+
+    def _update_stats_now(self, text: str) -> None:
+        result = pipeline.validate_lyrics(text)
+        self.edit_page.set_stats(result["stats"], result["issues"])
+
+    def _save_now(self) -> None:
+        if not self.project:
+            return
+        self._commit_text()
+        self._commit_pages()
+        self._toast("已保存")
+
+    def _next_step(self) -> None:
+        if not self.project:
+            return
+        self._commit_text()
+        self._commit_pages()
+        self.show_step("reading")
+
+    def _commit_pages(self) -> None:
+        if not self.project:
+            return
+        self.project["lyrics"]["pages"] = self.edit_page.pages_data()
+        self.project["lyrics"]["language_mode"] = self.edit_page.language_mode
+        projects.save(self.project)
+        stamp = time.strftime("%H:%M:%S")
+        self.saved_label.setText(f"已保存 {stamp}")
+        self.edit_page.set_saved(stamp)
+
+    def show_step(self, key: str) -> None:
+        if not self.project or key not in ORDER:
+            return
+        # 离开④前先兜底保存手动补时轴的锚点（不管从哪个入口离开），
+        # 保证紧接着刷新的 ③ 计划里已经能看到这些锚点。
+        if key != "align" and hasattr(self, "align_page"):
+            manual = self.align_page.manual_anchor_times()
+            if manual:
+                self.project.setdefault("manual_anchors", {}).update(
+                    {str(k): int(v) for k, v in manual.items()})
+                projects.save(self.project)
+        if key != "sub":
+            self.template_page.stop_preview()
+        if key == "reading":
+            self.reading_page.set_pages(self.edit_page.pages_data())
+        if key == "autoalign":
+            self.auto_page.set_project(self.project)
+        if key == "align":
+            self.align_page.set_project(self.project, reload=True)
+        else:
+            self.align_page.show_return_to_auto(False)
+        if key == "sub":
+            self.template_page.set_project(self.project)
+        if key == "render":
+            self.render_page.refresh_meta()
+            if self.project:
+                self.render_page.set_project(self.project)
+        self.stack.setCurrentIndex(ORDER.index(key) + 1)
+        self.stack.update()
+        for k, item in self.steps.items():
+            item.set_active(k == key)
+
+    # ------------------------------------------------------------ 刷新
+    def _refresh(self) -> None:
+        if not self.project:
+            return
+        p = self.project
+        v = pipeline.validate_lyrics(p["lyrics"]["raw"])
+        self.edit_page.set_stats(v["stats"], v["issues"])
+        for st in pipeline.STAGES:
+            sid = st["id"]
+            status = p["stages"][sid]["status"]
+            self.steps[sid].set_status(status)
+            if sid in self._stage_pages:
+                self._stage_pages[sid].set_status(status)
+                self._stage_pages[sid].set_result(p["artifacts"].get(sid))
+            if sid == "reading":
+                self.reading_page.set_status(status)
+            if sid == "autoalign":
+                self.auto_page.set_status(status)
+            if sid == "align":
+                self.align_page.set_status(status)
+            if sid == "sub":
+                self.template_page.set_status(status)
+            if sid == "render":
+                self.render_page.refresh_meta()
+        self.status_left.setText("")
+
+    # ------------------------------------------------------------ 动作
+    def _commit_text(self) -> None:
+        if not self.project:
+            return
+        text = self.edit_page.text()
+        p = self.project
+        if p["lyrics"]["raw"] == text:
+            self._refresh()
+            return
+        p["lyrics"]["raw"] = text
+        p["lyrics"]["pages"] = self.edit_page.pages_data()
+        st = p["stages"]["edit"]
+        if text.strip():
+            st["status"] = "done"
+            st["rev"] += 1
+            st["at"] = time.time()
+            pipeline.mark_stale(p, "edit")
+        else:
+            st["status"] = "pending"
+        projects.save(p)
+        stamp = time.strftime("%H:%M:%S")
+        self.saved_label.setText(f"已保存 {stamp}")
+        self.edit_page.set_saved(stamp)
+        self._refresh()
+
+    def _load_sample(self) -> None:
+        if not self.project:
+            return
+        sample = build_sample()
+        self.edit_page.set_text(sample["text"])
+        self._commit_text()
+        self._note(f"已载入示例：{sample['title']}")
+        self._toast(f"已载入示例：{sample['title']}")
+
+    def _set_mode(self, mode: str) -> None:
+        if not self.project:
+            return
+        self.project["lyrics"]["mode"] = mode
+        projects.save(self.project)
+        self._note(f"对齐模式 → {mode}")
+
+    def _start_job(self, stage: str) -> None:
+        if not self.project:
+            return
+        if self._job is not None and self._job.isRunning():
+            self._note("还有任务在跑")
+            return
+        page = self._stage_pages[stage]
+        self.project["stages"][stage]["status"] = "running"
+        self._refresh()
+        page.set_running(True)
+        page.set_progress(0, "启动中")
+
+        job = Job(stage, self.project, projects.workdir(self.project))
+        self._job = job
+        job.progressed.connect(lambda v, m: page.set_progress(v, m))
+        job.logged.connect(self._note)
+        job.succeeded.connect(lambda res: self._job_done(stage, res))
+        job.failed.connect(lambda err: self._job_failed(stage, err))
+        job.finished.connect(self._clear_job)
+        job.start()
+
+    def _clear_job(self) -> None:
+        if self._job is not None:
+            self._job.deleteLater()
+            self._job = None
+
+    def _job_done(self, stage: str, result: dict) -> None:
+        p = self.project
+        if not p:
+            return
+        p["stages"][stage].update(status="done", at=time.time())
+        p["artifacts"][stage] = result
+        pipeline.mark_stale(p, stage)
+        projects.save(p)
+        self._stage_pages[stage].set_running(False)
+        self._stage_pages[stage].set_progress(100, "完成")
+        self._note(f"{stage} 完成：{result}")
+        self._toast(f"{stage} 完成")
+        self._refresh()
+
+    def _job_failed(self, stage: str, err: str) -> None:
+        if not self.project:
+            return
+        cancelled = err == "已取消"
+        self.project["stages"][stage]["status"] = "pending" if cancelled else "failed"
+        projects.save(self.project)
+        page = self._stage_pages[stage]
+        page.set_running(False)
+        page.set_progress(0, "已取消" if cancelled else "失败")
+        self._note(f"{stage} {'已取消' if cancelled else '失败：' + err}")
+        self._refresh()
+
+    def _store_reading_artifact(self, artifact: dict) -> None:
+        p = self.project
+        p["artifacts"]["reading"] = artifact
+        p["stages"]["reading"].update(status="done", at=time.time())
+        pipeline.mark_stale(p, "reading")
+        try:
+            work = projects.workdir(p)
+            work.mkdir(parents=True, exist_ok=True)
+            pages = artifact.get("pages") or [{"text": artifact.get("text", "")}]
+            for i, page in enumerate(pages, 1):
+                name = "furigana.txt" if i == 1 else f"furigana_{i}.txt"
+                (work / name).write_text(page.get("text", ""), encoding="utf-8")
+        except OSError:
+            pass
+        projects.save(p)
+
+    def _on_reading_autosave(self, payload: dict) -> None:
+        p = self.project
+        if not p:
+            return
+        artifact = payload.get("artifact")
+        if artifact:
+            # 打开工程时②页面会触发一次自动保存；内容没变就不要把下游打成 stale
+            old = (p.get("artifacts") or {}).get("reading")
+            same = bool(old) and all(
+                old.get(key) == artifact.get(key)
+                for key in ("text", "pages", "mode", "rubies", "dict"))
+            if same:
+                stamp = time.strftime("%H:%M:%S")
+                self.saved_label.setText(f"已保存 {stamp}")
+                self.reading_page.set_saved(stamp)
+                return
+            self._store_reading_artifact(artifact)
+        else:
+            projects.save(p)
+        stamp = time.strftime("%H:%M:%S")
+        self.saved_label.setText(f"已保存 {stamp}")
+        self.reading_page.set_saved(stamp)
+        self._refresh()
+
+    def _on_reading_next(self, artifact: dict) -> None:
+        p = self.project
+        if not p:
+            return
+        self._store_reading_artifact(artifact)
+        stamp = time.strftime("%H:%M:%S")
+        self.saved_label.setText(f"已保存 {stamp}")
+        self.reading_page.set_saved(stamp)
+        self._note("注音结果已保存，进入③自动打轴")
+        self._refresh()
+        self._toast("注音已保存")
+        self.show_step("autoalign")
+
+    def _on_auto_done(self, payload: dict) -> None:
+        p = self.project
+        if not p:
+            return
+        artifact = payload.get("artifact")
+        meta = payload.get("meta") or {}
+        now = time.time()
+        p["artifacts"]["autoalign"] = meta
+        if artifact:
+            p["artifacts"]["align"] = artifact
+        old = p["stages"].get("autoalign") or {}
+        p["stages"]["autoalign"] = {"status": "done", "rev": int(old.get("rev", 0)) + 1,
+                                    "at": now}
+        pipeline.mark_stale(p, "autoalign")
+        align = p["stages"].setdefault("align", {"status": "pending", "rev": 0, "at": None})
+        align.update(status="draft", at=now)
+        projects.save(p)
+        self._refresh()
+        self._toast(f"自动打轴完成：{meta.get('lines', 0)} 行 / {meta.get('units', 0)} 音")
+
+    def _on_auto_next(self) -> None:
+        if not self.project:
+            return
+        self._note("自动打轴结果已就绪，进入④编辑时轴")
+        self.show_step("align")
+
+    def _on_auto_issue(self, page_index: int, line_index: int,
+                       unit_index: int) -> None:
+        if not self.project:
+            return
+        self._note("跳到④编辑时轴的问题音节")
+        self.show_step("align")
+        self.align_page.reveal_line(page_index, line_index, unit_index)
+
+    def _on_auto_manual(self, page_index: int, line_index: int) -> None:
+        if not self.project:
+            return
+        # 手动补时轴不再把整页所有行重置成 0:00–0:05（那会把之前手打过的时间也清掉，
+        # 而且每切一行波形都弹回 0 秒）。已有时间原样保留；切到还没打轴的下一行时，
+        # ④ 行模式会自动把起点接在上一行结尾后 2 秒（见 TimingPage._chain_untimed_line）。
+        self._note("手动补时轴：返回后自动作为 LRC 软锚点")
+        self.show_step("align")
+        self.align_page.show_line_mode(page_index, line_index)
+
+    def _on_align_return_auto(self) -> None:
+        if not self.project:
+            return
+        manual = self.align_page.manual_anchor_times()
+        if manual:
+            self.project.setdefault("manual_anchors", {}).update(manual)
+            projects.save(self.project)
+        self.align_page.show_return_to_auto(False)
+        self._note("行时间已保存为 LRC 软锚点，回到自动打轴")
+        self.show_step("autoalign")
+
+    def _on_align_autosave(self, payload: dict) -> None:
+        p = self.project
+        if not p:
+            return
+        artifact = payload.get("artifact")
+        if not artifact:
+            return
+        p["artifacts"]["align"] = artifact
+        p["stages"]["align"].update(status="done", at=time.time())
+        anchors = payload.get("manual_anchors") or {}
+        if anchors:
+            # 手动补时轴的行时间随时写回：从左侧导航离开 ④ 也不会丢失锚点。
+            p.setdefault("manual_anchors", {}).update(
+                {str(k): int(v) for k, v in anchors.items()})
+        pipeline.mark_stale(p, "align")
+        projects.save(p)
+        stamp = time.strftime("%H:%M:%S")
+        self.saved_label.setText(f"已保存 {stamp}")
+        self.align_page.set_saved(stamp)
+        self.align_page.set_status("done")
+        self.steps["align"].set_status("done")
+        self.status_left.setText("")
+
+    def _on_align_next(self) -> None:
+        if not self.project:
+            return
+        self.align_page.set_status("done")
+        self._note("④ 时轴已保存，进入⑤应用模板")
+        self.show_step("sub")
+
+    def _on_sub_done(self, payload: dict) -> None:
+        p = self.project
+        if not p:
+            return
+        meta = payload.get("meta") or {}
+        if not meta:
+            return
+        p.setdefault("artifacts", {})["sub"] = meta
+        st = p["stages"].setdefault("sub", {"status": "pending", "rev": 0, "at": None})
+        st.update(status="done", at=time.time(), rev=int(st.get("rev", 0)) + 1)
+        pipeline.mark_stale(p, "sub")
+        projects.save(p)
+        self._refresh()
+        self._note(f"⑤ 模板完成：{meta.get('events', 0)} 条事件 → {meta.get('ass', 'main.ass')}")
+        self._toast(f"模板已应用：{meta.get('events', 0)} 条事件")
+
+    def _on_sub_next(self) -> None:
+        if not self.project:
+            return
+        self._note("⑤ 产物已就绪，进入⑥压制导出")
+        self.show_step("render")
+
+    def _on_template_edit_line(self, page_index: int, line_index: int) -> None:
+        if not self.project:
+            return
+        self.show_step("align")
+        self.align_page.reveal_line(page_index, line_index)
+
+    def _on_template_changed(self, path: str) -> None:
+        p = self.project
+        if not p:
+            return
+        p.setdefault("template", {})["path"] = path
+        projects.save(p)
+        self._note(f"模板切换：{Path(path).name}" if path else "恢复内置模板")
+
+    # ------------------------------------------------------------ ⑥ 压制/分离
+    def _on_render_done(self, payload: dict) -> None:
+        p = self.project
+        if not p:
+            return
+        meta = payload.get("meta") or {}
+        if not meta:
+            return
+        p.setdefault("artifacts", {})["render"] = meta
+        p.setdefault("render", {})["name"] = meta.get("name") or ""
+        st = p["stages"].setdefault("render", {"status": "pending", "rev": 0, "at": None})
+        st.update(status="done", at=time.time(), rev=int(st.get("rev", 0)) + 1)
+        projects.save(p)
+        self._refresh()
+        size = float(meta.get("total_size", 0)) / 1048576
+        self._note(f"⑥ 压制完成：{size:.1f}MB / {meta.get('elapsed_s', '—')}s")
+        self._toast(f"压制完成：{size:.1f}MB")
+
+    def _on_sep_progress(self, pct: int, msg: str) -> None:
+        if self.project:
+            self.status_left.setText(f"伴奏分离中 {pct}%")
+
+    def _on_sep_done(self, meta: dict) -> None:
+        self.status_left.setText("")
+        self._note(f"伴奏已就绪：{meta.get('instrumental', '')}")
+        self._toast("伴奏已就绪")
+
+    def _on_sep_failed(self, err: str) -> None:
+        self.status_left.setText("")
+        if err != "已取消":
+            self._note("伴奏分离失败：" + err)
+
+    def _cancel_job(self, stage: str) -> None:
+        if self._job and self._job.isRunning():
+            self._job.cancel()
+            self._note("已请求取消")
+
+    def _open_work(self) -> None:
+        if not self.project:
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(projects.workdir(self.project))))
+
+    def _open_data(self) -> None:
+        storage.DATA.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(storage.DATA)))
+        self._toast(f"数据目录：{storage.DATA}")
+
+    def _show_log(self) -> None:
+        LogDialog(self, self._log).exec()
+
+    def _reset_project(self) -> None:
+        if not self.project:
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("重置项目")
+        box.setText("清空这个项目的歌词、阶段状态与产物？（视频与封面保留）")
+        box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+        box.setDefaultButton(QMessageBox.No)
+        if box.exec() != QMessageBox.Yes:
+            return
+        p = self.project
+        work = projects.workdir(p)
+        shutil.rmtree(work, ignore_errors=True)
+        p["lyrics"]["raw"] = ""
+        p["stages"] = pipeline.new_project()["stages"]
+        p["artifacts"] = {}
+        projects.save(p)
+        self.edit_page.set_pages([{"name": "主词", "original": "",
+                                   "translation": "", "combined": ""}])
+        self.edit_page.set_language_mode("bilingual")
+        self.template_page.set_project(p)
+        self.render_page.set_project(p)
+        self._note("项目已重置")
+        self._toast("项目已重置")
+        self._refresh()
+
+    # ------------------------------------------------------------ 窗口
+    def toggle_max(self) -> None:
+        self.showNormal() if self.isMaximized() else self.showMaximized()
+
+    def changeEvent(self, e):  # noqa: N802
+        if e.type() == QEvent.WindowStateChange:
+            maxed = self.isMaximized()
+            self.outer.setContentsMargins(0, 0, 0, 0) if maxed \
+                else self.outer.setContentsMargins(14, 14, 14, 14)
+            self.root.setProperty("max", "true" if maxed else "false")
+            self.root.style().unpolish(self.root)
+            self.root.style().polish(self.root)
+        super().changeEvent(e)
+
+    def closeEvent(self, e):  # noqa: N802
+        self.template_page.shutdown_preview()
+        self.render_page.shutdown()
+        if self.project:
+            self._commit_text()
+            self._commit_pages()
+        super().closeEvent(e)
+
+    def paintEvent(self, _e):  # noqa: N802
+        """自己画窗口投影：不用 QGraphicsEffect，避免切页时只刷新鼠标扫过的控件。"""
+        if self.isMaximized():
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.root.geometry())
+        p.setPen(Qt.NoPen)
+        for i in range(10, 0, -1):
+            p.setBrush(QColor(18, 26, 42, 4))
+            p.drawRoundedRect(r.adjusted(-i, -i + 4, i, i + 4), 22 + i, 22 + i)
+        p.end()
