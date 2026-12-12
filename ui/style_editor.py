@@ -1,7 +1,7 @@
 """二级窗口：Aegisub 风格单样式编辑器。"""
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRect, Qt
+from PySide6.QtCore import QPointF, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
@@ -16,7 +16,7 @@ from .fonts import ass_font_base
 
 
 class ColorSwatch(QWidget):
-    colorChanged = None
+    colorChanged = Signal()
 
     def __init__(self, title: str, ass_value: str, parent=None):
         super().__init__(parent)
@@ -59,12 +59,7 @@ class ColorSwatch(QWidget):
         if picked is None:
             return
         self.set_qcolor(picked)
-        parent = self.parentWidget()
-        while parent is not None:
-            if hasattr(parent, "_update_preview"):
-                parent._update_preview()
-                break
-            parent = parent.parentWidget()
+        self.colorChanged.emit()
 
 
 class AlignRadio(QWidget):
@@ -121,6 +116,13 @@ class StylePreview(QWidget):
         self._bg = color
         self.update()
 
+    @staticmethod
+    def _ass_bool(val) -> bool:
+        try:
+            return int(float(str(val or "0"))) != 0
+        except (TypeError, ValueError):
+            return False
+
     def paintEvent(self, event):  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -133,14 +135,36 @@ class StylePreview(QWidget):
             p.setBrush(Qt.NoBrush)
         v = self._values
         font = ass_font_base(str(v.get("Fontname") or "Arial"))
+        font.setBold(self._ass_bool(v.get("Bold")))
+        font.setItalic(self._ass_bool(v.get("Italic")))
+        font.setUnderline(self._ass_bool(v.get("Underline")))
+        font.setStrikeOut(self._ass_bool(v.get("StrikeOut")))
+        try:
+            spacing = float(str(v.get("Spacing") or 0))
+        except ValueError:
+            spacing = 0.0
+        if spacing:
+            font.setLetterSpacing(QFont.AbsoluteSpacing, spacing)
         try:
             base_size = max(2.0, float(str(v.get("Fontsize") or 48)))
         except ValueError:
-            base_size = 48
+            base_size = 48.0
+        try:
+            sx = max(0.05, float(str(v.get("ScaleX") or 100)) / 100.0)
+        except ValueError:
+            sx = 1.0
+        try:
+            sy = max(0.05, float(str(v.get("ScaleY") or 100)) / 100.0)
+        except ValueError:
+            sy = 1.0
+        try:
+            angle = float(str(v.get("Angle") or 0))
+        except ValueError:
+            angle = 0.0
         text = str(self._text or "").replace("\\N", "\n").replace("\\n", "\n")
-        # 预览等比缩放，保证长文本也不溢出
         p.setFont(font)
         cap = min(base_size * 0.72, 68.0)
+        path = QPainterPath()
         for size in (cap, cap * 0.82, cap * 0.65,
                      cap * 0.48, max(8.0, cap * 0.32)):
             font.setPointSizeF(size)
@@ -154,23 +178,17 @@ class StylePreview(QWidget):
                 path.addPath(tp)
                 max_w = max(max_w, tp.boundingRect().width())
                 y += p.fontMetrics().height()
-            if max_w <= rect.width() - 48 and path.boundingRect().height() <= rect.height() - 36:
+            if (max_w * sx <= rect.width() - 48
+                    and path.boundingRect().height() * sy <= rect.height() - 36):
                 break
-        font.setBold(str(v.get("Bold") or "0") == "-1")
-        font.setItalic(str(v.get("Italic") or "0") == "-1")
-        font.setUnderline(str(v.get("Underline") or "0") == "-1")
-        font.setStrikeOut(str(v.get("StrikeOut") or "0") == "-1")
-        p.setFont(font)
-        path = QPainterPath()
-        y = 0.0
-        for line in text.split("\n"):
-            tp = QPainterPath()
-            tp.addText(0, y, font, line)
-            path.addPath(tp)
-            y += p.fontMetrics().height()
         bounds = path.boundingRect()
-        p.translate(rect.center().x() - bounds.width() / 2 - bounds.left(),
-                    rect.center().y() - bounds.height() / 2 - bounds.top())
+        p.save()
+        p.translate(rect.center())
+        if angle:
+            p.rotate(-angle)
+        p.scale(sx, sy)
+        p.translate(-bounds.width() / 2 - bounds.left(),
+                    -bounds.height() / 2 - bounds.top())
         try:
             outline = max(0.0, float(str(v.get("Outline") or 0)))
         except ValueError:
@@ -179,17 +197,30 @@ class StylePreview(QWidget):
             shadow = max(0.0, float(str(v.get("Shadow") or 0)))
         except ValueError:
             shadow = 0.0
-        if shadow:
-            p.save()
-            p.translate(shadow, shadow)
-            p.fillPath(path, colors.ass_to_qcolor(
-                v.get("BackColour") or "&H80000000&"))
-            p.restore()
-        if outline:
-            p.strokePath(path, QPen(colors.ass_to_qcolor(
-                v.get("OutlineColour") or "&H00000000&"), outline))
+        border_style = str(v.get("BorderStyle") or "1")
+        if border_style == "3":
+            pad = max(2.0, outline)
+            box_rect = bounds.adjusted(-pad, -pad, pad, pad)
+            if shadow:
+                p.fillRect(box_rect.translated(shadow, shadow),
+                           colors.ass_to_qcolor(v.get("BackColour") or "&H80000000&"))
+            p.fillRect(box_rect, colors.ass_to_qcolor(
+                v.get("OutlineColour") or "&H00000000&"))
+        else:
+            if shadow:
+                p.save()
+                p.translate(shadow, shadow)
+                p.fillPath(path, colors.ass_to_qcolor(
+                    v.get("BackColour") or "&H80000000&"))
+                p.restore()
+            if outline:
+                pen = QPen(colors.ass_to_qcolor(
+                    v.get("OutlineColour") or "&H00000000&"),
+                    outline * 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+                p.strokePath(path, pen)
         p.fillPath(path, colors.ass_to_qcolor(
             v.get("PrimaryColour") or "&H00FFFFFF&"))
+        p.restore()
         p.end()
 
 
@@ -376,8 +407,14 @@ class StyleEditorDialog(QDialog):
         self.preview_text.setText(preview_text)
         for box in (self.bold, self.italic, self.underline, self.strike):
             box.stateChanged.connect(self._update_preview)
-        for key, swatch in self.colors.items():
-            swatch.button.clicked.connect(self._update_preview)
+        self.font_combo.currentTextChanged.connect(self._update_preview)
+        for spin in (self.size_spin, self.outline_spin, self.shadow_spin,
+                     self.scale_x, self.scale_y, self.angle, self.spacing):
+            spin.valueChanged.connect(self._update_preview)
+        self.border_style.currentIndexChanged.connect(self._update_preview)
+        self.align.group.idClicked.connect(self._update_preview)
+        for _key, swatch in self.colors.items():
+            swatch.colorChanged.connect(self._update_preview)
         self.preview.set_text(preview_text)
 
     def _load_values(self, values: dict) -> None:
@@ -385,10 +422,10 @@ class StyleEditorDialog(QDialog):
         self.name_edit.setText(values.get("Name") or "")
         self._set_font_name(values.get("Fontname") or "Arial")
         self._set_float(self.size_spin, values.get("Fontsize"), 48)
-        self.bold.setChecked(values.get("Bold") == "-1")
-        self.italic.setChecked(values.get("Italic") == "-1")
-        self.underline.setChecked(values.get("Underline") == "-1")
-        self.strike.setChecked(values.get("StrikeOut") == "-1")
+        self.bold.setChecked(StylePreview._ass_bool(values.get("Bold")))
+        self.italic.setChecked(StylePreview._ass_bool(values.get("Italic")))
+        self.underline.setChecked(StylePreview._ass_bool(values.get("Underline")))
+        self.strike.setChecked(StylePreview._ass_bool(values.get("StrikeOut")))
         for key, swatch in self.colors.items():
             swatch._ass = values.get(key) or "&H00FFFFFF&"
             swatch._sync()
@@ -496,8 +533,12 @@ class StyleEditorDialog(QDialog):
 
     def _apply(self) -> bool:
         values = self.values()
-        if not values.get("Name"):
+        name = values.get("Name") or ""
+        if not name:
             QMessageBox.warning(self, "样式编辑器", "样式名称不能为空")
+            return False
+        if "," in name or "\n" in name or "\r" in name:
+            QMessageBox.warning(self, "样式编辑器", "样式名称不能包含英文逗号或换行符")
             return False
         self._values = values
         if self._on_apply is not None:

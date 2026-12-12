@@ -164,15 +164,18 @@ class AlphaBar(QWidget):
         rect = self.rect().adjusted(1, 1, -1, -1)
         _checkerboard(p, rect, 7)
         grad = QLinearGradient(0, rect.top(), 0, rect.bottom())
+        # _transparency=0 在顶部（不透明 alpha=255），_transparency=255 在底部（全透明 alpha=0）
         top = QColor(self._color)
-        top.setAlpha(0)
+        top.setAlpha(255)
         bottom = QColor(self._color)
-        bottom.setAlpha(255)
+        bottom.setAlpha(0)
         grad.setColorAt(0, top)
         grad.setColorAt(1, bottom)
         p.fillRect(rect, grad)
-        p.setPen(QPen(QColor("#FFFFFF"), 2))
         y = rect.top() + self._transparency * rect.height() / 255.0
+        p.setPen(QPen(QColor("#000000"), 3))
+        p.drawLine(rect.left(), int(y), rect.right(), int(y))
+        p.setPen(QPen(QColor("#FFFFFF"), 1.5))
         p.drawLine(rect.left(), int(y), rect.right(), int(y))
         p.end()
 
@@ -233,6 +236,7 @@ class ColorPickerDialog(QDialog):
         self.setWindowTitle("选择颜色")
         self.resize(680, 445)
         self._color = QColor(color or QColor("#FFFFFF"))
+        self._hue = max(0, self._color.hsvHue())
         self._transparency = 255 - self._color.alpha()
         self._updating = False
         self._build()
@@ -396,15 +400,20 @@ class ColorPickerDialog(QDialog):
 
     def _set_color(self, color: QColor) -> None:
         self._color = QColor(color)
+        if self._color.hsvHue() >= 0:
+            self._hue = self._color.hsvHue()
         self._transparency = 255 - self._color.alpha()
         self._sync_controls()
 
     def _sync_controls(self) -> None:
         self._updating = True
         c = self._color
-        self.spectrum.set_color(c)
         hue = c.hsvHue()
-        self.hue.set_hue(0 if hue < 0 else hue)
+        if hue >= 0:
+            self._hue = hue
+        self.spectrum.set_hue(self._hue)
+        self.spectrum.set_color(c)
+        self.hue.set_hue(self._hue)
         self.alpha.set_state(c, self._transparency)
         self.preview.set_color(self.color())
         self.spins["r"].setValue(c.red())
@@ -413,11 +422,11 @@ class ColorPickerDialog(QDialog):
         self.ass_edit.setText(colors.qcolor_to_ass_rgb(c))
         self.html_edit.setText(colors.qcolor_to_html(c))
         self.alpha_spin.setValue(self._transparency)
-        h = c.hslHue() if c.hslHue() >= 0 else 0
+        h = c.hslHue() if c.hslHue() >= 0 else self._hue
         self.hsl_h.setValue(round(h * 255 / 359.0))
         self.hsl_s.setValue(c.hslSaturation())
         self.hsl_l.setValue(c.lightness())
-        h2 = c.hsvHue() if c.hsvHue() >= 0 else 0
+        h2 = c.hsvHue() if c.hsvHue() >= 0 else self._hue
         self.hsv_h.setValue(round(h2 * 255 / 359.0))
         self.hsv_s.setValue(c.hsvSaturation())
         self.hsv_v.setValue(c.value())
@@ -434,8 +443,9 @@ class ColorPickerDialog(QDialog):
     def _on_hue(self, hue: int) -> None:
         if self._updating:
             return
+        self._hue = max(0, min(359, int(hue)))
         c = self.spectrum.color()
-        c = QColor.fromHsv(hue, c.hsvSaturation(), c.value(),
+        c = QColor.fromHsv(self._hue, c.hsvSaturation(), c.value(),
                            255 - self._transparency)
         self._color = c
         self._sync_controls()
@@ -465,8 +475,15 @@ class ColorPickerDialog(QDialog):
     def _on_ass_edit(self) -> None:
         if self._updating:
             return
-        qc = colors.ass_to_qcolor(self.ass_edit.text())
-        qc.setAlpha(255 - self._transparency)
+        raw = self.ass_edit.text().strip()
+        match = colors._ASS_RE.match(raw)
+        if not match:
+            return
+        qc = colors.ass_to_qcolor(raw)
+        if len(match.group(1)) == 8:
+            self._transparency = 255 - qc.alpha()
+        else:
+            qc.setAlpha(255 - self._transparency)
         self._color = qc
         self._sync_controls()
 

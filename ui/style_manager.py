@@ -73,6 +73,7 @@ class StyleManagerDialog(QDialog):
         self.saved_path: Path | None = None
         self.library_name = ""
         self.library: list[dict] = []
+        self._dirty = False
         self._build()
         apply_desktop_style(self)
         self._reload_libraries()
@@ -152,10 +153,12 @@ class StyleManagerDialog(QDialog):
         self.status = QLabel(str(self.source_path))
         self.status.setStyleSheet("color:#8A909C; font-size:10.5px; font-family:Consolas;")
         bottom.addWidget(self.status, 1)
-        self.btn_save = QPushButton("保存并关闭")
+        self.btn_save = QPushButton("关闭" if self.project else "保存并关闭")
         self.btn_close = QPushButton("关闭")
         self.btn_save.setMinimumWidth(100)
         self.btn_save.setDefault(True)
+        if self.project:
+            self.btn_close.hide()
         bottom.addWidget(self.btn_close)
         bottom.addWidget(self.btn_save)
         root.addLayout(bottom)
@@ -186,7 +189,7 @@ class StyleManagerDialog(QDialog):
         self.btn_right_copy.clicked.connect(lambda: self._copy_style("right"))
         self.btn_right_del.clicked.connect(lambda: self._delete_style("right"))
         self.btn_save.clicked.connect(self._save_and_close)
-        self.btn_close.clicked.connect(self._save_and_close)
+        self.btn_close.clicked.connect(self.reject)
 
     # ------------------------------------------------------------ 库
     def _reload_libraries(self, select: str | None = None) -> None:
@@ -307,17 +310,62 @@ class StyleManagerDialog(QDialog):
             n += 1
         return name
 
+    def _validate_style_name(self, name: str, entries: list,
+                             skip_index: int = -1) -> str | None:
+        name = str(name or "").strip()
+        if not name:
+            QMessageBox.warning(self, "样式管理器", "样式名称不能为空")
+            return None
+        if "," in name or "\n" in name or "\r" in name:
+            QMessageBox.warning(self, "样式管理器", "样式名称不能包含英文逗号或换行符")
+            return None
+        for i, entry in enumerate(entries):
+            if i == skip_index:
+                continue
+            cur = entry.name if hasattr(entry, "name") else entry.get("Name")
+            if cur == name:
+                QMessageBox.warning(self, "样式管理器", f"样式名已存在：{name}")
+                return None
+        return name
+
     def _new_style(self, side: str) -> None:
         entries = self._entries(side)
         values = _default_style(self._unique_name(entries, "新样式"))
-        if side == "left":
-            self.library.append(values)
-            self._save_library()
-        else:
-            self.doc.styles.append(assfile.Style(values))
-            self._mark_script_changed()
-        self._refresh_side(side, len(entries) - 1)
-        self._edit_side(side)
+        inserted_row = -1
+
+        def apply(new_values: dict) -> bool:
+            nonlocal inserted_row
+            name = self._validate_style_name(
+                new_values.get("Name") or "", entries, skip_index=inserted_row)
+            if name is None:
+                return False
+            cleaned = dict(new_values)
+            cleaned["Name"] = name
+            if side == "left":
+                if inserted_row < 0:
+                    self.library.append(cleaned)
+                    inserted_row = len(self.library) - 1
+                else:
+                    self.library[inserted_row] = cleaned
+                self._save_library()
+            else:
+                if inserted_row < 0:
+                    self.doc.styles.append(assfile.Style(cleaned))
+                    inserted_row = len(self.doc.styles) - 1
+                else:
+                    self.doc.styles[inserted_row].values.update(cleaned)
+                self._mark_script_changed()
+            self._refresh_side(side, inserted_row)
+            self.status.setText(f"已新建样式：{name}")
+            return True
+
+        dlg = StyleEditorDialog(
+            values, self, apply,
+            scope=("当前脚本（会应用到 main.ass）" if side == "right"
+                   else "样式库（只保存到样式库）"))
+        dlg.exec()
+        if inserted_row >= 0:
+            self._refresh_side(side, inserted_row)
 
     def _copy_style(self, side: str) -> None:
         entries = self._entries(side)
@@ -362,24 +410,24 @@ class StyleManagerDialog(QDialog):
         values = dict(entry.values) if side == "right" else dict(entry)
 
         def apply(new_values: dict) -> bool:
-            name = str(new_values.get("Name") or "").strip()
-            if not name:
-                QMessageBox.warning(self, "样式管理器", "样式名称不能为空")
+            nonlocal original_name
+            name = self._validate_style_name(
+                new_values.get("Name") or "", entries, skip_index=row)
+            if name is None:
                 return False
-            if any(i != row and ((e.name if side == "right" else e.get("Name")) == name)
-                   for i, e in enumerate(entries)):
-                QMessageBox.warning(self, "样式管理器", f"样式名已存在：{name}")
-                return False
+            cleaned = dict(new_values)
+            cleaned["Name"] = name
             if side == "left":
-                self.library[row] = dict(new_values)
+                self.library[row] = cleaned
                 self._save_library()
             else:
                 st = self.doc.styles[row]
-                st.values.update(new_values)
+                st.values.update(cleaned)
                 if name != original_name:
                     for event in self.doc.events:
                         if event.style == original_name:
                             event.style = name
+                    original_name = name
                 self._mark_script_changed()
             self._refresh_side(side, row)
             suffix = "已保存到当前工程" if (side == "right" and self.project) else "已修改"
@@ -475,6 +523,7 @@ class StyleManagerDialog(QDialog):
         self._persist_project_styles()
 
     def _mark_script_changed(self) -> None:
+        self._dirty = True
         if self.project:
             self.status.setText("样式已保存到当前工程（应用模板后生效）")
         else:
@@ -492,6 +541,7 @@ class StyleManagerDialog(QDialog):
             QMessageBox.warning(self, "样式管理器", f"保存工程失败：{exc}")
             return False
         self.saved_path = self.source_path
+        self._dirty = False
         return True
 
     # ------------------------------------------------------------ 保存
@@ -504,8 +554,27 @@ class StyleManagerDialog(QDialog):
             QMessageBox.warning(self, "样式管理器", f"保存失败：{exc}")
             return False
         self.saved_path = self.source_path
+        self._dirty = False
         return True
 
     def _save_and_close(self) -> None:
         if self._save_script():
             self.accept()
+
+    def reject(self) -> None:  # noqa: N802
+        if not self.project and self._dirty:
+            box = QMessageBox(self)
+            box.setWindowTitle("样式管理器")
+            box.setIcon(QMessageBox.Question)
+            box.setText("当前脚本样式有未保存的修改，是否保存？")
+            box.setStandardButtons(
+                QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
+            box.setDefaultButton(QMessageBox.Save)
+            choice = box.exec()
+            if choice == QMessageBox.Save:
+                if self._save_script():
+                    self.accept()
+                return
+            if choice == QMessageBox.Cancel:
+                return
+        super().reject()

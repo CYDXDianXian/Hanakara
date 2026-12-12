@@ -11,7 +11,7 @@ from pathlib import Path
 
 TIME_RE = re.compile(r"^\s*(\d+):(\d{1,2}):(\d{1,2})[.:](\d{1,3})\s*$")
 TAG_RE = re.compile(r"\{([^{}]*)\}")
-K_TAG_RE = re.compile(r"\\k([fo]?)(\d+)")
+K_TAG_RE = re.compile(r"\\[kK]([fo]?)(\d+)")
 
 STYLE_FIELDS = [
     "Name", "Fontname", "Fontsize", "PrimaryColour", "SecondaryColour",
@@ -174,7 +174,12 @@ def save(doc: AssFile, path: str | Path) -> None:
     lines += ["", "[V4+ Styles]",
               "Format: " + ", ".join(STYLE_FIELDS)]
     for style in doc.styles:
-        values = [style.values.get(key, "0") for key in STYLE_FIELDS]
+        values = []
+        for key in STYLE_FIELDS:
+            val = str(style.values.get(key, "0"))
+            if key in ("Name", "Fontname"):
+                val = val.replace(",", " ").replace("\r", "").replace("\n", "")
+            values.append(val)
         lines.append("Style: " + ",".join(values))
     lines += ["", "[Events]",
               "Format: " + ", ".join(EVENT_FIELDS)]

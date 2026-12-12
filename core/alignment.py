@@ -95,12 +95,19 @@ def _normalize_page(page: dict) -> dict:
     for line in page.get("lines") or []:
         units = []
         for u in line.get("units") or []:
-            unit = {"base": str(u.get("base", "")),
-                    "furi": str(u.get("furi", "")),
-                    "dur": int(u.get("dur", 0))}
+            unit: dict = {
+                "base": str(u.get("base", "")),
+                "furi": str(u.get("furi", "")),
+                "dur": int(u.get("dur", 0)),
+            }
+            if "marker" in u and isinstance(u.get("marker"), str):
+                unit["marker"] = u["marker"]
             actor = str(u.get("actor") or "").strip()
             if actor:
                 unit["actor"] = actor
+            for extra_key in ("issue", "issues", "confidence", "reason"):
+                if extra_key in u and u.get(extra_key) is not None:
+                    unit[extra_key] = copy.deepcopy(u[extra_key])
             units.append(unit)
         start = int(line.get("start", 0))
         end = int(line.get("end", start))
@@ -266,17 +273,17 @@ def reset_page_defaults(project: dict, page_index: int,
     start, end = int(start), int(end)
     changed = False
     for line in page.get("lines") or []:
-        units = line.get("units") or []
+        old_units = line.get("units") or []
+        old_durs = tuple(int(u.get("dur", 0)) for u in old_units)
+        old_start = int(line.get("start", 0))
+        old_end = int(line.get("end", 0))
+        units = copy.deepcopy(old_units)
         if not units:
             units = timing.line_to_units(line.get("text") or "")
             changed = True
         apply_durations(units, start, end)
         new_durs = tuple(int(u.get("dur", 0)) for u in units)
-        old_units = line.get("units") or []
-        old_durs = tuple(int(u.get("dur", 0)) for u in old_units)
-        if (int(line.get("start", 0)) != start
-                or int(line.get("end", 0)) != end
-                or old_durs != new_durs):
+        if old_start != start or old_end != end or old_durs != new_durs:
             changed = True
         line["units"] = units
         line["start"], line["end"] = start, end
@@ -350,8 +357,11 @@ def write_ass(project: dict, artifact: dict, filename: str = "timing.ass") -> st
 
 
 # ---------------------------------------------------------------- 完整 k 文本
-K_RE = re.compile(r"\{\\k(\d+)\}([^{}]*)")
-SEG_RE = re.compile(r"([^{}]*)(?:\\k(\d+))?")
+K_RE = re.compile(r"\{\\[kK](?:[fo]?)(\d+)\}([^{}]*)")
+SEG_RE = re.compile(r"([^{}]*)(?:\\[kK](?:[fo]?)(\d+))?")
+_TAG_BLOCK_RE = re.compile(r"\{([^{}]*)\}")
+_K_TAG_INNER_RE = re.compile(r"\\[kK](?:[fo]?)(\d+)")
+_ACTOR_TAG_INNER_RE = re.compile(r"\\-([^\\}]+)")
 
 
 def units_to_karaoke_text(units: list[dict]) -> str:
@@ -373,47 +383,111 @@ def line_to_karaoke_text(line: dict) -> str:
     return units_to_karaoke_text(line.get("units") or [])
 
 
-def parse_karaoke_text(text: str) -> list[dict] | None:
-    """把 {\\kX}base|furi... 解析回 units；没有 k 标签返回 None。"""
-    matches = list(K_RE.finditer(text))
-    if not matches:
-        return None
-    units = []
-    for match in matches:
-        dur = int(match.group(1))
-        body = match.group(2)
-        if body in ("", "#|", "#"):
-            units.append({"base": "", "furi": "", "marker": body, "dur": dur})
-            continue
+def _make_parsed_unit(dur: int, body: str, actor: str) -> dict:
+    if body in ("", "#|", "#"):
+        unit: dict = {"base": "", "furi": "", "marker": body, "dur": int(dur)}
+    else:
         base, sep, furi = body.partition("|")
-        units.append({"base": base, "furi": furi.lstrip("<") if sep else "",
-                      "dur": dur})
+        unit = {
+            "base": base,
+            "furi": furi.lstrip("<") if sep else "",
+            "dur": int(dur),
+        }
+    if actor:
+        unit["actor"] = actor
+    return unit
+
+
+def parse_karaoke_text(text: str) -> list[dict] | None:
+    """把 {\\kX}base|furi...（兼容 \\kf/\\ko/\\K 与 \\-actor）解析回 units；无 k 标签返回 None。"""
+    text = str(text or "")
+    units: list[dict] = []
+    found_k = False
+    pending_actor = ""
+    current_dur: int | None = None
+    current_body: list[str] = []
+    current_actor = ""
+    pos = 0
+
+    for match in _TAG_BLOCK_RE.finditer(text):
+        plain = text[pos:match.start()]
+        if plain:
+            if current_dur is None:
+                current_dur = 0
+                current_actor = pending_actor
+            current_body.append(plain)
+        block = match.group(1)
+        am = _ACTOR_TAG_INNER_RE.search(block)
+        block_actor = am.group(1).strip() if am else ""
+        km = _K_TAG_INNER_RE.search(block)
+        if km:
+            found_k = True
+            if current_dur is not None:
+                units.append(_make_parsed_unit(
+                    current_dur, "".join(current_body), current_actor))
+            current_dur = int(km.group(1))
+            current_body = []
+            current_actor = block_actor or pending_actor
+            if block_actor:
+                pending_actor = ""
+        elif block_actor:
+            if current_dur is not None and not current_body:
+                current_actor = block_actor
+            else:
+                pending_actor = block_actor
+        pos = match.end()
+
+    if not found_k:
+        return None
+    tail = text[pos:]
+    if current_dur is not None:
+        if tail:
+            current_body.append(tail)
+        units.append(_make_parsed_unit(
+            current_dur, "".join(current_body), current_actor))
     return units or None
 
 
 def scale_durations(units: list[dict], total_cs: int) -> None:
-    """行边界拖动后，按比例缩放各音时长（保留相对 k 值）。"""
+    """行边界拖动后，按比例缩放各音时长（保留相对 k 值与 k=0 空 K）。"""
     if not units:
         return
-    total_cs = max(len(units), int(total_cs))
-    old = sum(max(0, int(u.get("dur", 1))) for u in units)
+    total_cs = max(0, int(total_cs))
+    old_durs = [max(0, int(u.get("dur", 0))) for u in units]
+    old = sum(old_durs)
     if old <= 0:
-        apply_durations(units, 0, total_cs * 10)
+        targets = [i for i, u in enumerate(units)
+                   if not u.get("marker") and (u.get("base") or u.get("furi"))]
+        if not targets:
+            targets = list(range(len(units)))
+        base_dur, extra = divmod(total_cs, len(targets))
+        for unit in units:
+            unit["dur"] = 0
+        for rank, idx in enumerate(targets):
+            units[idx]["dur"] = base_dur + (1 if rank < extra else 0)
         return
-    scaled = [max(0, round(max(0, int(u.get("dur", 1))) * total_cs / old))
-              for u in units]
+
+    scaled = [0 if d == 0 else max(0, round(d * total_cs / old))
+              for d in old_durs]
     diff = total_cs - sum(scaled)
-    i = len(scaled) - 1
-    while diff != 0 and scaled:
-        if diff > 0:
-            scaled[i] += diff
-            diff = 0
-        else:
-            take = min(scaled[i] - 1, -diff)
-            scaled[i] -= take
-            diff += take
-            i = (i - 1) % len(scaled)
-            if i == len(scaled) - 1 and take == 0:
+    if diff > 0:
+        target_idx = next(
+            (i for i in range(len(units) - 1, -1, -1) if old_durs[i] > 0),
+            len(units) - 1,
+        )
+        scaled[target_idx] += diff
+    elif diff < 0:
+        for floor_val in (1, 0):
+            if diff >= 0:
                 break
+            for i in range(len(scaled) - 1, -1, -1):
+                if diff >= 0:
+                    break
+                if scaled[i] <= floor_val:
+                    continue
+                take = min(scaled[i] - floor_val, -diff)
+                if take > 0:
+                    scaled[i] -= take
+                    diff += take
     for unit, dur in zip(units, scaled):
         unit["dur"] = int(dur)

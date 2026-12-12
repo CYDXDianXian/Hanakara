@@ -373,6 +373,7 @@ class MainWindow(QWidget):
     # ------------------------------------------------------------ 导航
     def _go_home(self) -> None:
         if self.project:
+            self.align_page.shutdown()
             self.template_page.shutdown_preview()
             self.render_page.stop_render()
             self._commit_text()
@@ -491,9 +492,10 @@ class MainWindow(QWidget):
     def show_step(self, key: str) -> None:
         if not self.project or key not in ORDER:
             return
-        # 离开④前先兜底保存手动补时轴的锚点（不管从哪个入口离开），
+        # 离开④前先停播并结算未落盘文本，再兜底保存手动补时轴的锚点，
         # 保证紧接着刷新的 ③ 计划里已经能看到这些锚点。
         if key != "align" and hasattr(self, "align_page"):
+            self.align_page.stop_playback()
             manual = self.align_page.manual_anchor_times()
             if manual:
                 self.project.setdefault("manual_anchors", {}).update(
@@ -883,6 +885,7 @@ class MainWindow(QWidget):
         self.edit_page.set_pages([{"name": "主词", "original": "",
                                    "translation": "", "combined": ""}])
         self.edit_page.set_language_mode("bilingual")
+        self.align_page.set_project(p, reload=True)
         self.template_page.set_project(p)
         self.render_page.set_project(p)
         self._note("项目已重置")
@@ -904,6 +907,7 @@ class MainWindow(QWidget):
         super().changeEvent(e)
 
     def closeEvent(self, e):  # noqa: N802
+        self.align_page.shutdown(final=True)
         self.template_page.shutdown_preview()
         self.render_page.shutdown()
         if self.project:

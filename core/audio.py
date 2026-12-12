@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 from array import array
 from pathlib import Path
 
@@ -129,6 +130,21 @@ def extract(media: Path, sample_ms: int = SAMPLE_MS,
             "duration_ms": duration_ms, "peaks": peaks, "rms": rms}
 
 
+_LOCK_GUARD = threading.Lock()
+_PATH_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _lock_for(path: Path) -> threading.Lock:
+    """按文件绝对路径获取进程内互斥锁，防止后台预解码与 UI 线程撞车。"""
+    key = str(path.resolve())
+    with _LOCK_GUARD:
+        lock = _PATH_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _PATH_LOCKS[key] = lock
+        return lock
+
+
 # ---------------------------------------------------------------- 原始 PCM
 def pcm_paths(project: dict) -> tuple[Path, Path]:
     work = projects.workdir(project)
@@ -136,46 +152,56 @@ def pcm_paths(project: dict) -> tuple[Path, Path]:
 
 
 def load_pcm(project: dict, media: Path) -> tuple[array, int]:
-    """返回完整单声道 int16 PCM（48kHz），带磁盘缓存。"""
+    """返回完整单声道 int16 PCM（48kHz），带线程锁与原子磁盘缓存。"""
     raw_path, meta_path = pcm_paths(project)
-    try:
-        stat = media.stat()
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        if (meta.get("size") == stat.st_size
-                and meta.get("mtime") == int(stat.st_mtime)
-                and meta.get("rate") == PCM_RATE
-                and raw_path.is_file()):
-            data = array("h")
-            data.frombytes(raw_path.read_bytes())
-            return data, PCM_RATE
-    except (OSError, ValueError):
-        pass
-
-    ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
-    fd, tmp_name = tempfile.mkstemp(suffix=".s16le")
-    os.close(fd)
-    tmp = Path(tmp_name)
-    try:
-        cmd = [ffmpeg, "-v", "error", "-y", "-i", str(media), "-vn",
-               "-ac", "1", "-ar", str(PCM_RATE), "-f", "s16le", str(tmp)]
-        proc = subprocess.run(cmd, capture_output=True, timeout=900)
-        if proc.returncode != 0:
-            err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
-            raise RuntimeError(err[-1] if err else "ffmpeg PCM 解码失败")
-        raw_path.write_bytes(tmp.read_bytes())
-    finally:
+    with _lock_for(raw_path):
         try:
-            tmp.unlink()
-        except OSError:
+            stat = media.stat()
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if (meta.get("size") == stat.st_size
+                    and meta.get("mtime") == int(stat.st_mtime)
+                    and meta.get("rate") == PCM_RATE
+                    and raw_path.is_file()):
+                raw_bytes = raw_path.read_bytes()
+                raw_bytes = raw_bytes[:len(raw_bytes) // 2 * 2]
+                data = array("h")
+                data.frombytes(raw_bytes)
+                return data, PCM_RATE
+        except (OSError, ValueError):
             pass
-    stat = media.stat()
-    meta_path.write_text(json.dumps({
-        "rate": PCM_RATE, "channels": 1, "size": stat.st_size,
-        "mtime": int(stat.st_mtime),
-    }), encoding="utf-8")
-    data = array("h")
-    data.frombytes(raw_path.read_bytes())
-    return data, PCM_RATE
+
+        ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
+        fd, tmp_name = tempfile.mkstemp(suffix=".s16le")
+        os.close(fd)
+        tmp = Path(tmp_name)
+        try:
+            cmd = [ffmpeg, "-v", "error", "-y", "-i", str(media), "-vn",
+                   "-ac", "1", "-ar", str(PCM_RATE), "-f", "s16le", str(tmp)]
+            proc = subprocess.run(cmd, capture_output=True, timeout=900)
+            if proc.returncode != 0:
+                err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+                raise RuntimeError(err[-1] if err else "ffmpeg PCM 解码失败")
+            raw_bytes = tmp.read_bytes()
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        raw_bytes = raw_bytes[:len(raw_bytes) // 2 * 2]
+        raw_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_raw = raw_path.with_name(raw_path.name + ".tmp")
+        tmp_raw.write_bytes(raw_bytes)
+        tmp_raw.replace(raw_path)
+        stat = media.stat()
+        tmp_meta = meta_path.with_name(meta_path.name + ".tmp")
+        tmp_meta.write_text(json.dumps({
+            "rate": PCM_RATE, "channels": 1, "size": stat.st_size,
+            "mtime": int(stat.st_mtime),
+        }), encoding="utf-8")
+        tmp_meta.replace(meta_path)
+        data = array("h")
+        data.frombytes(raw_bytes)
+        return data, PCM_RATE
 
 
 # ---------------------------------------------------------------- 波形金字塔
@@ -304,56 +330,59 @@ def _level_items(levels: list[dict]) -> list[dict]:
 def save_pyramid(project: dict, media: Path, levels: list[dict]) -> None:
     if not levels:
         return
-    try:
-        meta_path, bin_path = pyramid_paths(project)
-        stat = media.stat()
-        tmp_bin = bin_path.with_name(bin_path.name + ".tmp")
-        with tmp_bin.open("wb") as f:
-            for lv in levels:
-                f.write(lv["mins"].tobytes())
-                f.write(lv["maxs"].tobytes())
-                f.write(lv["rms"].tobytes())
-        tmp_bin.replace(bin_path)
-        meta = {"version": PYRAMID_VERSION, "rate": PCM_RATE,
-                "size": stat.st_size, "mtime": int(stat.st_mtime),
-                "levels": _level_items(levels)}
-        tmp_meta = meta_path.with_name(meta_path.name + ".tmp")
-        tmp_meta.write_text(json.dumps(meta), encoding="utf-8")
-        tmp_meta.replace(meta_path)
-    except OSError:
-        pass
+    meta_path, bin_path = pyramid_paths(project)
+    with _lock_for(bin_path):
+        try:
+            bin_path.parent.mkdir(parents=True, exist_ok=True)
+            stat = media.stat()
+            tmp_bin = bin_path.with_name(bin_path.name + ".tmp")
+            with tmp_bin.open("wb") as f:
+                for lv in levels:
+                    f.write(lv["mins"].tobytes())
+                    f.write(lv["maxs"].tobytes())
+                    f.write(lv["rms"].tobytes())
+            tmp_bin.replace(bin_path)
+            meta = {"version": PYRAMID_VERSION, "rate": PCM_RATE,
+                    "size": stat.st_size, "mtime": int(stat.st_mtime),
+                    "levels": _level_items(levels)}
+            tmp_meta = meta_path.with_name(meta_path.name + ".tmp")
+            tmp_meta.write_text(json.dumps(meta), encoding="utf-8")
+            tmp_meta.replace(meta_path)
+        except OSError:
+            pass
 
 
 def load_pyramid(project: dict, media: Path | None) -> list[dict] | None:
     if media is None:
         return None
-    try:
-        meta_path, bin_path = pyramid_paths(project)
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        stat = media.stat()
-        if int(meta.get("version", 0)) != PYRAMID_VERSION:
-            return None
-        if (int(meta.get("size", -1)) != stat.st_size
-                or int(meta.get("mtime", -1)) != int(stat.st_mtime)):
-            return None
-        raw = bin_path.read_bytes()
-        levels: list[dict] = []
-        offset = 0
-        for item in meta.get("levels") or []:
-            count = int(item.get("count", 0))
-            size = count * 2
-            if count <= 0 or offset + size * 3 > len(raw):
+    meta_path, bin_path = pyramid_paths(project)
+    with _lock_for(bin_path):
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            stat = media.stat()
+            if int(meta.get("version", 0)) != PYRAMID_VERSION:
                 return None
-            level = {"block": int(item.get("block", 0)), "count": count}
-            for key in ("mins", "maxs", "rms"):
-                arr = array("h")
-                arr.frombytes(raw[offset:offset + size])
-                level[key] = arr
-                offset += size
-            levels.append(level)
-        return levels or None
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
+            if (int(meta.get("size", -1)) != stat.st_size
+                    or int(meta.get("mtime", -1)) != int(stat.st_mtime)):
+                return None
+            raw = bin_path.read_bytes()
+            levels: list[dict] = []
+            offset = 0
+            for item in meta.get("levels") or []:
+                count = int(item.get("count", 0))
+                size = count * 2
+                if count <= 0 or offset + size * 3 > len(raw):
+                    return None
+                level = {"block": int(item.get("block", 0)), "count": count}
+                for key in ("mins", "maxs", "rms"):
+                    arr = array("h")
+                    arr.frombytes(raw[offset:offset + size])
+                    level[key] = arr
+                    offset += size
+                levels.append(level)
+            return levels or None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
 
 
 def ensure_pyramid(project: dict, media: Path | None,
