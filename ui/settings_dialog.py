@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
-from core import assfile, colors, settings, styles as style_lib
+from core import assfile, colors, lyric_search, settings, styles as style_lib
 from . import dialogs
 from .miuix import MiuixCheckBox, MiuixComboBox, MiuixSpinBox
 from .theme import C
@@ -143,7 +143,10 @@ class SettingsDialog(dialogs.MiuixDialog):
         self.library: list[dict] = []
         self._lib_category = "全部"
 
-        self._tab_map = {"general": 0, "bindings": 1, "params": 2, "render": 3, "styles": 4}
+        self._tab_map = {
+            "general": 0, "bindings": 1, "params": 2,
+            "render": 3, "lyric_search": 4, "styles": 5,
+        }
         self._build_content()
         self._load_from_settings()
         self._reload_libraries()
@@ -168,6 +171,7 @@ class SettingsDialog(dialogs.MiuixDialog):
             ("轨道与样式绑定", "多页歌词默认样式对"),
             ("模板默认参数", "交错、倒计时与分辨率"),
             ("压制与标签", "默认编码器与快捷标签管理"),
+            ("歌词搜索", "LDDC 引擎、搜索源与导入"),
             ("样式库管理", "全局样式库与分类管理"),
         ]
         for idx, (title, desc) in enumerate(items):
@@ -189,6 +193,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         self.stack.addWidget(self._build_bindings_page())
         self.stack.addWidget(self._build_params_page())
         self.stack.addWidget(self._build_render_page())
+        self.stack.addWidget(self._build_lyric_search_page())
         self.stack.addWidget(self._build_library_page())
         main_row.addWidget(self.stack, 1)
         self.body.addLayout(main_row, 1)
@@ -664,6 +669,27 @@ class SettingsDialog(dialogs.MiuixDialog):
         grid.addWidget(lbl_singer, 5, 0)
         grid.addWidget(self.chk_singer, 5, 1, Qt.AlignLeft)
 
+        lbl_furi = QLabel("振假名垂直偏移")
+        lbl_furi.setObjectName("FieldLabel")
+        furi_row = QHBoxLayout()
+        furi_row.setSpacing(10)
+        self.spin_furigana_offset = MiuixSpinBox()
+        self.spin_furigana_offset.setRange(-30, 40)
+        self.spin_furigana_offset.setSingleStep(1)
+        self.spin_furigana_offset.setValue(18)
+        self.spin_furigana_offset.setSuffix(" px")
+        self.spin_furigana_offset.setFixedWidth(136)
+        self.spin_furigana_offset.setToolTip(
+            "联动模板内 remember(\"furigana_offset\", N)：默认 18，数值越大越贴近正文，"
+            "越小越向上拉开距离，同时作用于 ②/③/⑤ 预渲染显示")
+        furi_hint = QLabel("与脚本 furigana_offset 联动（默认 18，越小越靠上）· 同步预渲染")
+        furi_hint.setStyleSheet("color:#7E8594; font-size:12px;")
+        furi_row.addWidget(self.spin_furigana_offset)
+        furi_row.addWidget(furi_hint)
+        furi_row.addStretch(1)
+        grid.addWidget(lbl_furi, 6, 0)
+        grid.addLayout(furi_row, 6, 1)
+
         grid.setColumnStretch(1, 1)
         card.v.addLayout(grid)
 
@@ -744,6 +770,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         self.spin_def_vbr_quality.setFixedWidth(140)
 
         self.chk_def_cover = MiuixCheckBox("默认同时导出封面")
+        self.chk_def_keep_audio = MiuixCheckBox("默认保留此音轨")
 
         pairs = [
             ("默认编码器", self.cmb_def_encoder, "默认输出编码", self.cmb_def_codec),
@@ -762,7 +789,14 @@ class SettingsDialog(dialogs.MiuixDialog):
         lb_q.setObjectName("FieldLabel")
         grid.addWidget(lb_q, 3, 0)
         grid.addWidget(self.spin_def_vbr_quality, 3, 1, Qt.AlignLeft)
-        grid.addWidget(self.chk_def_cover, 3, 2, 1, 2, Qt.AlignLeft)
+
+        chk_row = QHBoxLayout()
+        chk_row.setContentsMargins(0, 2, 0, 0)
+        chk_row.setSpacing(20)
+        chk_row.addWidget(self.chk_def_cover)
+        chk_row.addWidget(self.chk_def_keep_audio)
+        chk_row.addStretch(1)
+        grid.addLayout(chk_row, 4, 0, 1, 4)
         grid.setColumnStretch(3, 1)
         rc.v.addLayout(grid)
         self.cmb_def_codec.currentIndexChanged.connect(self._sync_def_render_controls)
@@ -924,7 +958,129 @@ class SettingsDialog(dialogs.MiuixDialog):
             list(settings.DEFAULT_ACTIVE_EXPORT_TAGS),
         )
 
-    # -------------------------------------------------------- Page 4: 样式库管理
+    # -------------------------------------------------------- Page 4: 歌词搜索（LDDC）
+    def _build_lyric_search_page(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background:transparent; border:none; }")
+
+        container = QWidget()
+        container.setObjectName("SettingsScrollBody")
+        container.setStyleSheet("#SettingsScrollBody { background:transparent; }")
+        lay = QVBoxLayout(container)
+        lay.setContentsMargins(0, 0, 4, 0)
+        lay.setSpacing(12)
+
+        # Card 1: LDDC 引擎与本地路径
+        ec = Card("在线搜索引擎（chenmozhijin/LDDC）")
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(10)
+
+        self.cmb_ls_engine = MiuixComboBox()
+        self.cmb_ls_engine.addItem("自动（优先 LDDC 内核，回退内置多源）", "auto")
+        self.cmb_ls_engine.addItem("仅使用 LDDC 内核", "lddc")
+        self.cmb_ls_engine.addItem("仅使用内置多源（QQ/网易云/酷狗/LRCLIB）", "builtin")
+        lb_eng = QLabel("搜索内核")
+        lb_eng.setObjectName("FieldLabel")
+        grid.addWidget(lb_eng, 0, 0)
+        grid.addWidget(self.cmb_ls_engine, 0, 1, 1, 2)
+
+        self.edit_lddc_dir = QLineEdit()
+        self.edit_lddc_dir.setPlaceholderText("可选：本地 LDDC 源码目录（如已 pip 安装可留空）")
+        self.edit_lddc_dir.textChanged.connect(self._refresh_lddc_status)
+        self.btn_lddc_browse = button("浏览…", "Secondary")
+        self.btn_lddc_browse.clicked.connect(self._browse_lddc_dir)
+        lb_dir = QLabel("LDDC 目录")
+        lb_dir.setObjectName("FieldLabel")
+        grid.addWidget(lb_dir, 1, 0)
+        grid.addWidget(self.edit_lddc_dir, 1, 1)
+        grid.addWidget(self.btn_lddc_browse, 1, 2)
+
+        self.lbl_lddc_status = QLabel("")
+        self.lbl_lddc_status.setStyleSheet("color:#7E8594; font-size:12px;")
+        self.lbl_lddc_status.setWordWrap(True)
+        grid.addWidget(self.lbl_lddc_status, 2, 1, 1, 2)
+        grid.setColumnStretch(1, 1)
+        ec.v.addLayout(grid)
+        lay.addWidget(ec)
+
+        # Card 2: 搜索源与结果上限
+        sc = Card("搜索平台与聚合设置")
+        s_grid = QGridLayout()
+        s_grid.setHorizontalSpacing(12)
+        s_grid.setVerticalSpacing(10)
+
+        lb_src = QLabel("启用平台")
+        lb_src.setObjectName("FieldLabel")
+        s_grid.addWidget(lb_src, 0, 0)
+        src_row = QHBoxLayout()
+        src_row.setSpacing(14)
+        self.chk_ls_sources: dict[str, MiuixCheckBox] = {}
+        for code, label in lyric_search.SOURCES:
+            chk = MiuixCheckBox(label)
+            self.chk_ls_sources[code] = chk
+            src_row.addWidget(chk)
+        src_row.addStretch(1)
+        s_grid.addLayout(src_row, 0, 1, 1, 3)
+
+        self.cmb_ls_default_src = MiuixComboBox()
+        self.cmb_ls_default_src.addItem("全部聚合", "all")
+        for code, label in lyric_search.SOURCES:
+            self.cmb_ls_default_src.addItem(label, code)
+        self.cmb_ls_default_src.setMinimumWidth(160)
+        lb_def = QLabel("默认搜索源")
+        lb_def.setObjectName("FieldLabel")
+        s_grid.addWidget(lb_def, 1, 0)
+        s_grid.addWidget(self.cmb_ls_default_src, 1, 1, Qt.AlignLeft)
+
+        self.spin_ls_limit = MiuixSpinBox()
+        self.spin_ls_limit.setRange(5, 30)
+        self.spin_ls_limit.setSuffix(" 条/源")
+        self.spin_ls_limit.setFixedWidth(120)
+        lb_lim = QLabel("每源上限")
+        lb_lim.setObjectName("FieldLabel")
+        s_grid.addWidget(lb_lim, 1, 2)
+        s_grid.addWidget(self.spin_ls_limit, 1, 3, Qt.AlignLeft)
+        s_grid.setColumnStretch(3, 1)
+        sc.v.addLayout(s_grid)
+        lay.addWidget(sc)
+
+        # Card 3: 导入清洗与双语联动
+        ic = Card("导入与清洗选项")
+        self.chk_ls_prefer_verbatim = MiuixCheckBox("优先获取逐字歌词并自动生成 ④ 逐音时轴")
+        self.chk_ls_keep_ts = MiuixCheckBox("保留 LRC 行级时间戳")
+        self.chk_ls_filter_credits = MiuixCheckBox("自动过滤作词 / 作曲 / 编曲等制作人员行")
+        self.chk_ls_auto_bilingual = MiuixCheckBox("含翻译时自动切双语并合成")
+        self.chk_ls_to_simp = MiuixCheckBox("繁体翻译自动转简体")
+        for chk in (self.chk_ls_prefer_verbatim, self.chk_ls_keep_ts,
+                    self.chk_ls_filter_credits, self.chk_ls_auto_bilingual,
+                    self.chk_ls_to_simp):
+            ic.v.addWidget(chk)
+        lay.addWidget(ic)
+        lay.addStretch(1)
+
+        scroll.setWidget(container)
+        return scroll
+
+    def _browse_lddc_dir(self) -> None:
+        picked = QFileDialog.getExistingDirectory(
+            self, "选择 LDDC 仓库或源码根目录", self.edit_lddc_dir.text().strip() or "",
+        )
+        if picked:
+            self.edit_lddc_dir.setText(picked)
+
+    def _refresh_lddc_status(self) -> None:
+        info = lyric_search.lddc_status(self.edit_lddc_dir.text().strip())
+        if info["available"]:
+            self.lbl_lddc_status.setStyleSheet("color:#128A5B; font-size:12px;")
+            self.lbl_lddc_status.setText(f"● LDDC 已就绪：{info['path']}")
+        else:
+            self.lbl_lddc_status.setStyleSheet("color:#7E8594; font-size:12px;")
+            self.lbl_lddc_status.setText("○ 未检测到 LDDC，使用内置多源")
+
+    # -------------------------------------------------------- Page 5: 样式库管理
     def _build_library_page(self) -> QWidget:
         page = QWidget()
         lay = QVBoxLayout(page)
@@ -1273,6 +1429,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         self.spin_def_bitrate.setValue(int(rdef.get("bitrate", 800)))
         self.spin_def_vbr_quality.setValue(int(rdef.get("vbr_quality", 0)))
         self.chk_def_cover.setChecked(bool(rdef.get("export_cover", False)))
+        self.chk_def_keep_audio.setChecked(bool(rdef.get("keep_audio", True)))
         self._sync_def_render_controls()
         self._populate_export_tags(
             settings.load_export_tags(data),
@@ -1287,6 +1444,25 @@ class SettingsDialog(dialogs.MiuixDialog):
         res = params.get("play_res") or [1920, 1080]
         self.play_res.setCurrentIndex(0 if int(res[0]) <= 1920 else 1)
         self.chk_singer.setChecked(bool(params.get("singer_color", True)))
+        if hasattr(self, "spin_furigana_offset"):
+            self.spin_furigana_offset.setValue(
+                max(-30, min(40, int(params.get("furigana_offset", 18)))))
+
+    def _apply_lyric_search_to_ui(self, data: dict) -> None:
+        ls = settings.load_lyric_search(data)
+        self._set_combo_data(self.cmb_ls_engine, ls.get("engine", "auto"))
+        self.edit_lddc_dir.setText(str(ls.get("lddc_dir") or ""))
+        enabled = set(ls.get("sources") or [s[0] for s in lyric_search.SOURCES])
+        for code, chk in self.chk_ls_sources.items():
+            chk.setChecked(code in enabled)
+        self._set_combo_data(self.cmb_ls_default_src, ls.get("default_source", "all"))
+        self.spin_ls_limit.setValue(int(ls.get("limit", 10)))
+        self.chk_ls_prefer_verbatim.setChecked(bool(ls.get("prefer_verbatim", True)))
+        self.chk_ls_keep_ts.setChecked(bool(ls.get("keep_timestamps", True)))
+        self.chk_ls_filter_credits.setChecked(bool(ls.get("filter_credits", True)))
+        self.chk_ls_auto_bilingual.setChecked(bool(ls.get("auto_bilingual", True)))
+        self.chk_ls_to_simp.setChecked(bool(ls.get("trans_to_simplified", False)))
+        self._refresh_lddc_status()
 
     def _load_from_settings(self) -> None:
         data = settings.load()
@@ -1294,6 +1470,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         self._populate_bindings_cards(settings.load_track_bindings(data))
         self._apply_params_to_ui(settings.load_template_defaults(data))
         self._apply_render_to_ui(data)
+        self._apply_lyric_search_to_ui(data)
 
     @staticmethod
     def _trans_value(combo: MiuixComboBox) -> str:
@@ -1340,6 +1517,7 @@ class SettingsDialog(dialogs.MiuixDialog):
             "countdown_text": self.countdown_edit.text().strip() or "●●●",
             "play_res": res,
             "singer_color": bool(self.chk_singer.isChecked()),
+            "furigana_offset": int(self.spin_furigana_offset.value()),
         }
 
     def _collect_render_defaults(self) -> dict:
@@ -1353,6 +1531,26 @@ class SettingsDialog(dialogs.MiuixDialog):
             "vbr_quality": int(self.spin_def_vbr_quality.value()),
             "decode": self.cmb_decode.currentData() or "hw",
             "export_cover": bool(self.chk_def_cover.isChecked()),
+            "keep_audio": bool(self.chk_def_keep_audio.isChecked()),
+        }
+
+    def _collect_lyric_search(self) -> dict:
+        sources = [
+            code for code, chk in self.chk_ls_sources.items() if chk.isChecked()
+        ]
+        if not sources:
+            sources = [s[0] for s in lyric_search.SOURCES]
+        return {
+            "engine": self.cmb_ls_engine.currentData() or "auto",
+            "lddc_dir": self.edit_lddc_dir.text().strip(),
+            "sources": sources,
+            "default_source": self.cmb_ls_default_src.currentData() or "all",
+            "limit": int(self.spin_ls_limit.value()),
+            "prefer_verbatim": bool(self.chk_ls_prefer_verbatim.isChecked()),
+            "keep_timestamps": bool(self.chk_ls_keep_ts.isChecked()),
+            "filter_credits": bool(self.chk_ls_filter_credits.isChecked()),
+            "auto_bilingual": bool(self.chk_ls_auto_bilingual.isChecked()),
+            "trans_to_simplified": bool(self.chk_ls_to_simp.isChecked()),
         }
 
     def _save_and_close(self) -> None:
@@ -1371,6 +1569,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         data["default_export_tags"] = default_tags
         data["track_bindings"] = bindings
         data["template_defaults"] = self._collect_params()
+        data["lyric_search"] = self._collect_lyric_search()
         settings.save(data)
         self.saved = True
         self.accept()

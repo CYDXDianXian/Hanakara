@@ -10,11 +10,12 @@ import re
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
-    QLabel, QLineEdit, QMenu, QPlainTextEdit, QSizePolicy,
+    QLabel, QLineEdit, QMenu, QPlainTextEdit, QSizePolicy, QStackedWidget,
     QTabBar, QVBoxLayout, QWidget,
 )
 
 from . import dialogs
+from .lyric_search_dialog import LyricSearchPanel
 from .theme import C
 from .widgets import Card, Chip, EditorFrame, PillButton, Segmented, button
 
@@ -518,13 +519,20 @@ class LyricEditorPage(QWidget):
         self.view_mode = "detail"
         self._times: dict[str, list[str]] = {}
         self.language_mode = "bilingual"
+        self._default_search_query = ""
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
 
         root.addWidget(self._build_toolbar())
-        root.addWidget(self._build_lyrics_card(), 1)
+        self.content_stack = QStackedWidget()
+        self.lyrics_card = self._build_lyrics_card()
+        self.online_panel = LyricSearchPanel(show_cancel=False)
+        self.online_panel.importRequested.connect(self._apply_online_import)
+        self.content_stack.addWidget(self.lyrics_card)
+        self.content_stack.addWidget(self.online_panel)
+        root.addWidget(self.content_stack, 1)
         root.addWidget(self._build_action_card())
 
         self.set_pages([{"name": "主词", "original": "", "translation": "", "combined": ""}])
@@ -534,6 +542,16 @@ class LyricEditorPage(QWidget):
         card = Card()
         row = QHBoxLayout()
         row.setSpacing(8)
+        self.source_switch = Segmented(["本地", "在线"], "本地")
+        self.source_switch.setFixedHeight(34)
+        self.source_switch.setAccessibleName("LyricEditorPage.SourceSwitch")
+        self.source_switch.changed.connect(self._set_source_mode)
+        row.addWidget(self.source_switch)
+
+        self.local_tools = QWidget()
+        tools_lay = QHBoxLayout(self.local_tools)
+        tools_lay.setContentsMargins(0, 0, 0, 0)
+        tools_lay.setSpacing(8)
         self.import_button = button("导入文件", "Secondary")
         self.sample_button = button("载入示例", "Secondary")
         self.combine_button = button("合成", "Secondary")
@@ -542,11 +560,13 @@ class LyricEditorPage(QWidget):
         self.clear_button = button("清除时间轴", "Secondary")
         self.convert_button = button("繁简", "Secondary")
         self.convert_button.setToolTip("只转换当前页的翻译")
-        row.addStretch(1)
         for b in (self.import_button, self.sample_button, self.combine_button,
                   self.split_button, self.overlay_button, self.clear_button,
                   self.convert_button):
-            row.addWidget(b)
+            tools_lay.addWidget(b)
+
+        row.addStretch(1)
+        row.addWidget(self.local_tools)
         row.addStretch(1)
         card.v.addLayout(row)
         self.import_button.clicked.connect(self._import)
@@ -573,8 +593,8 @@ class LyricEditorPage(QWidget):
         track = QFrame()
         track.setObjectName("TabTrack")
         track_lay = QHBoxLayout(track)
-        track_lay.setContentsMargins(4, 4, 4, 4)
-        track_lay.setSpacing(4)
+        track_lay.setContentsMargins(3, 3, 3, 3)
+        track_lay.setSpacing(3)
         self.tabs = QTabBar()
         self.tabs.setObjectName("LyricEditorPage.PageTabs")
         self.tabs.setExpanding(False)
@@ -590,7 +610,7 @@ class LyricEditorPage(QWidget):
         self.tabs.customContextMenuRequested.connect(self._tab_context_menu)
         track_lay.addWidget(self.tabs, 0, Qt.AlignVCenter)
 
-        self.new_page_button = PillButton("＋", "secondary", radius=12)
+        self.new_page_button = PillButton("＋", "ghost", radius=15)
         self.new_page_button.setObjectName("LyricEditorPage.NewPageButton")
         self.new_page_button.setFixedSize(26, 26)
         self.new_page_button.setToolTip("新增歌词页")
@@ -844,7 +864,7 @@ class LyricEditorPage(QWidget):
                 old.deleteLater()
             if i == 0:
                 continue
-            btn = PillButton("✕", "ghost", radius=9)
+            btn = PillButton("✕", "ghost", radius=15)
             btn.setFixedSize(18, 18)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setToolTip("删除此页")
@@ -942,13 +962,18 @@ class LyricEditorPage(QWidget):
             self.pages[0]["original"] = text
 
     def pages_data(self) -> list[dict]:
-        return [
-            {"name": p.get("name") or "主词",
-             "original": p.get("original") or "",
-             "translation": p.get("translation") or "",
-             "combined": p.get("combined") or ""}
-            for p in self.pages
-        ]
+        out: list[dict] = []
+        for p in self.pages:
+            rec: dict = {
+                "name": p.get("name") or "主词",
+                "original": p.get("original") or "",
+                "translation": p.get("translation") or "",
+                "combined": p.get("combined") or "",
+            }
+            if p.get("verbatim"):
+                rec["verbatim"] = list(p["verbatim"])
+            out.append(rec)
+        return out
 
     def set_pages(self, pages: list[dict]) -> None:
         self.pages = []
@@ -957,12 +982,15 @@ class LyricEditorPage(QWidget):
             self.tabs.removeTab(0)
         self.tabs.blockSignals(False)
         for page in pages or []:
-            self.pages.append({
+            rec: dict = {
                 "name": page.get("name") or "主词",
                 "original": page.get("original") or page.get("text") or "",
                 "translation": page.get("translation") or "",
                 "combined": page.get("combined") or "",
-            })
+            }
+            if page.get("verbatim"):
+                rec["verbatim"] = list(page["verbatim"])
+            self.pages.append(rec)
         if not self.pages:
             self.pages = [{"name": "主词", "original": "",
                            "translation": "", "combined": ""}]
@@ -1013,6 +1041,64 @@ class LyricEditorPage(QWidget):
         from core.pipeline import effective_lines
         rows = effective_lines(self.text())
         EffectiveLinesDialog(self, rows).exec()
+
+    def set_search_hint(self, title: str, artist: str = "") -> None:
+        parts = [str(title or "").strip(), str(artist or "").strip()]
+        self._default_search_query = " ".join(p for p in parts if p)
+        self.online_panel.set_query(self._default_search_query, auto_search=False)
+        self.source_switch.set_current("本地")
+        self._set_source_mode("本地")
+
+    def on_settings_updated(self) -> None:
+        self.online_panel.reload_settings()
+
+    def _set_source_mode(self, mode: str) -> None:
+        online = mode == "在线"
+        self.content_stack.setCurrentIndex(1 if online else 0)
+        self.local_tools.setVisible(not online)
+        if online and not self.online_panel.query_edit.text().strip() and self._default_search_query:
+            self.online_panel.set_query(self._default_search_query, auto_search=False)
+
+    def _apply_online_import(self, mode: str, orig: str, trans: str,
+                             suggested: str, verbatim: list) -> None:
+        from core import settings
+
+        if mode == "new":
+            existing = {p.get("name") or "" for p in self.pages}
+            base = (suggested or "搜索歌词").strip() or "搜索歌词"
+            name = base
+            idx = 2
+            while name in existing:
+                name = f"{base} ({idx})"
+                idx += 1
+            self.add_page(name)
+
+        self._set_field("original", orig)
+        v_list = list(verbatim or [])
+        if v_list:
+            self.pages[self.page_index]["verbatim"] = v_list
+        else:
+            self.pages[self.page_index].pop("verbatim", None)
+
+        cfg = settings.load_lyric_search()
+        if trans.strip():
+            self._set_field("translation", trans)
+            if cfg.get("auto_bilingual", True):
+                self.set_language_mode("bilingual")
+                self._set_field("combined", combine_basic(orig, trans))
+        else:
+            self._set_field("translation", "")
+            if self.language_mode == "bilingual":
+                self._set_field("combined", "")
+
+        self.pagesChanged.emit()
+        self.source_switch.set_current("本地")
+        self._set_source_mode("本地")
+        self.notified.emit("已写入逐字歌词" if v_list else "已写入原词与翻译")
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self.online_panel.shutdown()
+        super().closeEvent(event)
 
     def _import(self) -> None:
         from pathlib import Path

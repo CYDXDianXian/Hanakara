@@ -15,8 +15,29 @@ from .icons import paint_icon
 from .theme import C
 
 
+def _blend_color(base: str | None, target: str, t: float) -> QColor | None:
+    """在常态底色与悬停底色之间按动画进度 [0, 1] 线性插值。"""
+    t = max(0.0, min(1.0, float(t)))
+    c2 = QColor(target)
+    if not base:
+        if t <= 0.0:
+            return None
+        return QColor(c2.red(), c2.green(), c2.blue(), int(round(c2.alpha() * t)))
+    c1 = QColor(base)
+    if t <= 0.0:
+        return c1
+    if t >= 1.0:
+        return c2
+    return QColor(
+        int(round(c1.red() + (c2.red() - c1.red()) * t)),
+        int(round(c1.green() + (c2.green() - c1.green()) * t)),
+        int(round(c1.blue() + (c2.blue() - c1.blue()) * t)),
+        int(round(c1.alpha() + (c2.alpha() - c1.alpha()) * t)),
+    )
+
+
 class PillButton(QPushButton):
-    """自绘药丸按钮：部分 Qt 样式下 QSS 的 border-radius 不生效，这里自己画。"""
+    """自绘圆角矩形按钮（带平滑悬停渐变动画）。"""
 
     KINDS = {
         # bg, fg, border, hover, pressed, disabled_bg, disabled_fg
@@ -33,6 +54,11 @@ class PillButton(QPushButton):
         self.kind = kind
         self._radius = radius
         self._icon = icon
+        self._hover_t = 0.0
+        self._hover_anim = QVariantAnimation(self)
+        self._hover_anim.setDuration(120)
+        self._hover_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._hover_anim.valueChanged.connect(self._on_hover_anim)
         self.setCursor(Qt.PointingHandCursor)
         self.setFlat(True)
         self.setFocusPolicy(Qt.NoFocus)
@@ -43,6 +69,28 @@ class PillButton(QPushButton):
             self.setMinimumHeight(36)
         else:
             self.setMinimumHeight(30)
+
+    def _on_hover_anim(self, val) -> None:
+        self._hover_t = float(val)
+        self.update()
+
+    def _animate_hover(self, target: float) -> None:
+        if not self.isVisible():
+            self._hover_t = float(target)
+            self.update()
+            return
+        self._hover_anim.stop()
+        self._hover_anim.setStartValue(float(self._hover_t))
+        self._hover_anim.setEndValue(float(target))
+        self._hover_anim.start()
+
+    def enterEvent(self, event):  # noqa: N802
+        self._animate_hover(1.0)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):  # noqa: N802
+        self._animate_hover(0.0)
+        super().leaveEvent(event)
 
     def sizeHint(self):  # noqa: N802
         if self.kind in ("window", "close"):
@@ -63,8 +111,8 @@ class PillButton(QPushButton):
         p.setRenderHint(QPainter.Antialiasing)
 
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        radius = self._radius if self._radius is not None else 14
-        radius = max(1.0, min(radius, r.width() / 2 - 0.5, r.height() / 2 - 0.5))
+        radius = self._radius if self._radius is not None else 15
+        radius = max(1.0, min(float(radius), r.width() / 2 - 0.5, r.height() / 2 - 0.5))
         path = QPainterPath()
         path.addRoundedRect(r, radius, radius)
 
@@ -75,10 +123,9 @@ class PillButton(QPushButton):
         else:
             if self.isDown():
                 fill = QColor(press)
-            elif self.underMouse():
-                fill = QColor(hover)
             else:
-                fill = QColor(bg) if bg else None
+                t = max(self._hover_t, 1.0 if self.underMouse() and self._hover_anim.state() != QVariantAnimation.Running else 0.0)
+                fill = _blend_color(bg, hover, t)
             text_color = QColor(fg)
 
         if fill is not None:
@@ -401,26 +448,80 @@ class Segmented(QFrame):
         self.group = QButtonGroup(self)
         self.group.setExclusive(True)
         self._hovered_btn: QPushButton | None = None
+        self._last_hovered_btn: QPushButton | None = None
+        self._hover_alpha = 0.0
+        self._hover_anim = QVariantAnimation(self)
+        self._hover_anim.setDuration(120)
+        self._hover_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._hover_anim.valueChanged.connect(self._on_hover_anim)
         self._pill_rect: QRectF | None = None
         self._pill_anim = QVariantAnimation(self)
         self._pill_anim.setDuration(140)
         self._pill_anim.setEasingCurve(QEasingCurve.OutCubic)
         self._pill_anim.valueChanged.connect(self._on_pill_anim)
-        for opt in options:
+        self.group.buttonToggled.connect(self._on_button_toggled)
+        self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        self._height = 38
+        self.set_items(options, current)
+        self.setFixedHeight(38)
+
+    # ------------------------------------------------------------ API
+    def _apply_button_style(self, b: QPushButton, h: int) -> None:
+        compact = h <= 32
+        pad = 12 if compact else 16
+        size = 12 if compact else 12.5
+        margin = 2 if compact else 3
+        b.setStyleSheet(
+            f"QPushButton#Segment {{ background: transparent; border: none;"
+            f" padding: 0px {pad}px; font-size: {size}px; color: #6E7480; }}"
+            "QPushButton#Segment:hover { color: #2A2F3A; }"
+            "QPushButton#Segment:disabled { color: #B3B9C4; }"
+            "QPushButton#Segment:checked { color: #1E2430; font-weight: 600; }")
+        b.setFixedHeight(max(16, h - margin * 2))
+
+    def set_items(self, options: list[str], current: str | None = None,
+                  tooltips: list[str] | None = None) -> None:
+        """动态重建分段选项，保持 Miuix 胶囊轨道与白色滑块风格一致。"""
+        self._pill_anim.stop()
+        self._hover_anim.stop()
+        self._hovered_btn = None
+        self._last_hovered_btn = None
+        self._hover_alpha = 0.0
+        self._last_checked_rect = None
+        lay = self.layout()
+        for old in list(self.group.buttons()):
+            self.group.removeButton(old)
+            if lay is not None:
+                lay.removeWidget(old)
+            old.hide()
+            old.setParent(None)
+            old.deleteLater()
+        items = list(options)
+        target = current if current in items else (items[0] if items else "")
+        h = getattr(self, "_height", 38)
+        for idx, opt in enumerate(items):
             b = QPushButton(opt)
             b.setObjectName("Segment")
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
-            b.setChecked(opt == current)
+            b.setChecked(opt == target)
+            if tooltips and idx < len(tooltips) and tooltips[idx]:
+                b.setToolTip(tooltips[idx])
+            self._apply_button_style(b, h)
             b.installEventFilter(self)
-            self.group.addButton(b)
-            lay.addWidget(b)
+            self.group.addButton(b, idx)
+            if lay is not None:
+                lay.addWidget(b)
             b.clicked.connect(lambda _=False, o=opt: self.changed.emit(o))
-        self.group.buttonToggled.connect(self._on_button_toggled)
-        self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-        self.setFixedHeight(38)
+        self.updateGeometry()
+        self._snap_pill()
 
-    # ------------------------------------------------------------ API
+    def button(self, text: str) -> QPushButton | None:
+        for b in self.group.buttons():
+            if b.text() == text:
+                return b
+        return None
+
     def current(self) -> str:
         b = self.group.checkedButton()
         return b.text() if b is not None else ""
@@ -436,21 +537,15 @@ class Segmented(QFrame):
         return False
 
     def setFixedHeight(self, h: int) -> None:  # noqa: N802
+        self._height = int(h)
         super().setFixedHeight(h)
         compact = h <= 32
-        pad = 12 if compact else 16
-        size = 12 if compact else 12.5
         margin = 2 if compact else 3
         lay = self.layout()
         if lay is not None:
             lay.setContentsMargins(margin, margin, margin, margin)
         for b in self.group.buttons():
-            b.setStyleSheet(
-                f"QPushButton#Segment {{ background: transparent; border: none;"
-                f" padding: 0px {pad}px; font-size: {size}px; color: #6E7480; }}"
-                "QPushButton#Segment:hover { color: #2A2F3A; }"
-                "QPushButton#Segment:checked { color: #1E2430; font-weight: 600; }")
-            b.setFixedHeight(max(16, h - margin * 2))
+            self._apply_button_style(b, h)
         self._snap_pill()
 
     # ------------------------------------------------------------ 内部
@@ -482,14 +577,33 @@ class Segmented(QFrame):
         self._pill_anim.setEndValue(target)
         self._pill_anim.start()
 
+    def _on_hover_anim(self, value) -> None:
+        self._hover_alpha = float(value)
+        self.update()
+
     def eventFilter(self, obj, event):  # noqa: N802
         t = event.type()
         if t == QEvent.Enter and isinstance(obj, QPushButton):
             self._hovered_btn = obj
-            self.update()
+            self._last_hovered_btn = obj
+            if self.isVisible():
+                self._hover_anim.stop()
+                self._hover_anim.setStartValue(float(self._hover_alpha))
+                self._hover_anim.setEndValue(1.0)
+                self._hover_anim.start()
+            else:
+                self._hover_alpha = 1.0
+                self.update()
         elif t == QEvent.Leave and obj is self._hovered_btn:
             self._hovered_btn = None
-            self.update()
+            if self.isVisible():
+                self._hover_anim.stop()
+                self._hover_anim.setStartValue(float(self._hover_alpha))
+                self._hover_anim.setEndValue(0.0)
+                self._hover_anim.start()
+            else:
+                self._hover_alpha = 0.0
+                self.update()
         return super().eventFilter(obj, event)
 
     def resizeEvent(self, event):  # noqa: N802
@@ -507,18 +621,22 @@ class Segmented(QFrame):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         track = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        tr = track.height() / 2.0
+        tr = min(15.0, track.height() / 2.0)
         p.setPen(QPen(QColor("#E5E8F0"), 0.8))
         p.setBrush(QColor("#EEF0F5"))
         p.drawRoundedRect(track, tr, tr)
 
         checked = self.group.checkedButton()
-        hb = self._hovered_btn
+        hb = self._hovered_btn or (self._last_hovered_btn if self._hover_alpha > 0.01 else None)
         if hb is not None and hb is not checked and hb.isEnabled():
             r = QRectF(hb.geometry())
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(255, 255, 255, 130))
-            p.drawRoundedRect(r, r.height() / 2.0, r.height() / 2.0)
+            if not r.isEmpty():
+                hr = min(13.0, r.height() / 2.0)
+                alpha = int(round(165 * max(0.0, min(1.0, self._hover_alpha))))
+                if alpha > 0:
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor(255, 255, 255, alpha))
+                    p.drawRoundedRect(r, hr, hr)
 
         if checked is not None:
             if (self._pill_anim.state() == QVariantAnimation.Running
@@ -527,7 +645,7 @@ class Segmented(QFrame):
             else:
                 rect = QRectF(checked.geometry())
             if not rect.isEmpty():
-                rad = rect.height() / 2.0
+                rad = min(13.0, rect.height() / 2.0)
                 p.setPen(Qt.NoPen)
                 p.setBrush(QColor(18, 28, 45, 18))
                 p.drawRoundedRect(rect.translated(0, 1.0), rad, rad)

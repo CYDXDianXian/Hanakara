@@ -164,6 +164,178 @@ def _clean_actor_tag(actor: str) -> str:
     return re.sub(r'[\\{}]', "", str(actor or "")).strip()
 
 
+def _singer_display_lookup(project: dict | None) -> dict[str, str]:
+    """根据工程演唱者记录建立「标签名(别名/本名) -> 显示名(原名)」映射。"""
+    mapping: dict[str, str] = {}
+    for rec in singers.project_singers(project) if project else []:
+        name = str(rec.get("name") or "").strip()
+        if not name:
+            continue
+        mapping[name] = name
+        for alias in rec.get("aliases") or []:
+            a = str(alias or "").strip()
+            if a:
+                mapping.setdefault(a, name)
+    return mapping
+
+
+def collect_project_singer_card_items(project: dict | None) -> list[dict]:
+    """按字幕出现顺序采集演唱者卡条目 [{"actor": 标签名, "display": 展示名}, ...]。"""
+    if not project:
+        return []
+    display_map = _singer_display_lookup(project)
+    art = _artifact(project)
+    ordered_actors: list[str] = []
+    seen: set[str] = set()
+    for page in art.get("pages") or []:
+        for line in page.get("lines") or []:
+            line_actor = str(line.get("actor") or line.get("singer") or "").strip()
+            units = line.get("units") or []
+            if units:
+                for u in units:
+                    act = str(u.get("actor") or line_actor or "").strip()
+                    if act and act not in seen:
+                        seen.add(act)
+                        ordered_actors.append(act)
+            elif line_actor and line_actor not in seen:
+                seen.add(line_actor)
+                ordered_actors.append(line_actor)
+    if not ordered_actors:
+        for rec in singers.project_singers(project):
+            name = str(rec.get("name") or "").strip()
+            aliases = [str(a or "").strip() for a in (rec.get("aliases") or []) if str(a or "").strip()]
+            actor_key = aliases[0] if aliases else name
+            if actor_key and actor_key not in seen:
+                seen.add(actor_key)
+                ordered_actors.append(actor_key)
+    return [
+        {"actor": act, "display": display_map.get(act, act)}
+        for act in ordered_actors
+    ]
+
+
+def parse_singer_card_spec(spec: str, project: dict | None = None) -> list[dict]:
+    """解析用户输入的演唱者显示卡文本（支持「白上吹雪=白上フブキ, 大神澪=大神ミオ」或换行分隔）。"""
+    display_map = _singer_display_lookup(project)
+    items: list[dict] = []
+    for raw in re.split(r"[\n,，]+", str(spec or "")):
+        part = raw.strip()
+        if not part:
+            continue
+        if "=" in part:
+            act, disp = part.split("=", 1)
+        elif ":" in part or "：" in part:
+            act, disp = re.split(r"[:：]", part, maxsplit=1)
+        else:
+            act, disp = part, display_map.get(part, part)
+        act = _clean_actor_tag(act)
+        disp = disp.strip() or act
+        if act:
+            items.append({"actor": act, "display": disp})
+    return items
+
+
+def format_singer_card_text(items: list[dict]) -> str:
+    """生成与「演唱者卡上色.lua」联动的演唱者卡 \\k 文本。"""
+    chunks: list[str] = []
+    for item in items:
+        actor = _clean_actor_tag(item.get("actor") or "")
+        disp = str(item.get("display") or actor).strip()
+        if not actor or not disp:
+            continue
+        chunks.append(f"{{\\k1}}{{\\-{actor}}}●{disp}●")
+    return " ".join(chunks)
+
+
+def format_player_title_text(title: str) -> str:
+    """格式化音乐播放器「标题」行（支持 Last|<ラスト-resort|<リゾート 分段带 \\k100000）。"""
+    raw = str(title or "").strip()
+    if not raw:
+        return ""
+    if "\\k" in raw.lower():
+        return raw
+    if "-" in raw and not raw.startswith("-") and not raw.endswith("-"):
+        parts = raw.split("-")
+        out = f"{{\\k100000}}{{\\k100000}}{parts[0].strip()}"
+        for seg in parts[1:]:
+            seg_clean = seg.strip()
+            out += f"{{\\k100000}}-{{\\k100000}}{seg_clean}"
+        return out
+    return f"{{\\k100000}}{{\\k100000}}{raw}"
+
+
+def format_player_meta_text(text: str) -> str:
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    if "\\k" in raw.lower():
+        return raw
+    return f"{{\\k100000}}{{\\k100000}}{raw}"
+
+
+def build_overlay_events(project: dict, params: dict, max_end_ms: int,
+                         doc: assfile.AssFile | None = None,
+                         log=None) -> list[assfile.Event]:
+    """构造「演唱者显示卡」与「音乐播放器模式」事件（持续 0 -> 最晚字幕结束时间）。"""
+    if max_end_ms <= 0:
+        return []
+    raw_extras = params.get("extras")
+    if not isinstance(raw_extras, dict):
+        raw_extras = (project or {}).get("template_extras")
+    if not isinstance(raw_extras, dict):
+        return []
+
+    available_styles = ({s.name for s in doc.styles} if doc is not None else None)
+    events: list[assfile.Event] = []
+
+    def can_use_style(style_name: str) -> bool:
+        if available_styles is None or style_name in available_styles:
+            return True
+        if callable(log):
+            log(f"当前模板缺少「{style_name}」样式，已跳过对应显示层")
+        return False
+
+    singer_cfg = raw_extras.get("singer_card") or {}
+    if isinstance(singer_cfg, dict) and singer_cfg.get("enabled"):
+        items = singer_cfg.get("items")
+        if isinstance(items, str):
+            parsed = parse_singer_card_spec(items, project)
+        elif isinstance(items, list):
+            parsed = [
+                {"actor": _clean_actor_tag(it.get("actor") or ""),
+                 "display": str(it.get("display") or it.get("actor") or "").strip()}
+                for it in items if isinstance(it, dict)
+            ]
+        else:
+            parsed = []
+        if not parsed and singer_cfg.get("spec"):
+            parsed = parse_singer_card_spec(str(singer_cfg["spec"]), project)
+        if not parsed:
+            parsed = collect_project_singer_card_items(project)
+        if len(parsed) < 2:
+            if callable(log) and parsed:
+                log("演唱者显示卡需要至少 2 位演唱者，已跳过")
+        else:
+            card_text = format_singer_card_text(parsed)
+            if card_text and can_use_style("演唱者"):
+                events.append(_event(0, 0, max_end_ms, "演唱者", "karaoke", card_text, name=""))
+
+    player_cfg = raw_extras.get("music_player") or {}
+    if isinstance(player_cfg, dict) and player_cfg.get("enabled"):
+        actor = _clean_actor_tag(player_cfg.get("actor") or "")
+        title_txt = format_player_title_text(player_cfg.get("title") or project.get("title") or "")
+        artist_txt = format_player_meta_text(player_cfg.get("artist") or project.get("artist") or "")
+        album_txt = format_player_meta_text(player_cfg.get("album") or "")
+        progress_txt = str(player_cfg.get("progress") or "————————————").strip() or "————————————"
+        for st_name, txt in (("标题", title_txt),
+                             ("歌手", artist_txt),
+                             ("专辑", album_txt),
+                             ("进度", progress_txt)):
+            if txt and can_use_style(st_name):
+                events.append(_event(0, 0, max_end_ms, st_name, "karaoke", txt, name=actor))
+    return events
+
+
 def units_to_karaoke_text_actors(units: list[dict],
                                  default_actor: str = "") -> str:
     """逐音 k 文本；按换人位置插入 Aegisub inline-fx 标签。
@@ -1192,12 +1364,36 @@ def apply_project_styles(doc: assfile.AssFile, project: dict | None,
     return changed
 
 
+def _apply_furigana_offset(doc: assfile.AssFile, params: dict, log) -> int | None:
+    """将设置里的 furigana_offset 同步写入模板脚本的 remember(\"furigana_offset\", N)。"""
+    raw = params.get("furigana_offset")
+    if raw is None:
+        return None
+    try:
+        offset = max(-30, min(40, int(raw)))
+    except (TypeError, ValueError):
+        return None
+    pat = re.compile(r'(remember\(\s*"furigana_offset"\s*,\s*)(-?\d+)(\s*\))')
+    updated = False
+    for event in doc.events:
+        if not event.comment or "furigana_offset" not in event.text:
+            continue
+        new_text, count = pat.subn(lambda m: f"{m.group(1)}{offset}{m.group(3)}", event.text)
+        if count > 0:
+            event.text = new_text
+            updated = True
+    if updated and callable(log):
+        log(f"模板振假名垂直偏移：furigana_offset = {offset}")
+    return offset if updated else None
+
+
 def _merge(project: dict, params: dict, log) -> tuple[assfile.AssFile, dict]:
     params = effective_params(params)
     template_path = Path(params.get("template") or builtin_template())
     if not template_path.is_file():
         raise TemplateError(f"模板文件不存在：{template_path}")
     doc = assfile.load(template_path)
+    _apply_furigana_offset(doc, params, log)
     added = _ensure_styles(doc, log)
     own_colors = _template_own_colors(doc)
     if own_colors:
@@ -1237,6 +1433,11 @@ def _merge(project: dict, params: dict, log) -> tuple[assfile.AssFile, dict]:
         dialogues.append(_event(0, ev["start"], ev["end"], "Intro", "",
                                 ev.get("text", ""),
                                 name=str(ev.get("actor") or "")))
+    max_end_ms = max((e.end for e in dialogues), default=0)
+    overlay_events = build_overlay_events(project, params, max_end_ms, doc=doc, log=log)
+    if overlay_events:
+        dialogues.extend(overlay_events)
+        log(f"已附加显示卡/播放器事件：{len(overlay_events)} 行（结束于 {assfile.format_time(max_end_ms)}）")
     trans_cfg = params.get("translation") or {}
     if not isinstance(trans_cfg, dict):
         trans_cfg = {}

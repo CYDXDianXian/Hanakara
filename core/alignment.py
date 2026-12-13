@@ -71,6 +71,71 @@ def apply_durations(units: list[dict], start: int, end: int) -> None:
         unit["dur"] = int(dur)
 
 
+def apply_verbatim_to_units(units: list[dict], vline: dict) -> tuple[int, int]:
+    """将在线检索得到的逐字毫秒时间映射到（可能已带注音的）units，返回 (start, end)。"""
+    words = vline.get("words") or []
+    start = int(vline.get("start", 0))
+    end = int(vline.get("end", start))
+    if end <= start and words:
+        start = int(words[0].get("start", 0))
+        end = int(words[-1].get("start", start)) + int(words[-1].get("dur", 0))
+    if end <= start:
+        end = start + max(1000, len(units) * 200)
+        apply_durations(units, start, end)
+        return start, end
+
+    word_chars: list[str] = []
+    char_durs: list[float] = []
+    for w in words:
+        w_text = str(w.get("text") or "")
+        if not w_text:
+            continue
+        w_dur = max(0.0, float(w.get("dur", 0)))
+        per = w_dur / len(w_text)
+        for ch in w_text:
+            word_chars.append(ch)
+            char_durs.append(per)
+
+    pos = 0
+    total_chars = len(word_chars)
+    i = 0
+    while i < len(units):
+        u = units[i]
+        if u.get("marker"):
+            u["dur"] = 0
+            i += 1
+            continue
+        base = str(u.get("base") or "")
+        if not base or base == "#":
+            u["dur"] = 0
+            i += 1
+            continue
+
+        group = [i]
+        j = i + 1
+        while j < len(units) and not units[j].get("marker") and units[j].get("base") == "#":
+            group.append(j)
+            j += 1
+
+        ms_acc = 0.0
+        for ch in base:
+            while pos < total_chars and word_chars[pos].isspace() and not ch.isspace():
+                pos += 1
+            if pos < total_chars:
+                ms_acc += char_durs[pos]
+                pos += 1
+
+        group_cs = max(len(group), int(round(ms_acc / 10.0))) if ms_acc > 0 else 0
+        q, rem = divmod(group_cs, len(group))
+        for rank, gidx in enumerate(group):
+            units[gidx]["dur"] = q + (1 if rank < rem else 0)
+        i = j
+
+    total_cs = max(1, int(round((end - start) / 10.0)))
+    scale_durations(units, total_cs)
+    return start, end
+
+
 def refresh_plain(line: dict) -> None:
     line["plain"] = "".join(
         u.get("base", "") for u in line.get("units", []) if u.get("base") != "#"
@@ -163,7 +228,11 @@ def _source_pages(project: dict) -> list[dict]:
         text = read_by_name.get(name)
         if text is None:
             text = str(page.get("original") or "")
-        pages.append({"name": name, "source": text})
+        pages.append({
+            "name": name,
+            "source": text,
+            "verbatim": page.get("verbatim") or [],
+        })
     if not pages:
         for page in reading.get("pages") or []:
             pages.append({"name": page.get("name") or "主词",
@@ -184,17 +253,37 @@ def _build_source_page(page: dict) -> dict:
         parsed.append({"start": start, "text": body})
     if not parsed:
         return {"name": page.get("name") or "主词", "lines": []}
+    vlines = [v for v in (page.get("verbatim") or []) if isinstance(v, dict) and v.get("words")]
+    by_plain: dict[str, list[dict]] = {}
+    for vl in vlines:
+        key = re.sub(r"\s+", "", str(vl.get("plain") or ""))
+        if key:
+            by_plain.setdefault(key, []).append(vl)
+
+    def _match_verbatim(idx: int, body_text: str) -> dict | None:
+        key = re.sub(r"\s+", "", plain_text(body_text))
+        bucket = by_plain.get(key)
+        if bucket:
+            return bucket.pop(0)
+        if len(vlines) == len(parsed) and 0 <= idx < len(vlines):
+            return vlines[idx]
+        return None
+
     if not any(item["start"] is not None for item in parsed):
-        # 整页都没有 LRC 时间：按 Aegisub 新行默认 0:00.00–0:05.00，
-        # 不再根据字长凭空铺一条“预留时轴”。
+        # 没有 LRC 行时间戳，但若带逐字歌词，仍可还原精准起点与每字 k 时长；否则恢复 Aegisub 默认 0:00-0:05
         lines_out = []
-        for item in parsed:
+        for idx, item in enumerate(parsed):
             units = timing.line_to_units(item["text"])
-            apply_durations(units, 0, 5000)
+            vl = _match_verbatim(idx, item["text"])
+            if vl is not None:
+                start, end = apply_verbatim_to_units(units, vl)
+            else:
+                start, end = 0, 5000
+                apply_durations(units, start, end)
             lines_out.append({
                 "text": item["text"],
                 "plain": plain_text(item["text"]),
-                "start": 0, "end": 5000,
+                "start": start, "end": end,
                 "units": units,
             })
         return {"name": page.get("name") or "主词", "lines": lines_out}
@@ -211,14 +300,18 @@ def _build_source_page(page: dict) -> dict:
 
     lines_out = []
     for i, item in enumerate(parsed):
-        start = starts[i]
-        if i + 1 < len(starts):
-            end = max(start + 400, starts[i + 1] - 200)
-        else:
-            plain = plain_text(item["text"])
-            end = start + max(1800, len(plain) * 240)
         units = timing.line_to_units(item["text"])
-        apply_durations(units, start, end)
+        vl = _match_verbatim(i, item["text"])
+        if vl is not None:
+            start, end = apply_verbatim_to_units(units, vl)
+        else:
+            start = starts[i]
+            if i + 1 < len(starts):
+                end = max(start + 400, starts[i + 1] - 200)
+            else:
+                plain = plain_text(item["text"])
+                end = start + max(1800, len(plain) * 240)
+            apply_durations(units, start, end)
         lines_out.append({
             "text": item["text"],
             "plain": plain_text(item["text"]),

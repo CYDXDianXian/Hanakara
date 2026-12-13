@@ -28,6 +28,7 @@ DEFAULT_RENDER_PARAMS = {
     "vbr_quality": 0,        # 0 = auto; 1-51 CRF/CQ
     "decode": "hw",          # hw / sw
     "export_cover": False,
+    "keep_audio": True,
 }
 
 SETTINGS_PATH = storage.DATA / "settings.json"
@@ -46,6 +47,20 @@ DEFAULT_TIMING_PREFS = {
 _TIMING_BOOL_KEYS = ("loop", "auto_commit", "auto_next", "auto_scroll",
                      "spectrum", "link_sliders")
 _TIMING_INT_KEYS = ("hzoom", "vzoom", "volume")
+
+DEFAULT_LYRIC_SEARCH = {
+    "engine": "auto",               # auto / lddc / builtin
+    "lddc_dir": "",                 # 可选：本地 chenmozhijin/LDDC 仓库目录
+    "sources": ["qm", "ne", "kg", "lrclib"],
+    "default_source": "all",        # all / qm / ne / kg / lrclib
+    "prefer_verbatim": True,
+    "keep_timestamps": True,
+    "filter_credits": True,
+    "auto_bilingual": True,
+    "trans_to_simplified": False,
+    "limit": 10,
+}
+_LYRIC_SOURCE_IDS = ("qm", "ne", "kg", "lrclib")
 
 DEFAULT_TRACK_BINDINGS = {
     "主词": {
@@ -82,6 +97,7 @@ DEFAULT_TEMPLATE_PARAMS = {
     "countdown_text": "●●●",
     "play_res": [1920, 1080],
     "singer_color": True,
+    "furigana_offset": 18,
 }
 
 _DEFAULTS = {
@@ -105,6 +121,8 @@ _DEFAULTS = {
     "track_bindings": copy.deepcopy(DEFAULT_TRACK_BINDINGS),
     "template_defaults": copy.deepcopy(DEFAULT_TEMPLATE_PARAMS),
     "timing_prefs": copy.deepcopy(DEFAULT_TIMING_PREFS),
+    "lyric_search": copy.deepcopy(DEFAULT_LYRIC_SEARCH),
+    "shift_times_history": [],
 }
 
 
@@ -235,6 +253,11 @@ def load_template_defaults(data: dict | None = None) -> dict:
             pass
     if "singer_color" in raw:
         out["singer_color"] = bool(raw["singer_color"])
+    if "furigana_offset" in raw:
+        try:
+            out["furigana_offset"] = max(-30, min(40, int(raw["furigana_offset"])))
+        except (TypeError, ValueError):
+            pass
     return out
 
 
@@ -501,6 +524,7 @@ def load_render_defaults(data: dict | None = None) -> dict:
     decode = str(raw.get("decode") or out["decode"]).strip().lower()
     out["decode"] = "sw" if decode == "sw" else "hw"
     out["export_cover"] = bool(raw.get("export_cover", out["export_cover"]))
+    out["keep_audio"] = bool(raw.get("keep_audio", out["keep_audio"]))
     return out
 
 
@@ -532,6 +556,121 @@ def save_timing_prefs(prefs: dict | None) -> dict:
     return merged
 
 
+def load_lyric_search(data: dict | None = None) -> dict:
+    """① 导入歌词页在线搜索（LDDC / 内置多源）配置。"""
+    src = data if isinstance(data, dict) else load()
+    raw = src.get("lyric_search")
+    if not isinstance(raw, dict):
+        raw = {}
+    out = copy.deepcopy(DEFAULT_LYRIC_SEARCH)
+    engine = str(raw.get("engine") or out["engine"]).strip().lower()
+    out["engine"] = engine if engine in ("auto", "lddc", "builtin") else "auto"
+    out["lddc_dir"] = str(raw.get("lddc_dir") or "").strip()
+
+    raw_sources = raw.get("sources")
+    if isinstance(raw_sources, (list, tuple)):
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in raw_sources:
+            s = str(item or "").strip().lower()
+            if s in _LYRIC_SOURCE_IDS and s not in seen:
+                seen.add(s)
+                cleaned.append(s)
+        if cleaned:
+            out["sources"] = cleaned
+
+    def_src = str(raw.get("default_source") or out["default_source"]).strip().lower()
+    out["default_source"] = (
+        def_src if def_src in ("all", *_LYRIC_SOURCE_IDS) else "all"
+    )
+    for bkey in ("prefer_verbatim", "keep_timestamps", "filter_credits",
+                 "auto_bilingual", "trans_to_simplified"):
+        if bkey in raw:
+            out[bkey] = bool(raw[bkey])
+    try:
+        out["limit"] = max(5, min(30, int(raw.get("limit", out["limit"]))))
+    except (TypeError, ValueError):
+        pass
+    return out
+
+
+def save_lyric_search(prefs: dict | None) -> dict:
+    data = load()
+    merged = load_lyric_search(
+        {"lyric_search": {**load_lyric_search(data), **(prefs or {})}})
+    data["lyric_search"] = merged
+    save(data)
+    return merged
+
+
+def load_shift_times_history(data: dict | None = None) -> list[dict]:
+    """④ 编辑时轴平移历史记录（最近 30 条）。"""
+    src = data if isinstance(data, dict) else load()
+    raw = src.get("shift_times_history")
+    if not isinstance(raw, list):
+        return []
+    out: list[dict] = []
+    for item in raw[:30]:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or "").strip()
+        if not label:
+            continue
+        mode = "frames" if str(item.get("mode") or "") == "frames" else "time"
+        direction = "backward" if str(item.get("direction") or "") == "backward" else "forward"
+        affect = str(item.get("affect") or "selected")
+        if affect not in ("all", "selected", "following"):
+            affect = "selected"
+        times = str(item.get("times") or "both")
+        if times not in ("both", "start", "end"):
+            times = "both"
+        try:
+            ms = max(0, int(item.get("ms", 0) or 0))
+        except (TypeError, ValueError):
+            ms = 0
+        try:
+            frames = max(0, int(item.get("frames", 0) or 0))
+        except (TypeError, ValueError):
+            frames = 0
+        try:
+            fps = float(item.get("fps", 23.976) or 23.976)
+            if fps <= 0:
+                fps = 23.976
+        except (TypeError, ValueError):
+            fps = 23.976
+        out.append({
+            "label": label,
+            "mode": mode,
+            "ms": ms,
+            "frames": frames,
+            "direction": direction,
+            "affect": affect,
+            "times": times,
+            "fps": round(fps, 3),
+        })
+    return out
+
+
+def add_shift_times_history(entry: dict) -> list[dict]:
+    data = load()
+    hist = load_shift_times_history(data)
+    cleaned = load_shift_times_history({"shift_times_history": [entry]})
+    if not cleaned:
+        return hist
+    new_item = cleaned[0]
+    hist = [h for h in hist if h.get("label") != new_item["label"]]
+    hist.insert(0, new_item)
+    data["shift_times_history"] = hist[:30]
+    save(data)
+    return data["shift_times_history"]
+
+
+def clear_shift_times_history() -> None:
+    data = load()
+    data["shift_times_history"] = []
+    save(data)
+
+
 def _normalize_payload(data: dict) -> dict:
     data["auto_separate_on_open"] = bool(data.get("auto_separate_on_open", True))
     data["auto_match_singer"] = bool(data.get("auto_match_singer", True))
@@ -542,6 +681,8 @@ def _normalize_payload(data: dict) -> dict:
     data["track_bindings"] = load_track_bindings(data)
     data["template_defaults"] = load_template_defaults(data)
     data["timing_prefs"] = load_timing_prefs(data)
+    data["lyric_search"] = load_lyric_search(data)
+    data["shift_times_history"] = load_shift_times_history(data)
     return data
 
 

@@ -36,7 +36,7 @@ from .timing_page import ToolIconButton
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
-SEEK_DEBOUNCE_MS = 120
+SEEK_DEBOUNCE_MS = 35
 
 
 def _fmt(ms: int) -> str:
@@ -97,22 +97,30 @@ class VideoCanvas(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         rect = QRectF(self.rect())
-        path = QPainterPath()
-        path.addRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 14, 14)
-        p.fillPath(path, QColor("#101114"))
-        p.setClipPath(path)
-        if self._image is not None and not self._image.isNull():
+        has_img = self._image is not None and not self._image.isNull()
+        pill_bounds = rect
+        if has_img:
             iw, ih = self._image.width(), self._image.height()
             scale = min(rect.width() / max(1, iw), rect.height() / max(1, ih))
             w, h = iw * scale, ih * scale
             target = QRectF(rect.center().x() - w / 2, rect.center().y() - h / 2, w, h)
+            clip_rect = target.adjusted(0.5, 0.5, -0.5, -0.5)
+            path = QPainterPath()
+            path.addRoundedRect(clip_rect, 12, 12)
+            p.setClipPath(path)
             p.drawImage(target, self._image)
-        elif self._hint:
-            p.setPen(QColor("#6C7280"))
-            f = QFont()
-            f.setPointSize(11)
-            p.setFont(f)
-            p.drawText(rect, Qt.AlignCenter | Qt.TextWordWrap, self._hint)
+            pill_bounds = target
+        else:
+            path = QPainterPath()
+            path.addRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 14, 14)
+            p.fillPath(path, QColor("#101114"))
+            p.setClipPath(path)
+            if self._hint:
+                p.setPen(QColor("#6C7280"))
+                f = QFont()
+                f.setPointSize(11)
+                p.setFont(f)
+                p.drawText(rect, Qt.AlignCenter | Qt.TextWordWrap, self._hint)
         if self._notice:
             p.setClipping(False)
             f = QFont()
@@ -120,10 +128,10 @@ class VideoCanvas(QWidget):
             p.setFont(f)
             metrics = p.fontMetrics()
             tw = metrics.horizontalAdvance(self._notice)
-            pill = QRectF(rect.right() - tw - 30, rect.bottom() - 34, tw + 20, 24)
+            pill = QRectF(pill_bounds.right() - tw - 30, pill_bounds.bottom() - 34, tw + 20, 24)
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(24, 26, 32, 200))
-            p.drawRoundedRect(pill, 12, 12)
+            p.drawRoundedRect(pill, 5, 5)
             p.setPen(QColor("#E6E9EF"))
             p.drawText(pill, Qt.AlignCenter, self._notice)
         if self._badge:
@@ -133,10 +141,10 @@ class VideoCanvas(QWidget):
             p.setFont(f)
             metrics = p.fontMetrics()
             tw = metrics.horizontalAdvance(self._badge)
-            pill = QRectF(rect.left() + 14, rect.top() + 12, tw + 20, 24)
+            pill = QRectF(pill_bounds.left() + 14, pill_bounds.top() + 12, tw + 20, 24)
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(24, 26, 32, 170))
-            p.drawRoundedRect(pill, 12, 12)
+            p.drawRoundedRect(pill, 5, 5)
             p.setPen(QColor("#E6E9EF"))
             p.drawText(pill, Qt.AlignCenter, self._badge)
         p.end()
@@ -413,9 +421,9 @@ class RenderPlayer(QWidget):
         self._seek_pending = False
         self._seek_resume = False
         self._ready = False
-        # 预览静帧缓存：key = main.ass 内容哈希 + 预览时间戳 + 出帧视频路径
+        # 预览静帧缓存：key = main.ass 内容哈希 + 40ms 量化预览时间戳 + 出帧视频路径
         self._still_cache: OrderedDict[tuple, QImage] = OrderedDict()
-        self._still_cache_limit = 12
+        self._still_cache_limit = 64
         self._ass_hash_cache: tuple[int, int, str] | None = None
         self._ass_hash_loaded: str | None = None
         self._pending_threads: list[QThread] = []
@@ -526,8 +534,25 @@ class RenderPlayer(QWidget):
         return digest
 
     def _still_key(self, at_ms: int) -> tuple:
+        bucket = (max(0, int(at_ms)) // 40) * 40
         media = str(self.frame_media) if self.frame_media else ""
-        return (self._ass_content_hash(), int(at_ms), media)
+        return (self._ass_content_hash(), bucket, media)
+
+    def _nearest_cached_still(self, at_ms: int,
+                             max_delta_ms: int = 300) -> QImage | None:
+        ass_hash = self._ass_content_hash()
+        media = str(self.frame_media) if self.frame_media else ""
+        target = max(0, int(at_ms))
+        best_img = None
+        best_dist = max_delta_ms + 1
+        for (h, ts, m), img in self._still_cache.items():
+            if h != ass_hash or m != media or img is None or img.isNull():
+                continue
+            dist = abs(int(ts) - target)
+            if dist < best_dist:
+                best_dist = dist
+                best_img = img
+        return best_img
 
     def _cache_still(self, key: tuple, image: QImage | None) -> None:
         if image is None or image.isNull():
@@ -872,7 +897,7 @@ class RenderPlayer(QWidget):
         except preview.PreviewError as exc:
             self.notified.emit(str(exc))
             return
-        self.canvas.set_notice("缓冲中…")
+        self.canvas.set_notice("")
         stream = StreamReader(cmd, self.workdir, ms, self)
         stream.firstFrame.connect(lambda s=stream: self._on_stream_ready(s))
         stream.failed.connect(lambda msg, s=stream: self._on_stream_failed(s, msg))
@@ -880,18 +905,30 @@ class RenderPlayer(QWidget):
         stream.finished.connect(stream.deleteLater)
         self._stream = stream
         self._track_thread(stream)
+        exact = self._still_cache.get(self._still_key(ms))
+        preview_img = (exact if (exact is not None and not exact.isNull())
+                       else self._nearest_cached_still(ms, max_delta_ms=250))
+        if preview_img is not None:
+            self.canvas.set_image(preview_img)
+        self._playing = True
+        self._anchor_ms = ms
+        self._anchor_t = time.monotonic()
         self.btn_play.setKind("pause")
         stream.start()
+        self._start_audio(ms)
+        self._timer.start()
 
     def _on_stream_ready(self, stream: StreamReader) -> None:
         if stream is not self._stream:
             return
         self.canvas.set_notice("")
-        self._playing = True
-        self._anchor_ms = self._position
-        self._anchor_t = time.monotonic()
-        self._start_audio(self._position)
-        self._timer.start()
+        if not self._playing:
+            self._playing = True
+            self._anchor_ms = self._position
+            self._anchor_t = time.monotonic()
+            self._timer.start()
+        if not self._audio_started:
+            self._start_audio(self._now())
 
     def _on_stream_failed(self, stream: StreamReader, msg: str) -> None:
         if stream is not self._stream:
@@ -983,6 +1020,9 @@ class RenderPlayer(QWidget):
         self._position = max(0, min(int(value), self._duration))
         self._set_time_label()
         self.positionChanged.emit(self._position)
+        near = self._nearest_cached_still(self._position, max_delta_ms=300)
+        if near is not None:
+            self.canvas.set_image(near)
         self._debounce.start()
 
     def _on_seek_finished(self, value: int) -> None:
@@ -1030,6 +1070,9 @@ class RenderPlayer(QWidget):
             self.canvas.set_image(cached)
             self.canvas.set_notice("")
             return
+        near = self._nearest_cached_still(self._position, max_delta_ms=160)
+        if near is not None:
+            self.canvas.set_image(near)
         job = StillJob(self.frame_media, self.workdir, self.ass_path,
                        self._position, self)
         job.cache_key = key

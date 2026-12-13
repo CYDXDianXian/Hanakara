@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core import alignment, assfile, audio, preview, render, settings, singers, styles, template, timing  # noqa: E402
+from core import alignment, assfile, audio, preview, reading, render, settings, singers, styles, template, timing  # noqa: E402
 
 
 class AlignmentTests(unittest.TestCase):
@@ -594,6 +594,278 @@ class SettingsGeneralAndRenderTests(unittest.TestCase):
                 )
                 self.assertIn("av1_amf", cmd_av1)
                 self.assertIn("vbr_peak", cmd_av1)
+
+
+class LyricSearchCoreTests(unittest.TestCase):
+    def test_lyric_search_settings_and_postprocess(self) -> None:
+        from core import lyric_search
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "settings.json"
+            with mock.patch.object(settings, "SETTINGS_PATH", cfg):
+                defs = settings.load_lyric_search()
+                self.assertEqual(defs["engine"], "auto")
+                self.assertEqual(defs["sources"], ["qm", "ne", "kg", "lrclib"])
+                self.assertEqual(defs["limit"], 10)
+
+                saved = settings.save_lyric_search({
+                    "engine": "builtin",
+                    "sources": ["ne", "lrclib", "bad_src"],
+                    "default_source": "ne",
+                    "keep_timestamps": False,
+                    "trans_to_simplified": True,
+                    "limit": 99,
+                })
+                self.assertEqual(saved["engine"], "builtin")
+                self.assertEqual(saved["sources"], ["ne", "lrclib"])
+                self.assertEqual(saved["default_source"], "ne")
+                self.assertFalse(saved["keep_timestamps"])
+                self.assertTrue(saved["trans_to_simplified"])
+                self.assertEqual(saved["limit"], 30)
+
+        payload = lyric_search.LyricPayload(
+            original=(
+                "[ti:夏宿り]\n[ar:大神ミオ]\n"
+                "[00:01.00]作词：Test\n"
+                "[00:02.50][00:02.60]薄<00:02.65>紅が降った跡\n"
+            ),
+            translation=(
+                "[00:01.00]翻譯：Test\n"
+                "[00:02.50]淡紅飄落的痕跡\n"
+            ),
+            source="ne",
+            has_timestamps=True,
+        )
+        orig_ts, trans_ts = lyric_search.postprocess_lyrics(
+            payload, keep_timestamps=True, filter_credits=True, trans_to_simplified=True,
+        )
+        self.assertEqual(orig_ts, "[00:02.50]薄紅が降った跡")
+        self.assertIn("痕", trans_ts)
+        self.assertNotIn("翻譯", trans_ts)
+        self.assertNotIn("[ti:", orig_ts)
+        self.assertNotIn("作词", orig_ts)
+
+        orig_plain, trans_plain = lyric_search.postprocess_lyrics(
+            payload, keep_timestamps=False, filter_credits=False, trans_to_simplified=False,
+        )
+        self.assertEqual(orig_plain, "作词：Test\n薄紅が降った跡")
+        self.assertIn("飄", trans_plain)
+
+    def test_search_songs_and_fetch_fallback_and_lddc_status(self) -> None:
+        from core import lyric_search
+
+        info = lyric_search.lddc_status("")
+        self.assertIn("available", info)
+
+        fake_ne = [lyric_search.SearchResult("ne", "123", "SongA", "ArtistA", "Alb", 180000)]
+        fake_qm = [lyric_search.SearchResult("qm", "mid1", "SongB", "ArtistB", "Alb2", 200000)]
+        with mock.patch.dict(lyric_search._BUILTIN_SEARCHERS, {
+            "ne": lambda q, limit: fake_ne,
+            "qm": lambda q, limit: fake_qm,
+            "kg": lambda q, limit: (_ for _ in ()).throw(RuntimeError("timeout")),
+            "lrclib": lambda q, limit: [],
+        }):
+            items, backend = lyric_search.search_songs(
+                "Song", "all", cfg={"engine": "builtin", "sources": ["qm", "ne", "kg", "lrclib"]},
+            )
+            self.assertEqual(backend, "builtin")
+            self.assertEqual([i.song_id for i in items], ["mid1", "123"])
+
+    def test_verbatim_yrc_and_enhanced_lrc_to_alignment_units(self) -> None:
+        from core import lyric_search
+
+        yrc = (
+            '{"t":0,"c":[{"tx":"作词: Test"}]}\n'
+            "[1000,1500](1000,200,0)作词：Someone\n"
+            "[3000,2000](3000,400,0)薄(3400,300,0)紅(3700,200,0)が"
+            "(3900,500,0)降(4400,300,0)った(4700,300,0)跡\n"
+        )
+        vlines = lyric_search.parse_yrc(yrc)
+        self.assertEqual(len(vlines), 2)
+        filtered = lyric_search.filter_verbatim_lines(vlines, filter_credits=True)
+        self.assertEqual(len(filtered), 1)
+        self.assertEqual(filtered[0]["plain"], "薄紅が降った跡")
+        self.assertEqual(filtered[0]["start"], 3000)
+        self.assertEqual(filtered[0]["end"], 5000)
+
+        enh = "[00:03.00]<00:03.00>薄<00:03.40>紅<00:03.70>が<00:03.90>降った跡\n"
+        v_enh = lyric_search.parse_enhanced_lrc(enh)
+        self.assertEqual(len(v_enh), 1)
+        self.assertEqual(v_enh[0]["words"][0]["dur"], 400)
+        self.assertEqual(v_enh[0]["words"][1]["dur"], 300)
+
+        # 注音后带 {薄|うす}{紅|べに} 依然按逐字词长映射为 (40cs, 30cs, 20cs, 50cs, ...)
+        project = {
+            "id": "",
+            "lyrics": {
+                "pages": [{
+                    "name": "主词",
+                    "original": "[00:03.00]薄紅が降った跡",
+                    "verbatim": filtered,
+                }],
+            },
+            "artifacts": {
+                "reading": {
+                    "pages": [{
+                        "name": "主词",
+                        "text": "[00:03.00]{薄|うす}{紅|べに}が{降|ふ}った{跡|あと}",
+                    }],
+                },
+            },
+        }
+        art = alignment.build(project)
+        line = art["pages"][0]["lines"][0]
+        self.assertEqual(line["start"], 3000)
+        self.assertEqual(line["end"], 5000)
+        durs = [u["dur"] for u in line["units"]]
+        self.assertEqual(sum(durs), 200)
+        self.assertEqual(durs, [20, 20, 15, 15, 20, 50, 15, 15, 15, 15])
+
+
+class ReadingDeconjugationAndShiftHistoryTests(unittest.TestCase):
+    def test_annotate_line_deconjugates_verbs_and_adjectives(self) -> None:
+        dictionary, _ = reading.active_dictionary()
+        cases = {
+            "どう映ってるの": "どう{映|うつ}ってるの",
+            "ふり向かない ふり向かせたい": "ふり{向|む}かない ふり{向|む}かせたい",
+            "叶わないのに": "{叶|かな}わないのに",
+            "思っても": "{思|おも}っても",
+            "困らせちゃう 嫌われちゃう": "{困|こま}らせちゃう {嫌|きら}われちゃう",
+            "泣いてばかり": "{泣|な}いてばかり",
+            "想い止まらないの": "{想|おも}い{止|と}まらないの",
+            "切なくなる": "{切|せつ}なくなる",
+            "言えない": "{言|い}えない",
+            "夜になると": "{夜|よる}になると",
+        }
+        for src, expected in cases.items():
+            self.assertEqual(reading.annotate_line(src, dictionary), expected, src)
+
+    def test_shift_times_history_add_dedup_and_clear(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "settings.json"
+            with mock.patch.object(settings, "SETTINGS_PATH", cfg):
+                self.assertEqual(settings.load_shift_times_history(), [])
+                settings.add_shift_times_history({
+                    "label": "主词, 0:00:00.85 提前, 开始+结束, 所选 1",
+                    "mode": "time", "ms": 850, "frames": 0,
+                    "direction": "backward", "affect": "selected",
+                    "times": "both", "fps": 23.976,
+                })
+                settings.add_shift_times_history({
+                    "label": "主词, 0:00:00.85 提前, 开始+结束, 所选 1",
+                    "mode": "time", "ms": 850, "frames": 0,
+                    "direction": "backward", "affect": "selected",
+                    "times": "both", "fps": 23.976,
+                })
+                hist = settings.load_shift_times_history()
+                self.assertEqual(len(hist), 1)
+                self.assertEqual(hist[0]["ms"], 850)
+                settings.clear_shift_times_history()
+                self.assertEqual(settings.load_shift_times_history(), [])
+
+    def test_singer_card_and_music_player_overlay_generation(self) -> None:
+        singer_txt = template.format_singer_card_text([
+            {"actor": "白上吹雪", "display": "白上フブキ"},
+            {"actor": "大神澪", "display": "大神ミオ"},
+            {"actor": "猫又小粥", "display": "猫又おかゆ"},
+            {"actor": "戌神沁音", "display": "戌神ころね"},
+        ])
+        self.assertEqual(
+            singer_txt,
+            "{\\k1}{\\-白上吹雪}●白上フブキ● {\\k1}{\\-大神澪}●大神ミオ● "
+            "{\\k1}{\\-猫又小粥}●猫又おかゆ● {\\k1}{\\-戌神沁音}●戌神ころね●",
+        )
+        self.assertEqual(
+            template.format_player_title_text("Last|<ラスト-resort|<リゾート"),
+            "{\\k100000}{\\k100000}Last|<ラスト{\\k100000}-{\\k100000}resort|<リゾート",
+        )
+
+        project = {
+            "id": "ov1",
+            "title": "Last|<ラスト-resort|<リゾート",
+            "artist": "天音かなた",
+            "singers": [{"name": "大神ミオ", "aliases": ["大神澪"]}],
+            "artifacts": {
+                "align": {
+                    "pages": [{
+                        "name": "主词",
+                        "lines": [{
+                            "start": 1000, "end": 5500, "actor": "大神澪",
+                            "units": [{"base": "あ", "furi": "", "dur": 450}],
+                        }],
+                    }],
+                },
+            },
+        }
+        doc = assfile.load(template.builtin_template())
+        # 测试 furigana_offset 设置边界与模板注入
+        self.assertTrue(template._apply_furigana_offset(doc, {"furigana_offset": 8}, None))
+        offset_comments = [ev.text for ev in doc.events if ev.comment and "furigana_offset" in ev.text]
+        self.assertTrue(any('remember("furigana_offset", 8)' in txt for txt in offset_comments))
+        self.assertEqual(settings.load_template_defaults({"template_defaults": {"furigana_offset": -99}})["furigana_offset"], -30)
+        self.assertEqual(settings.load_template_defaults({"template_defaults": {"furigana_offset": 99}})["furigana_offset"], 40)
+        self.assertTrue(settings.load_render_defaults({})["keep_audio"])
+        self.assertFalse(settings.load_render_defaults({"render_defaults": {"keep_audio": False}})["keep_audio"])
+
+        # 只有 1 位演唱者时不生成演唱者显示卡
+        events = template.build_overlay_events(
+            project,
+            {
+                "extras": {
+                    "singer_card": {"enabled": True, "spec": ""},
+                    "music_player": {
+                        "enabled": True,
+                        "title": "Last|<ラスト-resort|<リゾート",
+                        "artist": "天音かなた",
+                        "album": "Trigger",
+                        "actor": "天音彼方",
+                        "progress": "————————————",
+                    },
+                },
+            },
+            206760,
+            doc=doc,
+        )
+        by_style = {ev.style: ev for ev in events}
+        self.assertEqual(set(by_style), {"标题", "歌手", "专辑", "进度"})
+
+        # 至少 2 位演唱者时才生成演唱者显示卡
+        duet_project = {
+            "id": "ov2",
+            "singers": [
+                {"name": "大神ミオ", "aliases": ["大神澪"]},
+                {"name": "白上フブキ", "aliases": ["白上吹雪"]},
+            ],
+            "artifacts": {
+                "align": {
+                    "pages": [{
+                        "name": "主词",
+                        "lines": [
+                            {"start": 1000, "end": 5500, "actor": "大神澪", "units": [{"base": "あ", "furi": "", "dur": 450}]},
+                            {"start": 5500, "end": 9500, "actor": "白上吹雪", "units": [{"base": "い", "furi": "", "dur": 400}]},
+                        ],
+                    }],
+                },
+            },
+        }
+        duet_events = template.build_overlay_events(
+            duet_project,
+            {"extras": {"singer_card": {"enabled": True, "spec": ""}}},
+            206760,
+            doc=doc,
+        )
+        duet_by_style = {ev.style: ev for ev in duet_events}
+        self.assertEqual(set(duet_by_style), {"演唱者"})
+        self.assertFalse(duet_by_style["演唱者"].comment)
+        self.assertEqual(duet_by_style["演唱者"].end, 206760)
+        self.assertIn("{\\k1}{\\-大神澪}●大神ミオ●", duet_by_style["演唱者"].text)
+        self.assertIn("{\\k1}{\\-白上吹雪}●白上フブキ●", duet_by_style["演唱者"].text)
+
+        self.assertEqual(by_style["标题"].name, "天音彼方")
+        self.assertEqual(by_style["标题"].end, 206760)
+        self.assertEqual(by_style["歌手"].text, "{\\k100000}{\\k100000}天音かなた")
+        self.assertEqual(by_style["专辑"].text, "{\\k100000}{\\k100000}Trigger")
+        self.assertEqual(by_style["进度"].text, "————————————")
 
 
 if __name__ == "__main__":

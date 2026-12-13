@@ -28,12 +28,15 @@ def main() -> int:
     if args.self_test or args.screenshot:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+    from PySide6.QtCore import Qt
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
 
     from ui.main_window import MainWindow
     from ui.theme import apply_theme
 
+    QApplication.setHighDpiScaleFactorRoundingPolicy(
+        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     app.setApplicationName("Hanakara")
     app.setOrganizationName("Hanakara")

@@ -25,7 +25,7 @@ C = {
     "purple_soft": "#F0ECFE",
 }
 
-FONT_STACK = ["MiSans", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI"]
+FONT_STACK = ["Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", "MiSans"]
 MONO_STACK = ["Cascadia Mono", "Consolas", "JetBrains Mono", "Courier New"]
 
 
@@ -40,7 +40,8 @@ def pick_font(candidates: list[str]) -> str:
 def apply_theme(app: QApplication) -> None:
     family = pick_font(FONT_STACK)
     f = QFont(family, 10)
-    f.setHintingPreference(QFont.PreferFullHinting)
+    f.setHintingPreference(QFont.PreferDefaultHinting)
+    f.setStyleStrategy(QFont.PreferAntialias)
     app.setFont(f)
     # 工作台是固定浅色 UI，不能跟系统深色模式走。Windows 深色模式下
     # QScrollArea viewport / QStackedWidget 会用 palette 的深色底，
@@ -125,9 +126,9 @@ QPushButton#CloseBtn:hover { background: #FDE7E7; color: #D23B3B; }
 #StepNum { color: #AEB4BF; font-size: 15px; font-weight: 600; }
 #StepItem[active="true"] #StepNum { color: #3482FF; }
 #StepTitle { font-size: 13.5px; font-weight: 600; color: #2A2F3A; }
-#StepDesc { color: #8A909C; font-size: 11px; }
+#StepDesc { color: #7E8594; font-size: 11.5px; }
 
-#SidebarFoot { color: #9AA0AB; font-size: 11px; }
+#SidebarFoot { color: #8A909C; font-size: 11.5px; }
 
 /* ---------------- 卡片 ---------------- */
 #Card { background: #FFFFFF; border: none; border-radius: 20px; }
@@ -141,7 +142,7 @@ QLabel#FieldLabel { color: #6E7480; font-size: 12px; }
 
 /* ---------------- 控件 ---------------- */
 QPushButton#Primary {
-    background: #3482FF; color: #FFFFFF; border: none; border-radius: 18px;
+    background: #3482FF; color: #FFFFFF; border: none; border-radius: 15px;
     padding: 8px 20px; font-size: 13px; font-weight: 600;
 }
 QPushButton#Primary:hover { background: #2A72E8; }
@@ -150,7 +151,7 @@ QPushButton#Primary:disabled { background: #E2E7F0; color: #A7AFBE; }
 
 QPushButton#Secondary {
     background: #FFFFFF; color: #2A2F3A; border: 1px solid #E3E6EC;
-    border-radius: 18px; padding: 8px 16px; font-size: 13px;
+    border-radius: 15px; padding: 8px 16px; font-size: 13px;
 }
 QPushButton#Secondary:hover { background: #F7F8FB; }
 QPushButton#Secondary:pressed { background: #EFF1F6; }
@@ -172,7 +173,7 @@ QPushButton#Segment:checked {
 #SegBox { background: transparent; border: none; }
 
 QLabel#Chip {
-    background: #F1F3F7; color: #5F6673; border-radius: 11px;
+    background: #F1F3F7; color: #5F6673; border-radius: 15px;
     padding: 3px 10px; font-size: 11.5px;
 }
 QLabel#Chip[variant="ok"] { background: #E7F7EF; color: #128A5B; }
@@ -188,7 +189,11 @@ QPlainTextEdit[class="Editor"] {
 }
 QPlainTextEdit[class="Editor"]:focus { border: 1px solid #D7E3FF; background: #FFFFFF; }
 
-#TabTrack { background: #F2F3F5; border-radius: 16px; }
+#TabTrack {
+    background: #EEF0F5;
+    border: 1px solid #E5E8F0;
+    border-radius: 15px;
+}
 
 QPlainTextEdit#Mono {
     background: #FBFCFE; border: 1px solid #E6E9F0; border-radius: 12px;
@@ -213,14 +218,14 @@ QScrollArea { background: transparent; }
 QTabBar { background: transparent; }
 QTabBar::tab {
     background: transparent; color: #6E7480;
-    padding: 5px 14px; margin-right: 4px;
-    border: 1px solid transparent; border-radius: 12px;
+    padding: 4px 13px; margin-right: 3px;
+    border: 1px solid transparent; border-radius: 13px;
     font-size: 12.5px;
 }
-QTabBar::tab:hover { background: #FFFFFF; color: #2A2F3A; }
+QTabBar::tab:hover { background: rgba(255, 255, 255, 140); color: #2A2F3A; }
 QTabBar::tab:selected {
     background: #FFFFFF; color: #1E2430;
-    border: 1px solid #FFFFFF; font-weight: 600;
+    border: 1px solid #E4E8F0; font-weight: 600;
 }
 QTabBar::close-button { margin-left: 4px; }
 QScrollBar:vertical { background: transparent; width: 8px; margin: 2px; }

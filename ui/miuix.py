@@ -301,7 +301,7 @@ class _MiuixComboPopup(QFrame):
     SHADOW_B = 14
     CARD_PAD = 6
     MAX_VISIBLE = 8
-    MAX_WIDTH = 420
+    MAX_WIDTH = 480
 
     def __init__(self, combo: "MiuixComboBox"):
         super().__init__(
@@ -392,11 +392,18 @@ class _MiuixComboPopup(QFrame):
         bold_font = QFont(combo.font())
         bold_font.setWeight(QFont.DemiBold)
         fm = QFontMetrics(bold_font)
+        lw_fm = self.list_widget.fontMetrics()
+        app_fm = QFontMetrics(QApplication.font())
         max_text = 0
 
         for i in range(count):
             text = combo.itemText(i)
-            max_text = max(max_text, fm.horizontalAdvance(text))
+            w_t = max(
+                fm.horizontalAdvance(text),
+                lw_fm.horizontalAdvance(text),
+                app_fm.horizontalAdvance(text),
+            )
+            max_text = max(max_text, w_t)
             lw_item = QListWidgetItem(text)
             if model is not None:
                 flags = model.flags(model.index(i, 0))
@@ -413,9 +420,16 @@ class _MiuixComboPopup(QFrame):
 
         max_vis = max(1, min(count, self.MAX_VISIBLE))
         scrollable = count > self.MAX_VISIBLE
+        self.list_widget.setVerticalScrollBarPolicy(
+            Qt.ScrollBarAsNeeded if scrollable else Qt.ScrollBarAlwaysOff
+        )
         list_h = max_vis * _MiuixPopupItemDelegate.ITEM_HEIGHT
-        card_h = list_h + self.CARD_PAD * 2
-        needed_w = max_text + 12 + 42 + self.CARD_PAD * 2 + (10 if scrollable else 0)
+        card_h = list_h + self.CARD_PAD * 2 + 4
+        padded_text = int(max_text * 1.15) + 16
+        needed_w = (
+            padded_text + 12 + 42 + self.CARD_PAD * 2
+            + (14 if scrollable else 0)
+        )
         card_w = max(combo.width(), min(self.MAX_WIDTH, needed_w))
 
         self.card.setFixedSize(card_w, card_h)
@@ -475,6 +489,16 @@ class MiuixComboBox(QComboBox):
             pal.setColor(QPalette.Window, QColor("#FFFFFF"))
             pal.setColor(QPalette.Text, QColor("#1E2430"))
             view.setPalette(pal)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        base = super().sizeHint()
+        fm = self.fontMetrics()
+        max_w = max((fm.horizontalAdvance(self.itemText(i)) for i in range(self.count())), default=0)
+        return QSize(max(base.width() + 16, max_w + 50), base.height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        base = super().minimumSizeHint()
+        return QSize(base.width() + 14, base.height())
 
     def _set_popup_state(self, opened: bool) -> None:
         self._popup_open = opened

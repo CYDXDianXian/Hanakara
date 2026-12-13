@@ -32,7 +32,9 @@ from core import (
 )
 from core.assfile import format_time
 from . import dialogs
-from .miuix import MiuixCheckBox, MiuixComboBox, MiuixSpinBox
+from .miuix import (
+    MiuixCheckBox, MiuixComboBox, MiuixRadioButton, MiuixSpinBox,
+)
 from .render_player import RenderPlayer
 from .ruby_view import RubyLyricsView
 from .singer_manager import SingerManagerDialog
@@ -40,7 +42,7 @@ from .singer_order import SingerOrderDialog
 from .style_manager import StyleManagerDialog
 from .template_manager import TemplateManagerDialog
 from .theme import C
-from .widgets import Card, button
+from .widgets import Card, Segmented, button
 
 CHECK_ROLE = int(Qt.UserRole) + 101
 MODE_ROWS = "rows"
@@ -80,6 +82,9 @@ class TemplateJob(QThread):
 # ---------------------------------------------------------------- 自绘控件
 class _CheckDelegate(QStyledItemDelegate):
     """第一列：原生行背景 + 自绘 13px 勾选框 + 选中左侧蓝条。"""
+
+    def sizeHint(self, option, index) -> QSize:  # noqa: N802
+        return QSize(34, 24)
 
     def paint(self, painter, option, index) -> None:
         super().paint(painter, option, index)
@@ -244,40 +249,8 @@ class TemplatePage(QWidget):
         padding: 2px 28px 2px 10px;
         min-width: 160px; max-width: 230px;
         min-height: 18px;
-        font-size: 11.5px;
+        font-size: 12px;
     }
-    QFrame#ModeSegBox { background: #F1F3F7; border-radius: 8px; }
-    QPushButton#ModeSeg {
-        background: transparent; border: none; border-radius: 6px;
-        padding: 2px 9px; color: #6E7480; font-size: 11.5px;
-        min-height: 20px; max-height: 22px;
-    }
-    QPushButton#ModeSeg:hover { color: #2A2F3A; }
-    QPushButton#ModeSeg:checked {
-        background: #FFFFFF; color: #1E2430; font-weight: 600;
-    }
-    QPushButton#TrackTab {
-        background: transparent; border: 1px solid transparent;
-        border-radius: 6px; padding: 2px 9px; color: #6E7480;
-        font-size: 11.5px; min-height: 20px; max-height: 22px;
-    }
-    QPushButton#TrackTab:hover { background: #F2F4F8; color: #2A2F3A; }
-    QPushButton#TrackTab:checked {
-        background: #EAF1FF; border-color: #D7E3FF;
-        color: #2A6BDB; font-weight: 600;
-    }
-    QWidget#LangSegBox { background: #F1F3F7; border-radius: 9px; }
-    QPushButton#LangTab {
-        background: transparent; border: 1px solid transparent;
-        border-radius: 7px; padding: 1px 12px; color: #6E7480;
-        font-size: 11.5px; min-height: 20px; max-height: 22px;
-    }
-    QPushButton#LangTab:hover { color: #2A2F3A; }
-    QPushButton#LangTab:checked {
-        background: #FFFFFF; border-color: #E6EAF2;
-        color: #1E2430; font-weight: 700;
-    }
-    QPushButton#LangTab:disabled { color: #B3B9C4; }
     QFrame#SingerBar {
         background: #F8FAFE; border: 1px solid #E6EBF3; border-radius: 7px;
     }
@@ -298,11 +271,11 @@ class TemplatePage(QWidget):
     }
     QPushButton#SingerAction:hover { background: #F0F4FA; color: #2A2F3A; }
     QPushButton#SingerAction:disabled { color: #B3B9C4; border-color: #E8EBF0; }
-    QLabel#SingerCount { color: #2A6BDB; font-size: 11px; font-weight: 600; }
-    QLabel#SingerHint { color: #9AA1AD; font-size: 10.5px; }
+    QLabel#SingerCount { color: #2A6BDB; font-size: 12px; font-weight: 600; }
+    QLabel#SingerHint { color: #5F6673; font-size: 12px; }
     QPushButton#ModeImportBtn {
         background: #3482FF; color: #FFFFFF; border: none; border-radius: 7px;
-        padding: 1px 12px; font-size: 11.5px; font-weight: 600;
+        padding: 1px 12px; font-size: 12px; font-weight: 600;
     }
     QPushButton#ModeImportBtn:hover { background: #2A72E8; }
     QPushButton#ModeImportBtn:pressed { background: #2364D2; }
@@ -321,15 +294,15 @@ class TemplatePage(QWidget):
     QSlider#RubyFontSlider::handle:horizontal:hover {
         background: #F2F7FF;
     }
-    QLabel#RubyFontValue { color: #8A909C; font-size: 10.5px; }
+    QLabel#RubyFontValue { color: #5F6673; font-size: 12px; }
     QFrame#TranslationPanel { background: #FBFCFE; border: none; }
     QLabel#TransTitle {
-        color: #1F2937; font-size: 12.5px; font-weight: 600;
+        color: #14161A; font-size: 13.5px; font-weight: 600;
     }
-    QLabel#TransDesc { color: #9AA1AD; font-size: 10.5px; }
+    QLabel#TransDesc { color: #5F6673; font-size: 12px; }
     QPushButton#TransToggle {
         background: #FFFFFF; border: 1px solid #D1D5DB; border-radius: 6px;
-        color: #4B5563; font-size: 11.5px; padding: 1px 8px;
+        color: #374151; font-size: 12px; padding: 1px 8px;
     }
     QPushButton#TransToggle:hover { background: #F3F4F6; }
     QPushButton#TransToggle:checked {
@@ -338,27 +311,27 @@ class TemplatePage(QWidget):
     }
     QSpinBox#TransSpeed {
         background: #FFFFFF; border: 1px solid #D1D5DB; border-radius: 4px;
-        padding: 1px 20px 1px 6px; color: #1F2937; font-size: 11.5px;
+        padding: 1px 20px 1px 6px; color: #1F2937; font-size: 12px;
         min-height: 20px; max-height: 23px;
     }
     QCheckBox#TransAuto {
-        spacing: 6px; color: #4B5563; font-size: 10.5px;
+        spacing: 6px; color: #374151; font-size: 12px;
     }
     QCheckBox#TransAuto::indicator { width: 13px; height: 13px; }
     QPushButton#TransApply {
         background: #3482FF; color: #FFFFFF; border: none; border-radius: 6px;
-        font-size: 11.5px; font-weight: 600; padding: 1px 8px;
+        font-size: 12px; font-weight: 600; padding: 1px 8px;
     }
     QPushButton#TransApply:hover { background: #2A72E8; }
     QPushButton#TransApply:pressed { background: #2364D2; }
     QPushButton#TransApply:disabled { background: #E2E7F0; color: #A7AFBE; }
     QPushButton#TransCancel {
-        background: #FFFFFF; color: #4B5563; border: 1px solid #D1D5DB;
-        border-radius: 6px; font-size: 11.5px; padding: 1px 8px;
+        background: #FFFFFF; color: #374151; border: 1px solid #D1D5DB;
+        border-radius: 6px; font-size: 12px; padding: 1px 8px;
     }
     QPushButton#TransCancel:hover { background: #F3F4F6; }
     QPushButton#TransCancel:disabled { color: #B3B9C4; background: #F5F6F9; }
-    QLabel#TransStatus { color: #9AA1AD; font-size: 10.5px; }
+    QLabel#TransStatus { color: #5F6673; font-size: 12px; }
     """
 
     def __init__(self):
@@ -503,7 +476,7 @@ class TemplatePage(QWidget):
         row1.addStretch(1)
         self.template_path_label = QLabel("")
         self.template_path_label.setStyleSheet(
-            "color:#9AA1AD; font-size:10.5px;")
+            "color:#6E7480; font-size:12px;")
         self.template_path_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.template_path_label.setSizePolicy(
             QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -512,8 +485,8 @@ class TemplatePage(QWidget):
 
         row2 = QHBoxLayout()
         row2.setSpacing(8)
-        self.radio_default = QRadioButton("使用默认模板")
-        self.radio_custom = QRadioButton("自定义")
+        self.radio_default = MiuixRadioButton("使用默认模板")
+        self.radio_custom = MiuixRadioButton("自定义")
         self.radio_default.setChecked(True)
         self.radio_default.toggled.connect(self._on_template_mode_toggled)
         self.radio_custom.toggled.connect(self._on_template_mode_toggled)
@@ -550,7 +523,7 @@ class TemplatePage(QWidget):
         status_row = QHBoxLayout()
         status_row.setSpacing(6)
         self.status_msg = QLabel("aegisub-cli 就绪")
-        self.status_msg.setStyleSheet("color:#8A909C; font-size:11px;")
+        self.status_msg.setStyleSheet("color:#5F6673; font-size:12px;")
         self.status_msg.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         # 运行中会临时出现「取消」按钮（22px）；固定状态行高度，
         # 避免应用模板开始/结束时卡片高度跳变、带歪预览和下方组件。
@@ -590,51 +563,29 @@ class TemplatePage(QWidget):
 
         head = QHBoxLayout()
         head.setSpacing(8)
-        self.track_bar = QWidget()
-        self.track_bar.setObjectName("LangSegBox")
-        self.track_bar.setFixedHeight(28)
-        self.track_lay = QHBoxLayout(self.track_bar)
-        self.track_lay.setContentsMargins(3, 2, 3, 2)
-        self.track_lay.setSpacing(2)
+        self.track_bar = Segmented(["主词"], "主词")
+        self.track_bar.setFixedHeight(30)
+        self.track_bar.changed.connect(self._on_track_selected)
         head.addWidget(self.track_bar)
-        # 演唱者标注模式下的「原词 / 翻译」视图切换。两个独立胶囊按钮，
-        # 排在轨道标签后面；左间距随轨道标签宽度自然变化。
-        head.addSpacing(10)
-        self.lang_bar = QWidget()
-        self.lang_bar.setObjectName("LangSegBox")
-        self.lang_bar.setFixedHeight(26)
-        lang_lay = QHBoxLayout(self.lang_bar)
-        lang_lay.setContentsMargins(2, 2, 2, 2)
-        lang_lay.setSpacing(2)
-        self.lang_group = QButtonGroup(self)
-        self.lang_group.setExclusive(True)
-        self.btn_original = QPushButton("原词")
-        self.btn_translation = QPushButton("翻译")
-        for btn, tip in (
-            (self.btn_original, "显示原词逐字轴（带振假名，可按音节标注）"),
-            (self.btn_translation, "显示当前轨对应的翻译原文（可逐字标注演唱者）"),
-        ):
-            btn.setObjectName("LangTab")
-            btn.setCheckable(True)
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.setFixedHeight(22)
-            btn.setToolTip(tip)
-            self.lang_group.addButton(btn)
-            lang_lay.addWidget(btn)
-        self.btn_original.setChecked(True)
-        self.btn_original.clicked.connect(
-            lambda: self._set_ruby_source("original"))
-        self.btn_translation.clicked.connect(
-            lambda: self._set_ruby_source("translation"))
+        # 演唱者标注模式下的「原词 / 翻译」视图切换，统一复用 Miuix Segmented 控件。
+        head.addSpacing(8)
+        self.lang_bar = Segmented(["原词", "翻译"], "原词")
+        self.lang_bar.setFixedHeight(28)
+        self.btn_original, self.btn_translation = self.lang_bar.group.buttons()
+        self.btn_original.setToolTip("显示原词逐字轴（带振假名，可按音节标注）")
+        self.btn_translation.setToolTip("显示当前轨对应的翻译原文（可逐字标注演唱者）")
+        self.lang_bar.changed.connect(
+            lambda lbl: self._set_ruby_source("translation" if lbl == "翻译" else "original"))
         self.lang_bar.hide()
         head.addWidget(self.lang_bar)
         head.addStretch(1)
         self.font_box = QWidget()
+        self.font_box.setFixedHeight(30)
         font_lay = QHBoxLayout(self.font_box)
         font_lay.setContentsMargins(0, 0, 0, 0)
         font_lay.setSpacing(6)
         font_title = QLabel("字号")
-        font_title.setStyleSheet("color:#9AA1AD; font-size:10.5px;")
+        font_title.setStyleSheet("color:#5F6673; font-size:12px;")
         font_lay.addWidget(font_title)
         self.font_slider = QSlider(Qt.Horizontal)
         self.font_slider.setObjectName("RubyFontSlider")
@@ -647,7 +598,7 @@ class TemplatePage(QWidget):
             "调节预渲染歌词正文字号（字体跟随样式管理器的对应样式）")
         self.font_value = QLabel("18px")
         self.font_value.setObjectName("RubyFontValue")
-        self.font_value.setFixedWidth(34)
+        self.font_value.setFixedWidth(38)
         self.font_value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.font_slider.valueChanged.connect(self._on_ruby_font_changed)
         font_lay.addWidget(self.font_slider)
@@ -655,25 +606,13 @@ class TemplatePage(QWidget):
         self.font_box.hide()
         head.addWidget(self.font_box)
         head.addSpacing(12)
-        mode_box = QFrame()
-        mode_box.setObjectName("ModeSegBox")
-        mode_lay = QHBoxLayout(mode_box)
-        mode_lay.setContentsMargins(3, 2, 3, 2)
-        mode_lay.setSpacing(2)
-        self.mode_group = QButtonGroup(self)
-        self.mode_group.setExclusive(True)
-        self.mode_rows = QPushButton("行模式")
-        self.mode_singers = QPushButton("演唱者标注模式")
-        for i, btn in enumerate((self.mode_rows, self.mode_singers)):
-            btn.setObjectName("ModeSeg")
-            btn.setCheckable(True)
-            btn.setCursor(Qt.PointingHandCursor)
-            self.mode_group.addButton(btn, i)
-            mode_lay.addWidget(btn)
-        self.mode_rows.setChecked(True)
-        self.mode_rows.clicked.connect(lambda: self._set_mode(MODE_ROWS))
-        self.mode_singers.clicked.connect(lambda: self._set_mode(MODE_SINGERS))
-        head.addWidget(mode_box)
+        self.mode_bar = Segmented(["行模式", "演唱者标注模式"], "行模式")
+        self.mode_bar.setFixedHeight(32)
+        self.mode_group = self.mode_bar.group
+        self.mode_rows, self.mode_singers = self.mode_bar.group.buttons()
+        self.mode_bar.changed.connect(
+            lambda lbl: self._set_mode(MODE_SINGERS if lbl == "演唱者标注模式" else MODE_ROWS))
+        head.addWidget(self.mode_bar)
         card.v.addLayout(head)
 
         self.lines_table = _LinesTable(self)
@@ -712,19 +651,12 @@ class TemplatePage(QWidget):
         for col in range(6):
             item = table.horizontalHeaderItem(col)
             if item is not None:
-                item.setTextAlignment(Qt.AlignCenter)
-        header.setSectionResizeMode(0, QHeaderView.Fixed)
-        header.setSectionResizeMode(1, QHeaderView.Fixed)
-        for col in (2, 3):
-            header.setSectionResizeMode(col, QHeaderView.Fixed)
-        header.setSectionResizeMode(4, QHeaderView.Fixed)
+                item.setTextAlignment(Qt.AlignCenter if col < 5
+                                      else (Qt.AlignLeft | Qt.AlignVCenter))
+        for col in range(5):
+            header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(5, QHeaderView.Stretch)
-        header.setMinimumSectionSize(24)
-        table.setColumnWidth(0, 32)
-        table.setColumnWidth(1, 40)
-        table.setColumnWidth(2, 88)
-        table.setColumnWidth(3, 88)
-        table.setColumnWidth(4, 132)
+        header.setMinimumSectionSize(32)
         table.setMinimumHeight(150)
         table.setToolTip(
             "行模式：单击跳转预览 · 双击回「编辑时轴」 · 左键按住 0.25 秒进入多选并拖动划选")
@@ -735,6 +667,7 @@ class TemplatePage(QWidget):
         self.ruby_view.currentLineChanged.connect(self._on_ruby_current_line)
         self.ruby_view.interactionChanged.connect(self._on_ruby_interaction)
         self.ruby_scroll = QScrollArea()
+        self.ruby_scroll.setMinimumHeight(0)
         self.ruby_scroll.setWidgetResizable(True)
         self.ruby_scroll.setFrameShape(QFrame.NoFrame)
         self.ruby_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -751,6 +684,8 @@ class TemplatePage(QWidget):
         scrollbar.actionTriggered.connect(lambda _a: self._pause_auto_scroll())
 
         self.body_stack = QStackedWidget()
+        self.body_stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
+        self.body_stack.setMinimumHeight(150)
         self.body_stack.addWidget(table)
         self.body_stack.addWidget(self.ruby_scroll)
         self.body_stack.setCurrentIndex(0)
@@ -782,7 +717,7 @@ class TemplatePage(QWidget):
         speed_row = QHBoxLayout()
         speed_row.setSpacing(6)
         speed_label = QLabel("渐变速度")
-        speed_label.setStyleSheet("color:#6B7280; font-size:11px;")
+        speed_label.setStyleSheet("color:#4A5160; font-size:12px;")
         speed_row.addWidget(speed_label)
         speed_row.addStretch(1)
         self.translation_speed = MiuixSpinBox()
@@ -798,7 +733,7 @@ class TemplatePage(QWidget):
         speed_row.addWidget(self.translation_speed)
         panel.v.addLayout(speed_row)
 
-        self.translation_auto = QCheckBox("每次应用模板时都自动导入翻译")
+        self.translation_auto = MiuixCheckBox("每次应用模板时都自动导入翻译")
         self.translation_auto.setObjectName("TransAuto")
         self.translation_auto.setChecked(True)
         self.translation_auto.toggled.connect(self._on_translation_auto_changed)
@@ -832,6 +767,7 @@ class TemplatePage(QWidget):
     # ------------------------------------------------------------------ 模式卡
     def _build_mode_card(self) -> Card:
         card = Card()
+        card.setMinimumHeight(210)
         card.v.setContentsMargins(14, 12, 14, 12)
         card.v.setSpacing(8)
 
@@ -840,13 +776,14 @@ class TemplatePage(QWidget):
         top.addStretch(1)
         self.mode_status = QLabel("")
         self.mode_status.setObjectName("ModeStatus")
-        self.mode_status.setStyleSheet("color:#8A909C; font-size:10.5px;")
+        self.mode_status.setStyleSheet("color:#5F6673; font-size:12px;")
         self.mode_status.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.mode_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         top.addWidget(self.mode_status, 1)
         card.v.addLayout(top)
 
         self.mode_stack = QStackedWidget()
+        self.mode_stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         self.mode_stack.addWidget(self._build_row_mode_page())
         self.mode_stack.addWidget(self._build_singer_mode_page())
         card.v.addWidget(self.mode_stack, 1)
@@ -855,53 +792,113 @@ class TemplatePage(QWidget):
     def _build_row_mode_page(self) -> QWidget:
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(0, 2, 0, 0)
-        lay.setSpacing(7)
-        hint = QLabel(
-            "• 单击行跳转左上角视频预览\n"
-            "• 双击行回到「编辑时轴」并定位\n"
-            "• 点击左侧复选框多选；长按 0.25 秒拖动可连续勾选")
-        hint.setWordWrap(True)
-        hint.setStyleSheet("color:#6B7280; font-size:11px; line-height:1.55;")
-        lay.addWidget(hint)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
 
-        info = QFrame()
-        info.setObjectName("ModeInfoBox")
-        info.setStyleSheet(
-            "QFrame#ModeInfoBox { background:#F7F8FB;"
-            " border:1px solid #ECEEF3; border-radius:7px; }")
-        grid = QGridLayout(info)
-        grid.setContentsMargins(9, 7, 9, 7)
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(4)
-        def lab(text):
-            w = QLabel(text)
-            w.setStyleSheet("color:#9AA1AD; font-size:10.5px;")
-            return w
-        def val():
-            w = QLabel("—")
-            w.setStyleSheet("color:#1F2937; font-size:11.5px;")
-            return w
-        self.info_line = val()
-        self.info_start = val()
-        self.info_end = val()
-        self.info_actor = val()
-        grid.addWidget(lab("行号"), 0, 0)
-        grid.addWidget(self.info_line, 0, 1)
-        grid.addWidget(lab("开始"), 0, 2)
-        grid.addWidget(self.info_start, 0, 3)
-        grid.addWidget(lab("结束"), 1, 0)
-        grid.addWidget(self.info_end, 1, 1)
-        grid.addWidget(lab("演唱者"), 1, 2)
-        grid.addWidget(self.info_actor, 1, 3)
-        grid.addWidget(lab("文本"), 2, 0)
-        self.info_text = QLabel("—")
-        self.info_text.setWordWrap(True)
-        self.info_text.setStyleSheet("color:#4B5563; font-size:11px;")
-        grid.addWidget(self.info_text, 2, 1, 1, 3)
-        grid.setColumnStretch(1, 1)
-        grid.setColumnStretch(3, 1)
-        lay.addWidget(info)
+        # ---------------- 特效叠加层：演唱者显示卡 / 音乐播放器模式（直接使用外层 Card 作为底框）
+        ov_head = QHBoxLayout()
+        ov_head.setSpacing(8)
+        self.overlay_seg = Segmented(["演唱者显示卡", "音乐播放器"], "演唱者显示卡")
+        self.overlay_seg.setFixedHeight(30)
+        ov_head.addWidget(self.overlay_seg)
+        ov_head.addStretch(1)
+        lay.addLayout(ov_head)
+
+        self.overlay_stack = QStackedWidget()
+        self.overlay_stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
+        # 子页 0：演唱者显示卡
+        sc_page = QWidget()
+        sc_lay = QVBoxLayout(sc_page)
+        sc_lay.setContentsMargins(0, 2, 0, 0)
+        sc_lay.setSpacing(8)
+        sc_top = QHBoxLayout()
+        sc_top.setSpacing(8)
+        self.chk_singer_card = MiuixCheckBox("启用演唱者显示卡")
+        self.chk_singer_card.toggled.connect(self._on_extras_changed)
+        sc_top.addWidget(self.chk_singer_card)
+        sc_top.addStretch(1)
+        self.btn_fill_singer_card = button("从演唱者填充", "Secondary")
+        self.btn_fill_singer_card.setFixedHeight(28)
+        self.btn_fill_singer_card.clicked.connect(self._fill_singer_card_from_project)
+        sc_top.addWidget(self.btn_fill_singer_card)
+        sc_lay.addLayout(sc_top)
+        self.singer_card_edit = QLineEdit()
+        self.singer_card_edit.setPlaceholderText(
+            "如：白上吹雪=白上フブキ, 大神澪=大神ミオ（留空自动收集并联动上色）")
+        self.singer_card_edit.setFixedHeight(32)
+        self.singer_card_edit.setStyleSheet(
+            "QLineEdit { background:#FFFFFF; border:1px solid #E3E7F0;"
+            " border-radius:9px; padding:0 10px; font-size:12px; color:#1E2430; }"
+            "QLineEdit:focus { border-color:#C7D9FF; }")
+        self.singer_card_edit.textChanged.connect(
+            lambda _t: self._sync_singer_card_availability())
+        self.singer_card_edit.editingFinished.connect(self._on_extras_changed)
+        sc_lay.addWidget(self.singer_card_edit)
+        self.sc_note = QLabel("停止时间取字幕最晚结束时间 · 自动联动「演唱者卡上色」")
+        self.sc_note.setStyleSheet("color:#6E7480; font-size:12px;")
+        sc_lay.addWidget(self.sc_note)
+        self.overlay_stack.addWidget(sc_page)
+
+        # 子页 1：音乐播放器模式
+        mp_page = QWidget()
+        mp_lay = QVBoxLayout(mp_page)
+        mp_lay.setContentsMargins(0, 2, 0, 0)
+        mp_lay.setSpacing(7)
+        mp_top = QHBoxLayout()
+        mp_top.setSpacing(8)
+        self.chk_music_player = MiuixCheckBox("启用音乐播放器模式")
+        self.chk_music_player.toggled.connect(self._on_extras_changed)
+        mp_top.addWidget(self.chk_music_player)
+        mp_top.addStretch(1)
+        self.btn_fill_player = button("填入当前曲目", "Secondary")
+        self.btn_fill_player.setFixedHeight(28)
+        self.btn_fill_player.clicked.connect(self._fill_player_from_project)
+        mp_top.addWidget(self.btn_fill_player)
+        mp_lay.addLayout(mp_top)
+
+        mp_grid = QGridLayout()
+        mp_grid.setContentsMargins(0, 0, 0, 0)
+        mp_grid.setHorizontalSpacing(8)
+        mp_grid.setVerticalSpacing(6)
+        inp_qss = (
+            "QLineEdit { background:#FFFFFF; border:1px solid #E3E7F0;"
+            " border-radius:8px; padding:0 8px; font-size:12px; color:#1E2430; }"
+            "QLineEdit:focus { border-color:#C7D9FF; }")
+        def mplab(t: str) -> QLabel:
+            lb = QLabel(t)
+            lb.setStyleSheet("color:#6B7280; font-size:12px;")
+            return lb
+        def mpedit(ph: str) -> QLineEdit:
+            ed = QLineEdit()
+            ed.setPlaceholderText(ph)
+            ed.setFixedHeight(28)
+            ed.setStyleSheet(inp_qss)
+            ed.editingFinished.connect(self._on_extras_changed)
+            return ed
+        self.player_title_edit = mpedit("标题（如 Last|<ラスト-resort|<リゾート）")
+        self.player_artist_edit = mpedit("歌手（如 天音かなた）")
+        self.player_album_edit = mpedit("专辑（可选）")
+        self.player_actor_edit = mpedit("配色名（如 天音彼方）")
+        self.player_progress_edit = mpedit("————————————")
+        mp_grid.addWidget(mplab("标题"), 0, 0)
+        mp_grid.addWidget(self.player_title_edit, 0, 1)
+        mp_grid.addWidget(mplab("歌手"), 0, 2)
+        mp_grid.addWidget(self.player_artist_edit, 0, 3)
+        mp_grid.addWidget(mplab("专辑"), 1, 0)
+        mp_grid.addWidget(self.player_album_edit, 1, 1)
+        mp_grid.addWidget(mplab("演员"), 1, 2)
+        mp_grid.addWidget(self.player_actor_edit, 1, 3)
+        mp_grid.addWidget(mplab("进度"), 2, 0)
+        mp_grid.addWidget(self.player_progress_edit, 2, 1, 1, 3)
+        mp_grid.setColumnStretch(1, 1)
+        mp_grid.setColumnStretch(3, 1)
+        mp_lay.addLayout(mp_grid)
+        self.overlay_stack.addWidget(mp_page)
+
+        self.overlay_seg.changed.connect(
+            lambda lbl: self.overlay_stack.setCurrentIndex(
+                1 if lbl == "音乐播放器" else 0))
+        lay.addWidget(self.overlay_stack)
         lay.addStretch(1)
         return page
 
@@ -913,10 +910,12 @@ class TemplatePage(QWidget):
         hint = QLabel("点击说话人后按任意单键，绑定临时快捷键；"
                       "勾选整行或划选音节后按键即标注。")
         hint.setWordWrap(True)
-        hint.setStyleSheet("color:#6B7280; font-size:10.5px;")
+        hint.setStyleSheet("color:#4A5160; font-size:12px;")
         lay.addWidget(hint)
         self.singer_stack = QStackedWidget()
+        self.singer_stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         self.singer_list = QListWidget()
+        self.singer_list.setMinimumHeight(0)
         self.singer_list.setObjectName("ModeSingerList")
         self.singer_list.setFrameShape(QFrame.NoFrame)
         self.singer_list.setVerticalScrollMode(
@@ -938,7 +937,7 @@ class TemplatePage(QWidget):
         empty_lay.setSpacing(7)
         empty_lay.addStretch(1)
         empty_text = QLabel("当前工程还没有导入说话人")
-        empty_text.setStyleSheet("color:#8A909C; font-size:11.5px;")
+        empty_text.setStyleSheet("color:#6E7480; font-size:12px;")
         empty_text.setAlignment(Qt.AlignCenter)
         empty_lay.addWidget(empty_text)
         self.btn_import_singers = QPushButton("去导入说话人")
@@ -951,7 +950,7 @@ class TemplatePage(QWidget):
         self.singer_stack.addWidget(self.singer_empty)
         lay.addWidget(self.singer_stack, 1)
         note = QLabel("临时快捷键仅本次会话有效，不写入全局库。")
-        note.setStyleSheet("color:#A6ABB5; font-size:10px;")
+        note.setStyleSheet("color:#6E7480; font-size:11.5px;")
         lay.addWidget(note)
         return page
 
@@ -1242,8 +1241,120 @@ class TemplatePage(QWidget):
         self.btn_export.setEnabled(bool(project))
         self._update_row_info()
         self._load_translation_settings()
+        self._load_extras_settings()
         if self._mode == MODE_SINGERS:
             QTimer.singleShot(0, self._sync_ruby_position)
+
+    def _default_player_actor(self) -> str:
+        items = template.collect_project_singer_card_items(self.project)
+        if items:
+            return str(items[0].get("actor") or "")
+        return ""
+
+    def _extras_config(self) -> dict:
+        return {
+            "singer_card": {
+                "enabled": bool(self.chk_singer_card.isChecked()),
+                "spec": self.singer_card_edit.text().strip(),
+            },
+            "music_player": {
+                "enabled": bool(self.chk_music_player.isChecked()),
+                "title": self.player_title_edit.text().strip(),
+                "artist": self.player_artist_edit.text().strip(),
+                "album": self.player_album_edit.text().strip(),
+                "actor": self.player_actor_edit.text().strip(),
+                "progress": self.player_progress_edit.text().strip() or "————————————",
+            },
+        }
+
+    def _load_extras_settings(self) -> None:
+        raw = ((self.project or {}).get("template_extras") or {}) if self.project else {}
+        sc = raw.get("singer_card") or {}
+        mp = raw.get("music_player") or {}
+        for w in (self.chk_singer_card, self.singer_card_edit,
+                  self.chk_music_player, self.player_title_edit,
+                  self.player_artist_edit, self.player_album_edit,
+                  self.player_actor_edit, self.player_progress_edit):
+            w.blockSignals(True)
+        try:
+            self.chk_singer_card.setChecked(bool(sc.get("enabled", False)))
+            spec = str(sc.get("spec") or "")
+            if not spec and isinstance(sc.get("items"), list):
+                spec = ", ".join(
+                    f"{it.get('actor')}={it.get('display')}"
+                    if it.get("display") and it.get("display") != it.get("actor")
+                    else str(it.get("actor") or "")
+                    for it in sc.get("items") if isinstance(it, dict) and it.get("actor")
+                )
+            self.singer_card_edit.setText(spec)
+            self.chk_music_player.setChecked(bool(mp.get("enabled", False)))
+            self.player_title_edit.setText(str(mp.get("title") or (self.project or {}).get("title") or ""))
+            self.player_artist_edit.setText(str(mp.get("artist") or (self.project or {}).get("artist") or ""))
+            self.player_album_edit.setText(str(mp.get("album") or ""))
+            self.player_actor_edit.setText(str(mp.get("actor") or self._default_player_actor()))
+            self.player_progress_edit.setText(str(mp.get("progress") or "————————————"))
+        finally:
+            for w in (self.chk_singer_card, self.singer_card_edit,
+                      self.chk_music_player, self.player_title_edit,
+                      self.player_artist_edit, self.player_album_edit,
+                      self.player_actor_edit, self.player_progress_edit):
+                w.blockSignals(False)
+        self._sync_singer_card_availability()
+
+    def _singer_card_count(self) -> int:
+        spec = self.singer_card_edit.text().strip()
+        if spec:
+            return len(template.parse_singer_card_spec(spec, self.project))
+        return len(template.collect_project_singer_card_items(self.project))
+
+    def _sync_singer_card_availability(self) -> None:
+        count = self._singer_card_count()
+        eligible = count >= 2
+        self.chk_singer_card.setEnabled(eligible)
+        if not eligible and self.chk_singer_card.isChecked():
+            self.chk_singer_card.blockSignals(True)
+            self.chk_singer_card.setChecked(False)
+            self.chk_singer_card.blockSignals(False)
+            if self.project:
+                self.project["template_extras"] = self._extras_config()
+        if eligible:
+            self.sc_note.setText(
+                f"已识别 {count} 位演唱者 · 停止时间取字幕最晚结束时间，联动「演唱者卡上色」")
+        else:
+            self.sc_note.setText(
+                f"演唱者显示卡需至少 2 位演唱者才可启用（当前 {count} 位）")
+
+    def _on_extras_changed(self, *_args) -> None:
+        if not self.project:
+            return
+        self.project["template_extras"] = self._extras_config()
+        self.dataChanged.emit()
+
+    def _fill_singer_card_from_project(self) -> None:
+        items = template.collect_project_singer_card_items(self.project)
+        spec = ", ".join(
+            f"{it['actor']}={it['display']}" if it["display"] != it["actor"] else it["actor"]
+            for it in items
+        )
+        self.singer_card_edit.setText(spec)
+        self._on_extras_changed()
+        if items:
+            self.notified.emit(f"已填充 {len(items)} 位演唱者到显示卡")
+        else:
+            self.notified.emit("当前字幕还没有标注演唱者")
+
+    def _fill_player_from_project(self) -> None:
+        if not self.project:
+            return
+        if not self.player_title_edit.text().strip():
+            self.player_title_edit.setText(str(self.project.get("title") or ""))
+        if not self.player_artist_edit.text().strip():
+            self.player_artist_edit.setText(str(self.project.get("artist") or ""))
+        if not self.player_actor_edit.text().strip():
+            self.player_actor_edit.setText(self._default_player_actor())
+        if not self.player_progress_edit.text().strip():
+            self.player_progress_edit.setText("————————————")
+        self._on_extras_changed()
 
     def _restore_params(self, params: dict) -> None:
         for key in ("advance", "extend", "sep"):
@@ -1270,10 +1381,16 @@ class TemplatePage(QWidget):
             "singer_color": bool(defaults.get("singer_color", True)),
             "template": str(self.template_path),
             "translation": self._translation_config(),
+            "extras": self._extras_config(),
+            "furigana_offset": int(defaults.get("furigana_offset", 18)),
         }
 
     def on_settings_updated(self) -> None:
-        self._restore_params(settings.load_template_defaults())
+        defaults = settings.load_template_defaults()
+        self._restore_params(defaults)
+        if hasattr(self, "ruby_view"):
+            self.ruby_view.set_furigana_offset(
+                int(defaults.get("furigana_offset", 18)))
         self._refresh_ruby_model()
         if self.project:
             self.status_hint.setText("全局设置已更新：重新应用模板后生效")
@@ -1321,37 +1438,31 @@ class TemplatePage(QWidget):
         self._update_row_info()
 
     def _rebuild_track_tabs(self) -> None:
-        while self.track_lay.count():
-            item = self.track_lay.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.hide()
-                w.setParent(None)
-                w.deleteLater()
-        self._track_buttons = []
-        for index, track in enumerate(self._tracks):
-            btn = QPushButton(track.get("name") or f"轨 {index + 1}")
-            btn.setObjectName("LangTab")
-            btn.setCheckable(True)
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.setFixedHeight(22)
-            btn.setChecked(index == self._current_track)
-            btn.clicked.connect(
-                lambda _checked=False, i=index: self._switch_track(i))
-            self.track_lay.addWidget(btn)
-            self._track_buttons.append(btn)
-        self.track_lay.addStretch(1)
-        if not self._tracks:
-            hint = QLabel("无轨道")
-            hint.setStyleSheet("color:#9AA1AD; font-size:11px;")
-            self.track_lay.addWidget(hint)
+        names = [t.get("name") or f"轨 {i + 1}" for i, t in enumerate(self._tracks)]
+        if not names:
+            self.track_bar.set_items(["无轨道"], "无轨道")
+            self.track_bar.setEnabled(False)
+            self._track_buttons = []
+            return
+        self.track_bar.setEnabled(True)
+        active = (names[self._current_track]
+                  if 0 <= self._current_track < len(names) else names[0])
+        self.track_bar.set_items(names, active)
+        self._track_buttons = list(self.track_bar.group.buttons())
+
+    def _on_track_selected(self, name: str) -> None:
+        names = [t.get("name") or f"轨 {i + 1}" for i, t in enumerate(self._tracks)]
+        for idx, nm in enumerate(names):
+            if nm == name:
+                self._switch_track(idx)
+                return
 
     def _switch_track(self, index: int) -> None:
         if not (0 <= index < len(self._tracks)):
             return
         self._current_track = index
-        for i, btn in enumerate(self._track_buttons):
-            btn.setChecked(i == index)
+        name = self._tracks[index].get("name") or f"轨 {index + 1}"
+        self.track_bar.set_current(name)
         self._checked.clear()
         self._anchor_row = None
         self._current_row = None
@@ -1411,6 +1522,9 @@ class TemplatePage(QWidget):
                 if actor_item is not None:
                     actor_item.setForeground(QBrush(QColor("#A6ABB5")))
         table.setUpdatesEnabled(True)
+        table.resizeColumnsToContents()
+        if table.columnWidth(0) < 32:
+            table.setColumnWidth(0, 32)
         self._line_rows = rows
         self._refresh_ruby_model()
         self._sync_selection_ui()
@@ -1470,6 +1584,8 @@ class TemplatePage(QWidget):
                 self._set_mode_status("")
 
     def _update_row_info(self) -> None:
+        if not hasattr(self, "info_line"):
+            return
         row = self._current_row
         if row is not None and not (0 <= row < len(self._line_rows)):
             row = None
@@ -1697,8 +1813,7 @@ class TemplatePage(QWidget):
         if mode not in (MODE_ROWS, MODE_SINGERS):
             return
         self._mode = mode
-        self.mode_rows.setChecked(mode == MODE_ROWS)
-        self.mode_singers.setChecked(mode == MODE_SINGERS)
+        self.mode_bar.set_current("演唱者标注模式" if mode == MODE_SINGERS else "行模式")
         self.body_stack.setCurrentIndex(1 if mode == MODE_SINGERS else 0)
         self.lines_table.viewport().setCursor(Qt.ArrowCursor)
         if mode == MODE_SINGERS:
@@ -1983,8 +2098,8 @@ class TemplatePage(QWidget):
         has_translation = self._translation_available()
         if not has_translation and self._ruby_source == "translation":
             self._ruby_source = "original"
-        self.btn_original.setChecked(self._ruby_source == "original")
-        self.btn_translation.setChecked(self._ruby_source == "translation")
+        self.lang_bar.set_current(
+            "翻译" if self._ruby_source == "translation" else "原词")
         self.btn_translation.setEnabled(has_translation)
         self.btn_translation.setToolTip(
             "显示当前轨对应的翻译原文（可逐字标注演唱者）"
@@ -2765,8 +2880,9 @@ class TemplatePage(QWidget):
         self._set_running(True)
         self.progress.setValue(0)
         self.status_msg.setText("准备…")
-        self.status_msg.setStyleSheet("color:#2A6BDB; font-size:11px;")
+        self.status_msg.setStyleSheet("color:#2A6BDB; font-size:12px;")
         params = self._params()
+        self.project["template_extras"] = params["extras"]
         job = TemplateJob(self.project, projects.workdir(self.project),
                           params, self)
         self.job = job

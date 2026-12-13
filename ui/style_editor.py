@@ -13,7 +13,7 @@ from core import colors
 from . import dialogs
 from .color_picker import ColorPickerDialog, _checkerboard, configure_spin
 from .fonts import ass_font_base
-from .miuix import MiuixComboBox
+from .miuix import MiuixCheckBox, MiuixComboBox
 from .widgets import button
 
 
@@ -276,10 +276,10 @@ class StyleEditorDialog(dialogs.MiuixDialog):
         self.size_spin.setDecimals(2)
         fg.addWidget(self.font_combo, 0, 0, 1, 2)
         fg.addWidget(self.size_spin, 0, 2)
-        self.bold = QCheckBox("粗体(B)")
-        self.italic = QCheckBox("斜体(I)")
-        self.underline = QCheckBox("下划线(U)")
-        self.strike = QCheckBox("删除线(S)")
+        self.bold = MiuixCheckBox("粗体(B)")
+        self.italic = MiuixCheckBox("斜体(I)")
+        self.underline = MiuixCheckBox("下划线(U)")
+        self.strike = MiuixCheckBox("删除线(S)")
         checks = QHBoxLayout()
         checks.setSpacing(12)
         for box in (self.bold, self.italic, self.underline, self.strike):

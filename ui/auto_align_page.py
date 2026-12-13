@@ -19,7 +19,7 @@ from core import (assfile, colors, fa_kara, mili, projects, separate, settings,
 from . import dialogs
 from .ruby_view import RubyLyricsView
 from .theme import C
-from .widgets import Card, Chip, button
+from .widgets import Card, Chip, Segmented, button
 
 
 def _stamp(ms) -> str:
@@ -182,40 +182,16 @@ class AutoAlignPage(QWidget):
     def _build_engine_card(self) -> Card:
         card = Card("打轴引擎")
 
-        # 引擎选择放在标题右侧（原来箭头指的位置）：MiliKara / FA-Kara。
-        self.engine_seg = QWidget()
-        self.engine_seg.setObjectName("EngineSegBox")
+        # 引擎选择放在标题右侧：MiliKara / FA-Kara，统一使用 Miuix Segmented 圆角矩形滑块。
+        self.engine_seg = Segmented(
+            ["MiliKara", "FA-Kara"],
+            "FA-Kara" if self.engine == "fa_kara" else "MiliKara",
+        )
         self.engine_seg.setFixedHeight(28)
-        self.engine_seg.setStyleSheet(
-            "QWidget#EngineSegBox { background:#F1F3F7; border-radius:9px; }"
-            "QPushButton { background:transparent; border:1px solid transparent;"
-            " border-radius:7px; padding:1px 9px; color:#6E7480;"
-            " font-size:11.5px; min-height:20px; max-height:22px; }"
-            "QPushButton:hover { color:#2A2F3A; }"
-            "QPushButton:checked { background:#FFFFFF; border-color:#E6EAF2;"
-            " color:#1E2430; font-weight:700; }"
-            "QPushButton:disabled { color:#B3B9C4; }")
-        engine_lay = QHBoxLayout(self.engine_seg)
-        engine_lay.setContentsMargins(3, 2, 3, 2)
-        engine_lay.setSpacing(2)
-        self.engine_group = QButtonGroup(self)
-        self.engine_group.setExclusive(True)
-        self.btn_engine_mili = QPushButton("MiliKara")
-        self.btn_engine_fa = QPushButton("FA-Kara")
-        for index, (btn, name) in enumerate((
-                (self.btn_engine_mili, "milikara"),
-                (self.btn_engine_fa, "fa_kara"))):
-            btn.setCheckable(True)
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.setFixedHeight(22)
-            self.engine_group.addButton(btn, index)
-            engine_lay.addWidget(btn)
-        (self.btn_engine_mili if self.engine == "milikara"
-         else self.btn_engine_fa).setChecked(True)
-        self.btn_engine_mili.clicked.connect(
-            lambda: self._switch_engine("milikara"))
-        self.btn_engine_fa.clicked.connect(
-            lambda: self._switch_engine("fa_kara"))
+        self.engine_group = self.engine_seg.group
+        self.btn_engine_mili, self.btn_engine_fa = self.engine_seg.group.buttons()
+        self.engine_seg.changed.connect(
+            lambda lbl: self._switch_engine("fa_kara" if lbl == "FA-Kara" else "milikara"))
         card.head.insertWidget(1, self.engine_seg)
 
         self.chip_engine_state = Chip("检测中…")
@@ -273,22 +249,10 @@ class AutoAlignPage(QWidget):
 
         page_row = QHBoxLayout()
         page_row.setSpacing(8)
-        self.page_bar = QWidget()
-        self.page_bar.setObjectName("LangSegBox")
+        self.page_bar = Segmented(["主词"], "主词")
         self.page_bar.setFixedHeight(28)
-        self.page_bar.setStyleSheet(
-            "QWidget#LangSegBox { background:#F1F3F7; border-radius:9px; }"
-            "QPushButton { background:transparent; border:1px solid transparent;"
-            " border-radius:7px; padding:1px 10px; color:#6E7480;"
-            " font-size:11.5px; min-height:20px; max-height:22px; }"
-            "QPushButton:hover { color:#2A2F3A; }"
-            "QPushButton:checked { background:#FFFFFF; border-color:#E6EAF2;"
-            " color:#1E2430; font-weight:700; }")
-        self.page_lay = QHBoxLayout(self.page_bar)
-        self.page_lay.setContentsMargins(3, 2, 3, 2)
-        self.page_lay.setSpacing(2)
-        self.page_group = QButtonGroup(self)
-        self.page_group.setExclusive(True)
+        self.page_group = self.page_bar.group
+        self.page_bar.changed.connect(self._on_page_tab_selected)
         page_row.addWidget(self.page_bar)
         page_row.addStretch(1)
         self.page_hint = QLabel("")
@@ -422,34 +386,13 @@ class AutoAlignPage(QWidget):
         head.addStretch(1)
         self.chip_issue_count = Chip("问题 0")
         head.addWidget(self.chip_issue_count)
-        log_seg = QWidget()
-        log_seg.setObjectName("LangSegBox")
+        log_seg = Segmented(["日志", "查看问题音节"], "日志")
         log_seg.setFixedHeight(28)
-        log_seg.setStyleSheet(
-            "QWidget#LangSegBox { background:#F1F3F7; border-radius:9px; }"
-            "QPushButton { background:transparent; border:1px solid transparent;"
-            " border-radius:7px; padding:1px 11px; color:#6E7480;"
-            " font-size:11.5px; min-height:20px; max-height:22px; }"
-            "QPushButton:hover { color:#2A2F3A; }"
-            "QPushButton:checked { background:#FFFFFF; border-color:#E6EAF2;"
-            " color:#1E2430; font-weight:700; }"
-            "QPushButton:disabled { color:#B3B9C4; }")
-        log_lay = QHBoxLayout(log_seg)
-        log_lay.setContentsMargins(3, 2, 3, 2)
-        log_lay.setSpacing(2)
-        self.log_group = QButtonGroup(self)
-        self.log_group.setExclusive(True)
-        self.btn_log_mode = QPushButton("日志")
-        self.btn_issue_mode = QPushButton("查看问题音节")
-        for index, btn in enumerate((self.btn_log_mode, self.btn_issue_mode)):
-            btn.setCheckable(True)
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.setFixedHeight(22)
-            self.log_group.addButton(btn, index)
-            log_lay.addWidget(btn)
-        self.btn_log_mode.setChecked(True)
-        self.btn_log_mode.clicked.connect(self._show_log_view)
-        self.btn_issue_mode.clicked.connect(self._show_issue_view)
+        self.log_seg = log_seg
+        self.log_group = log_seg.group
+        self.btn_log_mode, self.btn_issue_mode = log_seg.group.buttons()
+        log_seg.changed.connect(
+            lambda lbl: self._show_issue_view() if lbl == "查看问题音节" else self._show_log_view())
         self.btn_issue_mode.setEnabled(False)
         # 兼容原来的问题音节按钮引用
         self.btn_issues = self.btn_issue_mode
@@ -507,8 +450,7 @@ class AutoAlignPage(QWidget):
         return "FA-Kara" if self.engine == "fa_kara" else "MiliKara"
 
     def _sync_engine_buttons(self) -> None:
-        self.btn_engine_mili.setChecked(self.engine == "milikara")
-        self.btn_engine_fa.setChecked(self.engine == "fa_kara")
+        self.engine_seg.set_current(self._engine_label())
 
     def _switch_engine(self, name: str) -> None:
         if name == self.engine:
@@ -682,37 +624,33 @@ class AutoAlignPage(QWidget):
         self._refresh_mode_hint()
 
     def _rebuild_page_bar(self) -> None:
-        while self.page_lay.count():
-            item = self.page_lay.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.hide()
-                widget.setParent(None)
-                widget.deleteLater()
-        self._page_buttons = []
         pages = self._plan.get("pages") or []
+        names = [str(p.get("name") or f"页{i + 1}") for i, p in enumerate(pages)]
+        if not names:
+            self._page_buttons = []
+            self.page_bar.setVisible(False)
+            self._update_page_hint()
+            return
         self._page_index = max(0, min(self._page_index, len(pages) - 1))
-        for index, page in enumerate(pages):
-            btn = QPushButton(str(page.get("name") or f"页{index + 1}"))
-            btn.setCheckable(True)
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.setFixedHeight(22)
-            btn.setChecked(index == self._page_index)
-            btn.clicked.connect(
-                lambda _checked=False, i=index: self._select_page(i))
-            self.page_group.addButton(btn)
-            self.page_lay.addWidget(btn)
-            self._page_buttons.append(btn)
+        self.page_bar.set_items(names, names[self._page_index])
+        self._page_buttons = list(self.page_bar.group.buttons())
         self.page_bar.setVisible(len(pages) > 1)
         self._update_page_hint()
+
+    def _on_page_tab_selected(self, name: str) -> None:
+        pages = self._plan.get("pages") or []
+        for index, page in enumerate(pages):
+            if str(page.get("name") or f"页{index + 1}") == name:
+                self._select_page(index)
+                return
 
     def _select_page(self, index: int) -> None:
         pages = self._plan.get("pages") or []
         if not (0 <= index < len(pages)):
             return
         self._page_index = index
-        for i, btn in enumerate(self._page_buttons):
-            btn.setChecked(i == index)
+        name = str(pages[index].get("name") or f"页{index + 1}")
+        self.page_bar.set_current(name)
         self._update_page_hint()
 
     def _update_page_hint(self) -> None:
@@ -1089,15 +1027,15 @@ class AutoAlignPage(QWidget):
             self.issue_scroll.verticalScrollBar().setValue(0)
 
     def _show_log_view(self) -> None:
-        self.btn_log_mode.setChecked(True)
+        self.log_seg.set_current("日志")
         self.log_stack.setCurrentIndex(0)
 
     def _show_issue_view(self) -> None:
         if not self.btn_issue_mode.isEnabled():
-            self.btn_log_mode.setChecked(True)
+            self.log_seg.set_current("日志")
             self.log_stack.setCurrentIndex(0)
             return
-        self.btn_issue_mode.setChecked(True)
+        self.log_seg.set_current("查看问题音节")
         self.log_stack.setCurrentIndex(1)
 
     def _on_issue_activated(self, row: int, unit: int) -> None:
@@ -1431,6 +1369,10 @@ class AutoAlignPage(QWidget):
         index, page_index, line_index = self._manual_target()
         self._select_page(index)
         self.manualRequested.emit(page_index, line_index)
+
+    def on_settings_updated(self) -> None:
+        self.issue_view.set_furigana_offset(
+            int(settings.load_template_defaults().get("furigana_offset", 18)))
 
     def _wire_nav(self) -> None:
         self.btn_next.clicked.connect(self.next_clicked)

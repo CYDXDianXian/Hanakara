@@ -89,6 +89,144 @@ def _split_reading(surface: str, reading: str):
     return prefix, base, suffix, ruby
 
 
+_GODAN_A_MAP = {
+    "わ": ("う",), "か": ("く",), "が": ("ぐ",), "さ": ("す",),
+    "た": ("つ",), "な": ("ぬ",), "ば": ("ぶ",), "ま": ("む",), "ら": ("る",),
+}
+_GODAN_I_MAP = {
+    "い": ("う",), "き": ("く",), "ぎ": ("ぐ",), "し": ("す",),
+    "ち": ("つ",), "に": ("ぬ",), "び": ("ぶ",), "み": ("む",), "り": ("る",),
+}
+_GODAN_E_MAP = {
+    "え": ("う",), "け": ("く",), "げ": ("ぐ",), "せ": ("す",),
+    "て": ("つ",), "ね": ("ぬ",), "べ": ("ぶ",), "め": ("む",), "れ": ("る",),
+}
+_GODAN_O_MAP = {
+    "お": ("う",), "こ": ("く",), "ご": ("ぐ",), "そ": ("す",),
+    "と": ("つ",), "の": ("ぬ",), "ぼ": ("ぶ",), "も": ("む",), "ろ": ("る",),
+}
+_GODAN_A_FOLLOW = (
+    "ない", "なく", "なかっ", "ず", "ぬ", "ん", "れ", "られ", "せ", "させ", "さ",
+)
+_GODAN_I_FOLLOW = (
+    "ます", "まし", "ませ", "たい", "たく", "たが", "ながら", "そう",
+    "続け", "つづけ", "始め", "はじめ", "終わ", "おわ", "出", "だ",
+    "込", "こ", "合", "あ", "直", "なお", "すぎ", "やす", "にく",
+    "方", "かた", "かけ",
+)
+_GODAN_E_FOLLOW = (
+    "ば", "る", "て", "た", "ない", "なく", "なかっ", "ず", "ぬ",
+    "ます", "たい", "ちゃう", "てる", "てた",
+)
+_ICHIDAN_SUFFIXES = (
+    "ない", "なく", "なかっ", "ずに", "ず", "ぬ", "て", "た", "ちゃ", "ちゃう",
+    "てる", "てた", "ます", "まし", "ませ", "よう", "られ", "させ", "れ", "せ",
+    "たい", "たく", "たが", "ながら", "そう", "ろ", "よ",
+)
+_ADJ_SUFFIXES = (
+    "くない", "くなく", "かった", "かって", "ければ", "けれ", "くて",
+    "くは", "くも", "くなり", "くなる", "く", "かっ", "さ",
+)
+_HIRAGANA_RE = re.compile(r"[\u3040-\u309F]+")
+
+
+def _candidate_dict_endings(tail: str) -> list[str]:
+    """根据紧随汉字词干后的平假名活用词尾，推导可能的辞书形送假名列表。"""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def add(ending: str) -> None:
+        if ending not in seen:
+            seen.add(ending)
+            out.append(ending)
+
+    for k in range(min(2, len(tail) - 1), -1, -1):
+        prefix = tail[:k]
+        rest = tail[k:]
+        if not rest:
+            break
+        c = rest[0]
+        after = rest[1:]
+
+        # 1. い形容词活用（切なく / 嬉しかった / 痛ければ / 寂しさ -> 〜い）
+        if rest.startswith(_ADJ_SUFFIXES):
+            add(prefix + "い")
+
+        # 2. 五段音便与て/た形（最も確実な活用判定）
+        if rest.startswith(("って", "った", "っちゃ", "っち", "っと",
+                            "っちゃう", "ってる", "ってて")):
+            for end in ("る", "う", "つ", "く"):
+                add(prefix + end)
+        elif rest.startswith(("んで", "んだ", "んじゃ")):
+            for end in ("む", "ぶ", "ぬ"):
+                add(prefix + end)
+        elif rest.startswith(("いて", "いた", "いちゃ", "いてる")):
+            add(prefix + "く")
+        elif rest.startswith(("いで", "いだ")):
+            add(prefix + "ぐ")
+        elif rest.startswith(("して", "した", "しちゃ", "してる")):
+            if k == 0:
+                add("する")
+            add(prefix + "す")
+
+        # 3. 一段动词活用（え段 / い段 / 语干 + る）
+        if rest.startswith(_ICHIDAN_SUFFIXES):
+            add(prefix + "る")
+
+        # 4. 五段动词各活用行（限定后续助动词/粒子条件以防误匹配助词）
+        if c in _GODAN_A_MAP and after.startswith(_GODAN_A_FOLLOW):
+            for end in _GODAN_A_MAP[c]:
+                add(prefix + end)
+        if c in _GODAN_I_MAP and after.startswith(_GODAN_I_FOLLOW):
+            for end in _GODAN_I_MAP[c]:
+                add(prefix + end)
+        if c in _GODAN_E_MAP and after.startswith(_GODAN_E_FOLLOW):
+            for end in _GODAN_E_MAP[c]:
+                add(prefix + end)
+        if c in _GODAN_O_MAP and after.startswith("う"):
+            for end in _GODAN_O_MAP[c]:
+                add(prefix + end)
+
+    return out
+
+
+def _deconjugate_lookup(line: str, pos: int, dictionary: dict[str, str],
+                        max_kanji: int = 3) -> tuple[str, str] | None:
+    """当词表无活用形精确词条时，回退还原日语动词/形容词辞书形并提取汉字读音。"""
+    n = len(line)
+    # 先确定 pos 处连续汉字长度上限
+    max_k = 0
+    while pos + max_k < n and max_k < max_kanji and KANJI_RE.match(line[pos + max_k]):
+        max_k += 1
+    if max_k <= 0:
+        return None
+
+    for k_len in range(max_k, 0, -1):
+        stem = line[pos:pos + k_len]
+        tail_m = _HIRAGANA_RE.match(line, pos + k_len)
+        if not tail_m:
+            continue
+        tail = tail_m.group(0)[:8]
+        # 特例：カ变动词「来る」依后续假名定读音
+        if stem == "来":
+            if tail.startswith(("ない", "なく", "なかっ", "よう", "られ", "させ", "い")):
+                return stem, "こ"
+            if tail.startswith(("て", "た", "ます", "まし", "たい", "ちゃ")):
+                return stem, "き"
+        for ending in _candidate_dict_endings(tail):
+            candidate = stem + ending
+            reading = dictionary.get(candidate)
+            if not reading:
+                continue
+            parts = _split_reading(candidate, reading)
+            if not parts:
+                continue
+            prefix, base, _suffix, ruby = parts
+            if not prefix and base == stem:
+                return base, ruby
+    return None
+
+
 def annotate_line(line: str, dictionary: dict[str, str], maxlen: int = 8) -> str:
     out: list[str] = []
     i = 0
@@ -115,6 +253,15 @@ def annotate_line(line: str, dictionary: dict[str, str], maxlen: int = 8) -> str
             if parts:
                 matched = (candidate, parts)
                 break
+        # 若未命中或仅命中了不带送假名的单字名词，先尝试活用词形还原（避免把「言えない」标成「言|げん」）
+        if matched is None or (len(matched[0]) == 1 and i + 1 < n
+                               and bool(_HIRAGANA_RE.match(line[i + 1]))):
+            deconj = _deconjugate_lookup(line, i, dictionary)
+            if deconj is not None:
+                base, ruby = deconj
+                out.append(f"{{{base}|{ruby}}}")
+                i += len(base)
+                continue
         if matched:
             candidate, (prefix, base, suffix, ruby) = matched
             out.append(f"{prefix}{{{base}|{ruby}}}{suffix}")

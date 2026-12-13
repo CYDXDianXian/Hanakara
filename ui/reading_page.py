@@ -177,6 +177,11 @@ class RubyPreview(QWidget):
         self._edit_base = ""
         self._content_height = 240
         self._align = "left"
+        try:
+            self._furigana_offset = int(
+                settings.load_template_defaults().get("furigana_offset", 18))
+        except Exception:  # noqa: BLE001
+            self._furigana_offset = 18
         self.body_font = QFont(self.font())
         self.body_font.setPointSizeF(12.5)
         self.ruby_font = QFont(self.font())
@@ -228,6 +233,19 @@ class RubyPreview(QWidget):
         self._layout()
         self.update()
 
+    def _ruby_gap(self) -> float:
+        ruby_h = max(11, QFontMetrics(self.ruby_font).height())
+        shift = (self._furigana_offset - 18) * 0.7
+        return max(-ruby_h * 0.55, 3.0 - shift)
+
+    def set_furigana_offset(self, offset: int) -> None:
+        offset = max(-30, min(40, int(offset)))
+        if offset == self._furigana_offset:
+            return
+        self._furigana_offset = offset
+        self._layout()
+        self.update()
+
     # ---------------------------------------------------------------- 布局
     def _layout(self) -> None:
         self._placements = []
@@ -241,12 +259,12 @@ class RubyPreview(QWidget):
         ruby_fm = QFontMetrics(self.ruby_font)
         body_h = max(16, body_fm.height())
         ruby_h = max(11, ruby_fm.height())
-        gap = 6
+        gap = self._ruby_gap()
         line_gap = 14
         left = 14.0
         right = max(left + 120, self.width() - 18.0)
         avail = right - left
-        row_h = ruby_h + gap + body_h
+        row_h = max(float(body_h), ruby_h + gap + body_h)
 
         # 第一遍：按宽度折行，把每个可视行收集成一组排版单元
         rows: list[list[dict]] = []
@@ -372,7 +390,7 @@ class RubyPreview(QWidget):
             p.setFont(self.body_font)
             p.setPen(QColor("#1E2430"))
             base_x = x + (block_w - draw["base_w"]) / 2.0
-            body_baseline = y + ruby_fm.height() + 6 + body_fm.ascent()
+            body_baseline = y + ruby_fm.height() + self._ruby_gap() + body_fm.ascent()
             p.drawText(QPointF(base_x, body_baseline), draw["base"])
             # 注音
             p.setFont(self.ruby_font)
@@ -1056,6 +1074,10 @@ class ReadingPage(QWidget):
                 Path(path).read_text(encoding="utf-8", errors="replace"))
         except OSError as exc:
             self.notified.emit(f"读取失败：{exc}")
+
+    def on_settings_updated(self) -> None:
+        self.preview_view.set_furigana_offset(
+            int(settings.load_template_defaults().get("furigana_offset", 18)))
 
     def _next(self) -> None:
         if not self.project:

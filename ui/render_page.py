@@ -242,7 +242,7 @@ class RenderPage(QWidget):
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(7)
-        self.cmb_encoder = self._combo(ENCODERS, 164)
+        self.cmb_encoder = self._combo(ENCODERS, 180)
         self.cmb_codec = self._combo(CODECS, 102)
         self.cmb_depth = self._combo(DEPTHS, 88)
         self.cmb_preset = self._combo(PRESETS, 116)
@@ -511,9 +511,13 @@ class RenderPage(QWidget):
 
     def _apply_render_defaults(self) -> None:
         defs = settings.load_render_defaults()
-        for w in (self.cmb_encoder, self.cmb_codec, self.cmb_depth,
-                  self.cmb_preset, self.radio_vbr, self.radio_cbr,
-                  self.spin_bitrate, self.spin_vbr_quality, self.chk_cover):
+        keep_audio = bool(defs.get("keep_audio", True))
+        keep_boxes = [tr["keep"] for tr in self.tracks.values()]
+        widgets = [self.cmb_encoder, self.cmb_codec, self.cmb_depth,
+                   self.cmb_preset, self.radio_vbr, self.radio_cbr,
+                   self.spin_bitrate, self.spin_vbr_quality, self.chk_cover,
+                   *keep_boxes]
+        for w in widgets:
             w.blockSignals(True)
         self._set_combo_data(self.cmb_encoder, defs.get("encoder", "nvenc"))
         self._set_combo_data(self.cmb_codec, defs.get("codec", "hevc"))
@@ -527,12 +531,13 @@ class RenderPage(QWidget):
             self.spin_bitrate.setValue(int(defs.get("bitrate", 800)))
         self.spin_vbr_quality.setValue(int(defs.get("vbr_quality", 0)))
         self.chk_cover.setChecked(bool(defs.get("export_cover", False)))
-        for w in (self.cmb_encoder, self.cmb_codec, self.cmb_depth,
-                  self.cmb_preset, self.radio_vbr, self.radio_cbr,
-                  self.spin_bitrate, self.spin_vbr_quality, self.chk_cover):
+        for box in keep_boxes:
+            box.setChecked(keep_audio)
+        for w in widgets:
             w.blockSignals(False)
         self._on_rate_mode(self.radio_vbr.isChecked())
         self._on_video_option()
+        self._update_audio_controls()
 
     def on_settings_updated(self) -> None:
         self._available_tags = settings.load_export_tags()

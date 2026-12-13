@@ -2,19 +2,25 @@
 from __future__ import annotations
 
 import copy
+import math
 import time
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QIODevice, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QKeySequence, QShortcut, QTextOption
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QFrame, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QPlainTextEdit, QScrollArea, QSizePolicy, QSlider, QTableWidget,
-    QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QDialog, QFrame, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QPlainTextEdit, QScrollArea, QSizePolicy,
+    QSlider, QStackedWidget, QTableWidget, QTableWidgetItem, QTextEdit,
+    QVBoxLayout, QWidget,
 )
 
-from core import alignment, audio, settings
+from core import alignment, assfile, audio, settings, styles as style_lib, template
 from core.assfile import format_time, parse_time
+
+from .shift_times_dialog import (
+    ShiftTimesDialog, apply_shift_times, target_line_indices,
+)
 
 from .theme import C
 from .timing_audio import (
@@ -33,6 +39,53 @@ def vzoom_to_gain(value: int) -> float:
     """Aegisub 风格指数垂直缩放：0 -> 0.03125× (-30dB)，50 -> 1.0×，100 -> 32.0× (+30dB)。"""
     v = max(0.0, min(100.0, float(value)))
     return 2.0 ** ((v - 50.0) / 10.0)
+
+
+def _hzoom_bounds(duration_ms: int, media_ms: int) -> tuple[float, float]:
+    min_span = 200.0
+    if media_ms > 0:
+        max_span = float(max(min_span + 100.0, min(int(media_ms), 120000)))
+    else:
+        max_span = float(max(30000, int(duration_ms) * 12))
+    return min_span, max_span
+
+
+def hzoom_span(value: int, duration_ms: int, media_ms: int) -> float:
+    """指数水平缩放：0 -> 30s~120s 全局概览，50 -> ~5s 常规行视角，100 -> 200ms 精细音节。"""
+    v = max(0.0, min(100.0, float(value)))
+    min_span, max_span = _hzoom_bounds(duration_ms, media_ms)
+    return max_span * ((min_span / max_span) ** (v / 100.0))
+
+
+def span_to_hzoom(span: float, duration_ms: int, media_ms: int) -> int:
+    min_span, max_span = _hzoom_bounds(duration_ms, media_ms)
+    clamped = max(min_span, min(max_span, float(span)))
+    ratio = math.log(clamped / max_span) / math.log(min_span / max_span)
+    return max(0, min(100, int(round(ratio * 100.0))))
+
+
+_TEMPLATE_STYLE_CACHE: dict[tuple[str, int, int], dict[str, dict]] = {}
+
+
+def _load_template_styles_cached(path: Path) -> dict[str, dict]:
+    try:
+        st = path.stat()
+        key = (str(path.resolve()), int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return {}
+    cached = _TEMPLATE_STYLE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        doc = assfile.load(path)
+        mapping = {
+            str(s.name or "").strip(): dict(s.values)
+            for s in doc.styles if str(s.name or "").strip()
+        }
+        _TEMPLATE_STYLE_CACHE[key] = mapping
+        return mapping
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def tokens_from_units(units: list[dict]) -> list[tuple[str, str]]:
@@ -89,6 +142,8 @@ class TimingPage(QWidget):
         self._playing = False
         self._boundary_guard = False
         self._boundary_snapshot: dict | None = None
+        self._draft_start: int | None = None
+        self._draft_end: int | None = None
         self.draft_units: list[dict] = []
         self.committed_units: list[dict] = []
         self.selected_unit = -1
@@ -110,6 +165,7 @@ class TimingPage(QWidget):
         self._pcm_base_us = 0
         self._pcm_output_started = False
         self._from_auto = False
+        self._sliders_linked = False
         self._manual_anchor_times: dict[str, int] = {}
         self._event_filter_installed = False
 
@@ -204,7 +260,7 @@ class TimingPage(QWidget):
             sl.setStyleSheet(qss)
             return sl
 
-        self.hzoom = vslider(45, "水平缩放（最大 40×）")
+        self.hzoom = vslider(45, "水平缩放（0.2s – 120s 指数视野）")
         self.vzoom = vslider(50, "垂直缩放（0.03× – 32×，当前 1.00×）")
         self.volume = vslider(80, "音量")
         glyph_row = QHBoxLayout()
@@ -272,7 +328,8 @@ class TimingPage(QWidget):
         self.btn_undo = ToolIconButton("undo", "撤销（Ctrl+Z）")
         self.btn_redo = ToolIconButton("redo", "重做（Ctrl+Y）")
         for w in (self.btn_commit, self.btn_auto, self.btn_auto_next,
-                  self.btn_auto_scroll, self.btn_tap, self.btn_undo, self.btn_redo):
+                  self.btn_auto_scroll, self.btn_tap, self.btn_undo,
+                  self.btn_redo):
             bar.addWidget(w)
         bar.addWidget(sep())
         self.spec_seg = Segmented(["波形", "频谱"], "波形")
@@ -302,8 +359,9 @@ class TimingPage(QWidget):
         bar.addWidget(self.duration_label)
         wave_card.v.addLayout(bar)
 
-        # 切分条
+        # 切分条（第 2 行固定 47px：Karaoke 切分条 / 行模式平移时轴工具行，切换无垂直跳变）
         self.split_container = QWidget()
+        self.split_container.setFixedHeight(47)
         split_lay = QHBoxLayout(self.split_container)
         split_lay.setContentsMargins(0, 0, 0, 0)
         split_lay.setSpacing(6)
@@ -337,7 +395,26 @@ class TimingPage(QWidget):
         self.split_scroll.setWidget(self.split_bar)
         split_lay.addWidget(self.split_cancel, 0, Qt.AlignTop)
         split_lay.addWidget(self.split_scroll, 1)
-        wave_card.v.addWidget(self.split_container)
+
+        self.line_tools_container = QWidget()
+        self.line_tools_container.setFixedHeight(47)
+        lt_lay = QHBoxLayout(self.line_tools_container)
+        lt_lay.setContentsMargins(0, 6, 0, 6)
+        lt_lay.setSpacing(10)
+        self.btn_shift_times = button("平移时轴", "Secondary")
+        self.btn_shift_times.setFixedHeight(32)
+        self.btn_shift_times.setToolTip("批量延后或提前行开始/结束时间（Ctrl+I）")
+        lt_lay.addWidget(self.btn_shift_times)
+        lt_hint = QLabel("左键选起点 · 右键选终点 · 拖拽红/蓝边界可调时间（拖至边缘自动滚动） · Ctrl+I 平移时轴")
+        lt_hint.setStyleSheet("color:#6E7480; font-size:12px;")
+        lt_lay.addWidget(lt_hint)
+        lt_lay.addStretch(1)
+
+        self.sub_bar_stack = QStackedWidget()
+        self.sub_bar_stack.setFixedHeight(47)
+        self.sub_bar_stack.addWidget(self.split_container)
+        self.sub_bar_stack.addWidget(self.line_tools_container)
+        wave_card.v.addWidget(self.sub_bar_stack)
         root.addWidget(wave_card, 5)
 
         # ---------------- 行列表 + 当前行 + 预览
@@ -352,7 +429,7 @@ class TimingPage(QWidget):
         self.table.setShowGrid(False)
         self.table.setFrameShape(QFrame.NoFrame)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.table.setSelectionMode(QTableWidget.SingleSelection)
+        self.table.setSelectionMode(QTableWidget.ExtendedSelection)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.verticalHeader().setDefaultSectionSize(26)
         self.table.horizontalHeader().setHighlightSections(False)
@@ -368,7 +445,8 @@ class TimingPage(QWidget):
         for col in range(4):
             item = self.table.horizontalHeaderItem(col)
             if item is not None:
-                item.setTextAlignment(Qt.AlignCenter)
+                item.setTextAlignment(Qt.AlignCenter if col < 3
+                                      else (Qt.AlignLeft | Qt.AlignVCenter))
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
         for col in range(3):
             self.table.horizontalHeader().setSectionResizeMode(
@@ -446,6 +524,7 @@ class TimingPage(QWidget):
         self.btn_tap.clicked.connect(self._tap_action)
         self.btn_undo.clicked.connect(self._undo_line)
         self.btn_redo.clicked.connect(self._redo_line)
+        self.btn_shift_times.clicked.connect(self._open_shift_times)
         self.btn_q.clicked.connect(self._play_q)
         self.btn_w.clicked.connect(self._play_w)
         self.btn_e.clicked.connect(self._play_e)
@@ -471,6 +550,7 @@ class TimingPage(QWidget):
         for key, fn in (("Ctrl+Space", self._tap_action),
                         ("Ctrl+P", self._toggle_play),
                         ("Ctrl+L", self._toggle_loop),
+                        ("Ctrl+I", self._open_shift_times),
                         ("Ctrl+Enter", lambda: self._commit(manual=True)),
                         ("Ctrl+Z", self._undo_line),
                         ("Ctrl+Y", self._redo_line)):
@@ -531,6 +611,7 @@ class TimingPage(QWidget):
         self._redo.clear()
         self._setup_audio(project)
         self._rebuild_tabs()
+        self._sync_preview_font()
         if not same:
             self.table.clearContents()
             self.table.setRowCount(0)
@@ -550,6 +631,7 @@ class TimingPage(QWidget):
             return
         page_index = max(0, min(int(page_index), len(pages) - 1))
         self.page_index = page_index
+        self._sync_preview_font()
         if self.page_tabs is not None:
             name = pages[page_index].get("name") or f"页{page_index + 1}"
             for btn in self.page_tabs.group.buttons():
@@ -728,8 +810,47 @@ class TimingPage(QWidget):
         if not ((pages[self.page_index].get("lines") if 0 <= self.page_index < len(pages) else None) or []):
             self._sync_idle_playhead(0)
 
+    def _resolve_preview_font(self, page_name: str, page_index: int) -> tuple[str, bool, bool]:
+        """按当前轨道页绑定的样式组别读取 Fontname / Bold / Italic。"""
+        rule = settings.resolve_track_binding(page_name, page_index)
+        style_name = str((rule.get("styles") or ["K1"])[0] or "K1").strip()
+        vals: dict | None = None
+
+        tpl_raw = ((self.project or {}).get("template") or {}).get("path")
+        tpl_path = Path(tpl_raw) if tpl_raw else template.builtin_template()
+        if not tpl_path.is_file():
+            tpl_path = template.builtin_template()
+        if tpl_path.is_file():
+            vals = _load_template_styles_cached(tpl_path).get(style_name)
+
+        if vals is None:
+            try:
+                for item in style_lib.load():
+                    if str(item.get("Name") or "").strip() == style_name:
+                        vals = item
+                        break
+            except Exception:  # noqa: BLE001
+                vals = None
+
+        if not vals:
+            return ("Microsoft YaHei UI", False, False)
+        font_name = str(vals.get("Fontname") or "Microsoft YaHei UI").strip() or "Microsoft YaHei UI"
+        bold = str(vals.get("Bold") or "0").strip() not in ("", "0", "false", "False")
+        italic = str(vals.get("Italic") or "0").strip() not in ("", "0", "false", "False")
+        return (font_name, bold, italic)
+
+    def _sync_preview_font(self) -> None:
+        page = self.current_page()
+        page_name = str(page.get("name") or "") if page else ""
+        font_name, bold, italic = self._resolve_preview_font(page_name, self.page_index)
+        self.preview.set_font_name(font_name, bold=bold, italic=italic)
+
+    def on_settings_updated(self) -> None:
+        self._sync_preview_font()
+
     def _load_page(self, index: int) -> None:
         self.page_index = index
+        self._sync_preview_font()
         self._fill_table()
         if self.table.rowCount():
             self._select_table_row(0)
@@ -786,6 +907,7 @@ class TimingPage(QWidget):
         self.btn_back_auto.setVisible(bool(visible))
         if not visible:
             self._from_auto = False
+        self._sliders_linked = False
 
     def manual_anchor_times(self) -> dict[str, int]:
         out = dict(self._manual_anchor_times)
@@ -841,6 +963,7 @@ class TimingPage(QWidget):
                     self.table.setItem(i, col, cell)
         finally:
             self.table.setUpdatesEnabled(True)
+            self.table.resizeColumnsToContents()
             self._syncing = False
             self._table_page = self.page_index
 
@@ -851,26 +974,53 @@ class TimingPage(QWidget):
         finally:
             self._syncing = False
 
+    def _selected_row_indices(self) -> list[int]:
+        sm = self.table.selectionModel()
+        if sm is None:
+            return [self.line_index]
+        rows = sorted({r.row() for r in sm.selectedRows()})
+        return rows if rows else [self.line_index]
+
     def _on_table_selection(self) -> None:
         if self._syncing:
             return
         rows = self.table.selectionModel().selectedRows()
-        if rows:
-            self._select_line(rows[0].row())
+        if not rows:
+            return
+        row_set = {r.row() for r in rows}
+        cur = self.table.currentRow()
+        target = cur if cur in row_set else rows[0].row()
+        if target != self.line_index or len(row_set) == 1:
+            self._select_line(target)
+
+    def _auto_commit_enabled(self) -> bool:
+        return bool(hasattr(self, "btn_auto") and self.btn_auto.isChecked())
+
+    def _effective_times(self, line: dict | None = None) -> tuple[int, int]:
+        cur = line if line is not None else self.current_line()
+        if not cur:
+            return 0, 0
+        s = (self._draft_start if self._draft_start is not None
+             else int(cur.get("start", 0) or 0))
+        e = (self._draft_end if self._draft_end is not None
+             else int(cur.get("end", 0) or 0))
+        return int(s), int(e)
 
     def _refresh_preview(self) -> None:
         line = self.current_line()
         if not line:
             return
+        eff_start, _ = self._effective_times(line)
         units = self.draft_units if self.draft_units else line.get("units", [])
-        self.preview.set_line(units, int(line.get("start", 0)),
-                              int(self.wave.playhead))
+        self.preview.set_line(units, eff_start, int(self.wave.playhead))
 
     def _select_line(self, index: int) -> None:
         # 切换行前先把未触发防抖的旧行文本框内容提交，避免串改新行。
         self._flush_pending_text_edit()
         if self.tapping or self._playing or self._pcm_playing:
             self._stop(reset_ui=False)
+        self._draft_start = None
+        self._draft_end = None
         page = self.current_page()
         if not page or not page.get("lines"):
             return
@@ -973,22 +1123,26 @@ class TimingPage(QWidget):
             return False
         alignment.apply_durations(units, start, end)
         line["units"] = units
+        self._draft_start = None
+        self._draft_end = None
         line["start"], line["end"] = start, end
         alignment.refresh_plain(line)
         return True
 
-    def _update_wave_view(self) -> None:
+    def _update_wave_view(self, start_override: int | None = None,
+                          end_override: int | None = None) -> None:
         if self._boundary_guard:
             return
         line = self.current_line()
         if not line:
             return
-        start, end = int(line["start"]), int(line["end"])
+        eff_start, eff_end = self._effective_times(line)
+        start = int(eff_start if start_override is None else start_override)
+        end = int(eff_end if end_override is None else end_override)
         duration = max(200, end - start)
-        hz = min(1.0, max(0.0, self.hzoom.value() / 100.0))
-        max_span = duration * 3 + 1000
-        min_span = max(40, duration / 40.0)
-        view_span = min_span + (max_span - min_span) * ((1.0 - hz) ** 2)
+        media_ms = int(self.wave.duration_ms or self.wave.pcm_duration_ms or 0)
+        view_span = hzoom_span(self.hzoom.value(), duration, media_ms)
+        self.hzoom.setToolTip(f"水平缩放（当前视野 {view_span / 1000.0:.2f}s）")
         center = (start + end) / 2.0
         view_start = int(center - view_span / 2)
         view_end = int(center + view_span / 2)
@@ -1004,6 +1158,61 @@ class TimingPage(QWidget):
         self.wave.set_timing(view_start, view_end, start, end,
                              units, self.wave.playhead)
 
+    def _maybe_auto_scroll_line(self, start: int | None = None,
+                                end: int | None = None) -> None:
+        """行模式下若开启「自动滚动到所选行」，拖拽/改界结束后视口居中对齐当前行。"""
+        if (self.wave.mode != "line"
+                or not hasattr(self, "btn_auto_scroll")
+                or not self.btn_auto_scroll.isChecked()
+                or self._boundary_guard):
+            return
+        self._update_wave_view(start, end)
+
+    def _open_shift_times(self) -> None:
+        page = self.current_page()
+        if not page or not page.get("lines"):
+            self.notified.emit("当前页没有可平移的字幕行")
+            return
+        self._flush_pending_text_edit()
+        selected = self._selected_row_indices()
+        dlg = ShiftTimesDialog(
+            self,
+            track_name=str(page.get("name") or "主词"),
+            selected_rows=selected,
+            fps=23.976,
+        )
+        if dlg.exec() != QDialog.Accepted:
+            return
+        params = dlg.result_params()
+        if params:
+            self._apply_shift_times_params(params, selected)
+
+    def _apply_shift_times_params(self, params: dict,
+                                  selected_rows: list[int] | None = None) -> int:
+        page = self.current_page()
+        if not page or not page.get("lines"):
+            return 0
+        lines = page["lines"]
+        rows = selected_rows if selected_rows is not None else self._selected_row_indices()
+        indices = target_line_indices(len(lines), rows, params.get("affect", "selected"))
+        delta_ms = int(params.get("delta_ms", 0) or 0)
+        if not indices or delta_ms == 0:
+            self.status_hint.setText("未修改任何行时间（偏移量为 0 或无目标行）")
+            return 0
+        self._snapshot()
+        self._draft_start = None
+        self._draft_end = None
+        changed = apply_shift_times(lines, indices, delta_ms,
+                                    params.get("times", "both"))
+        self._fill_table()
+        target_row = max(0, min(self.line_index, len(lines) - 1))
+        self._select_table_row(target_row)
+        self._select_line(target_row)
+        self._emit_autosave()
+        self.status_hint.setText(f"已平移 {changed} 行（{delta_ms:+d}ms）")
+        self.notified.emit(f"已平移 {changed} 行")
+        return changed
+
     def _on_hzoom(self, value: int) -> None:
         self._schedule_save_timing_prefs()
         if self._boundary_guard:
@@ -1012,12 +1221,11 @@ class TimingPage(QWidget):
         if not line:
             self._update_wave_view()
             return
-        start, end = int(line["start"]), int(line["end"])
+        start, end = self._effective_times(line)
         duration = max(200, end - start)
-        hz = min(1.0, max(0.0, value / 100.0))
-        max_span = duration * 3 + 1000
-        min_span = max(40, duration / 40.0)
-        view_span = min_span + (max_span - min_span) * ((1.0 - hz) ** 2)
+        media_ms = int(self.wave.duration_ms or self.wave.pcm_duration_ms or 0)
+        view_span = hzoom_span(value, duration, media_ms)
+        self.hzoom.setToolTip(f"水平缩放（当前视野 {view_span / 1000.0:.2f}s）")
         anchor = None
         if self.wave.mode == "karaoke" and self.selected_unit >= 0:
             intervals = self.wave._unit_intervals()
@@ -1046,18 +1254,15 @@ class TimingPage(QWidget):
         line = self.current_line()
         if not line:
             return
-        duration = max(200, int(line["end"]) - int(line["start"]))
-        max_span = duration * 3 + 1000
-        min_span = max(40, duration / 40.0)
-        if max_span <= min_span:
-            return
-        view_span = max(min_span, min(max_span, float(view_end - view_start)))
-        ratio = max(0.0, min(1.0, (view_span - min_span) / (max_span - min_span)))
-        hz = 1.0 - (ratio ** 0.5)
-        val = max(0, min(100, int(round(hz * 100))))
+        eff_s, eff_e = self._effective_times(line)
+        duration = max(200, eff_e - eff_s)
+        media_ms = int(self.wave.duration_ms or self.wave.pcm_duration_ms or 0)
+        val = span_to_hzoom(float(view_end - view_start), duration, media_ms)
         self.hzoom.blockSignals(True)
         self.hzoom.setValue(val)
         self.hzoom.blockSignals(False)
+        self.hzoom.setToolTip(
+            f"水平缩放（当前视野 {max(0.2, (view_end - view_start) / 1000.0):.2f}s）")
         self._schedule_save_timing_prefs()
 
     # ------------------------------------------------------------------ 编辑
@@ -1139,6 +1344,8 @@ class TimingPage(QWidget):
             return
         self._snapshot()
         start, end = times
+        self._draft_start = None
+        self._draft_end = None
         line["start"], line["end"] = start, end
         if self._from_auto:
             self._manual_anchor_times[f"{self.page_index}:{self.line_index}"] = int(start)
@@ -1207,6 +1414,8 @@ class TimingPage(QWidget):
                 return
             self._snapshot()
             line["units"] = units
+            self._draft_start = None
+            self._draft_end = None
             line["start"], line["end"] = start, end
             line["text"] = text
             alignment.refresh_plain(line)
@@ -1217,6 +1426,8 @@ class TimingPage(QWidget):
                 return
             self._snapshot()
             line["units"] = units
+            self._draft_start = None
+            self._draft_end = None
             line["start"], line["end"] = times
             alignment.apply_durations(units, *times)
             line["text"] = text
@@ -1306,13 +1517,19 @@ class TimingPage(QWidget):
         line = self.current_line()
         if not line:
             return
-        self.draft_units = copy.deepcopy(self.committed_units or line.get("units", []))
-        self.wave.units = copy.deepcopy(self.draft_units)
-        self._sync_split_bar(self.draft_units, update_committed=True)
-        self.wave.update()
-        self._refresh_k_text(self.draft_units)
-        self._refresh_preview()
-        self.status_hint.setText("已取消草稿修改")
+        self._draft_start = None
+        self._draft_end = None
+        units = copy.deepcopy(self.committed_units or line.get("units", []))
+        orig_s = int(line.get("start", 0) or 0)
+        orig_e = int(line.get("end", 0) or 0)
+        self._apply_edited_timing(
+            orig_s, orig_e, units, commit=False,
+            update_committed_bar=True, hint="已取消草稿修改",
+        )
+        self._draft_start = None
+        self._draft_end = None
+        if not self._playing:
+            self._sync_idle_playhead(orig_s)
 
     def _apply_cancelled_drag(self) -> None:
         snap = self._boundary_snapshot
@@ -1321,24 +1538,23 @@ class TimingPage(QWidget):
         if snap:
             line = self.current_line()
             if line:
-                line["start"] = int(snap["start"])
-                line["end"] = int(snap["end"])
                 units = copy.deepcopy(snap["units"])
-                line["units"] = units
-                self.draft_units = copy.deepcopy(units)
-                self._sync_split_bar(units, update_committed=False)
-                self._syncing = True
-                self.start_edit.setText(format_time(line["start"]))
-                self.end_edit.setText(format_time(line["end"]))
-                self.duration_label.setText(
-                    f"时长 {(line['end'] - line['start']) / 1000:.2f}s")
-                self._syncing = False
-                self._sync_row(self.line_index)
-                self._refresh_k_text(units)
-                self._refresh_preview()
-                self.wave.set_timing(self.wave.view_start, self.wave.view_end,
-                                     line["start"], line["end"], units,
-                                     self.wave.playhead)
+                snap_s = int(snap["start"])
+                snap_e = int(snap["end"])
+                if (snap_s == int(line.get("start", 0) or 0)
+                        and snap_e == int(line.get("end", 0) or 0)
+                        and units == (line.get("units") or [])):
+                    self._apply_edited_timing(
+                        snap_s, snap_e, units, commit=False,
+                        update_committed_bar=True, hint="已取消边界拖拽",
+                    )
+                    self._draft_start = None
+                    self._draft_end = None
+                else:
+                    self._apply_edited_timing(
+                        snap_s, snap_e, units, commit=False,
+                        update_committed_bar=False, hint="已取消边界拖拽",
+                    )
                 if not self._playing:
                     self._sync_idle_playhead()
         self.status_hint.setText("已取消边界拖拽")
@@ -1351,7 +1567,7 @@ class TimingPage(QWidget):
         self.wave.mode = "karaoke" if karaoke else "line"
         self.wave.selected_unit = -1
         self.selected_unit = -1
-        self.split_container.setVisible(karaoke)
+        self.sub_bar_stack.setCurrentIndex(0 if karaoke else 1)
         self._sync_idle_playhead()
         self.wave.update()
 
@@ -1507,7 +1723,7 @@ class TimingPage(QWidget):
         line = self.current_line()
         if line:
             try:
-                return max(0, int(line.get("start", 0) or 0))
+                return max(0, int(self._effective_times(line)[0]))
             except (TypeError, ValueError):
                 pass
         times = self._current_times()
@@ -1731,8 +1947,7 @@ class TimingPage(QWidget):
         line = self.current_line()
         if not line:
             return
-        start = int(line.get("start", 0) or 0)
-        end = int(line.get("end", 0) or 0)
+        start, end = self._effective_times(line)
         total = int(self.wave.duration_ms or self.wave.pcm_duration_ms or 0)
         if total > 0:
             start = max(0, min(start, max(0, total - 100)))
@@ -1864,19 +2079,58 @@ class TimingPage(QWidget):
         self.wave.set_playhead(ms)
         self.preview.set_position(ms)
 
+    def _apply_edited_timing(self, start: int, end: int, units: list[dict], *,
+                             commit: bool, hint: str = "",
+                             update_committed_bar: bool | None = None) -> None:
+        line = self.current_line()
+        if not line:
+            return
+        start = int(start)
+        end = int(end)
+        clean_units = copy.deepcopy(units)
+        if commit:
+            self._draft_start = None
+            self._draft_end = None
+            line["start"] = start
+            line["end"] = end
+            line["units"] = clean_units
+            if self._from_auto:
+                self._manual_anchor_times[f"{self.page_index}:{self.line_index}"] = start
+            alignment.refresh_plain(line)
+            self.committed_units = copy.deepcopy(clean_units)
+            self._sync_row(self.line_index)
+        else:
+            self._draft_start = start
+            self._draft_end = end
+        self.draft_units = copy.deepcopy(clean_units)
+        bar_committed = (commit if update_committed_bar is None
+                         else bool(update_committed_bar))
+        self._sync_split_bar(clean_units, update_committed=bar_committed)
+        self._syncing = True
+        self.start_edit.setText(format_time(start))
+        self.end_edit.setText(format_time(end))
+        self.duration_label.setText(f"时长 {(end - start) / 1000:.2f}s")
+        self._syncing = False
+        self.wave.set_timing(self.wave.view_start, self.wave.view_end,
+                             start, end, clean_units, self.wave.playhead)
+        self._refresh_k_text(clean_units)
+        self._refresh_preview()
+        if commit:
+            self._emit_autosave()
+        if hint:
+            self.status_hint.setText(hint)
+
     def _on_line_start_picked(self, ms: int) -> None:
         if self.wave.mode != "line":
             return
         line = self.current_line()
         if not line:
             return
-        self._snapshot()
         total = int(self.wave.duration_ms or self.wave.pcm_duration_ms or 0)
         new_start = max(0, int(ms))
         if total > 0 and new_start >= total - 100:
             new_start = max(0, total - 1500)
-        old_start = int(line.get("start", 0) or 0)
-        old_end = int(line.get("end", 0) or 0)
+        old_start, old_end = self._effective_times(line)
         old_dur = max(100, old_end - old_start)
         if new_start >= old_end:
             span = max(1500, old_dur)
@@ -1885,30 +2139,22 @@ class TimingPage(QWidget):
                 new_end = min(new_end, total)
                 if new_end <= new_start + 100:
                     new_start = max(0, new_end - 100)
-            line["start"], line["end"] = new_start, new_end
         else:
-            line["start"] = new_start
-        total_cs = max(0, round((line["end"] - line["start"]) / 10.0))
-        if self.draft_units:
-            alignment.scale_durations(self.draft_units, total_cs)
-            line["end"] = line["start"] + sum(
-                max(0, int(u.get("dur", 0))) for u in self.draft_units) * 10
-            line["units"] = copy.deepcopy(self.draft_units)
-            self.committed_units = copy.deepcopy(self.draft_units)
-            self._sync_split_bar(self.draft_units, update_committed=True)
-        self._syncing = True
-        self.start_edit.setText(format_time(line["start"]))
-        self.end_edit.setText(format_time(line["end"]))
-        self.duration_label.setText(
-            f"时长 {(line['end'] - line['start']) / 1000:.2f}s")
-        self._syncing = False
-        self.wave.set_selection(line["start"], line["end"])
-        self.wave.units = copy.deepcopy(self.draft_units)
-        self.wave.update()
-        self._refresh_preview()
-        self._sync_row(self.line_index)
-        self._refresh_k_text(self.draft_units)
-        self._emit_autosave()
+            new_end = old_end
+        units = copy.deepcopy(self.draft_units or line.get("units", []))
+        if units:
+            total_cs = max(0, round((new_end - new_start) / 10.0))
+            alignment.scale_durations(units, total_cs)
+            new_end = new_start + sum(
+                max(0, int(u.get("dur", 0))) for u in units) * 10
+        auto = self._auto_commit_enabled()
+        if auto:
+            self._snapshot()
+        self._apply_edited_timing(
+            new_start, new_end, units, commit=auto,
+            hint="" if auto else "时间草稿未提交 · 按 ✓ 或 Ctrl+Enter 提交",
+        )
+        self._maybe_auto_scroll_line(new_start, new_end)
         if self._playing:
             self._follow_line_playback()
         else:
@@ -1920,35 +2166,28 @@ class TimingPage(QWidget):
         line = self.current_line()
         if not line:
             return
-        self._snapshot()
+        old_start, _old_end = self._effective_times(line)
         total = int(self.wave.duration_ms or self.wave.pcm_duration_ms or 0)
-        end = max(int(ms), int(line["start"]) + 100)
+        new_start = old_start
+        new_end = max(int(ms), new_start + 100)
         if total > 0:
-            end = min(end, total)
-            if end <= int(line["start"]) + 100:
-                end = int(line["start"]) + 100
-        line["end"] = end
-        total_cs = max(0, round((line["end"] - line["start"]) / 10.0))
-        if self.draft_units:
-            alignment.scale_durations(self.draft_units, total_cs)
-            line["end"] = line["start"] + sum(
-                max(0, int(u.get("dur", 0))) for u in self.draft_units) * 10
-            line["units"] = copy.deepcopy(self.draft_units)
-            self.committed_units = copy.deepcopy(self.draft_units)
-            self._sync_split_bar(self.draft_units, update_committed=True)
-        self._syncing = True
-        self.start_edit.setText(format_time(line["start"]))
-        self.end_edit.setText(format_time(line["end"]))
-        self.duration_label.setText(
-            f"时长 {(line['end'] - line['start']) / 1000:.2f}s")
-        self._syncing = False
-        self.wave.set_selection(line["start"], line["end"])
-        self.wave.units = copy.deepcopy(self.draft_units)
-        self.wave.update()
-        self._refresh_preview()
-        self._sync_row(self.line_index)
-        self._refresh_k_text(self.draft_units)
-        self._emit_autosave()
+            new_end = min(new_end, total)
+            if new_end <= new_start + 100:
+                new_end = new_start + 100
+        units = copy.deepcopy(self.draft_units or line.get("units", []))
+        if units:
+            total_cs = max(0, round((new_end - new_start) / 10.0))
+            alignment.scale_durations(units, total_cs)
+            new_end = new_start + sum(
+                max(0, int(u.get("dur", 0))) for u in units) * 10
+        auto = self._auto_commit_enabled()
+        if auto:
+            self._snapshot()
+        self._apply_edited_timing(
+            new_start, new_end, units, commit=auto,
+            hint="" if auto else "时间草稿未提交 · 按 ✓ 或 Ctrl+Enter 提交",
+        )
+        self._maybe_auto_scroll_line(new_start, new_end)
         if self._playing:
             self._follow_line_playback()
         else:
@@ -1961,22 +2200,23 @@ class TimingPage(QWidget):
             self._boundary_guard = False
             self._boundary_snapshot = None
             return
+        eff_start, eff_end = self._effective_times(line)
         self._boundary_guard = True
         self._boundary_snapshot = {
             "which": which,
-            "start": int(line.get("start", 0)),
-            "end": int(line.get("end", 0)),
+            "start": eff_start,
+            "end": eff_end,
             "units": copy.deepcopy(self.draft_units or line.get("units", [])),
             "page_snapshot": copy.deepcopy(page),
             "line_index": self.line_index,
         }
         self.status_hint.setText("拖拽行边界…（视口已锁定）")
 
-    def _apply_boundary(self, which: str, start: int, end: int) -> None:
+    def _apply_boundary(self, which: str, start: int, end: int) -> tuple[int, int, list[dict]] | None:
         line = self.current_line()
         snap = self._boundary_snapshot
         if not line or not snap:
-            return
+            return None
         snap_start = int(snap.get("start", line.get("start", 0)))
         snap_end = int(snap.get("end", line.get("end", 0)))
         units = copy.deepcopy(snap.get("units") or [])
@@ -2025,26 +2265,12 @@ class TimingPage(QWidget):
                     new_end = max(snap_start, min(
                         int(end), int(self.wave.duration_ms or snap_end)))
 
-        line["start"], line["end"] = int(new_start), int(new_end)
-        self.draft_units = units
-        self.wave.units = copy.deepcopy(units)
         if self._playing:
-            self.wave.playhead = max(line["start"], min(self.wave.playhead, line["end"]))
-        else:
+            self.wave.playhead = max(int(new_start), min(self.wave.playhead, int(new_end)))
+        self._apply_edited_timing(int(new_start), int(new_end), units, commit=False)
+        if not self._playing:
             self._sync_idle_playhead()
-        self._syncing = True
-        self.start_edit.setText(format_time(line["start"]))
-        self.end_edit.setText(format_time(line["end"]))
-        self.duration_label.setText(
-            f"时长 {(line['end'] - line['start']) / 1000:.2f}s")
-        self._syncing = False
-        self._sync_split_bar(units, update_committed=False)
-        self.wave.set_timing(self.wave.view_start, self.wave.view_end,
-                             line["start"], line["end"], units,
-                             self.wave.playhead)
-        self._sync_row(self.line_index)
-        self._refresh_k_text(units)
-        self._refresh_preview()
+        return int(new_start), int(new_end), units
 
     def _on_line_boundary_dragged(self, which: str, start: int, end: int) -> None:
         self._apply_boundary(which, start, end)
@@ -2060,47 +2286,45 @@ class TimingPage(QWidget):
             self.wave._clear_snap_flash()
             return
         snap = self._boundary_snapshot
-        self._apply_boundary(which, start, end)
-        if snap and snap.get("page_snapshot") is not None:
-            stack = self._undo.setdefault(self.page_index, [])
-            stack.append((int(snap.get("line_index", self.line_index)),
-                          snap["page_snapshot"]))
-            if len(stack) > 60:
-                stack.pop(0)
-            self._redo[self.page_index] = []
-        self._finish_boundary_commit()
+        applied = self._apply_boundary(which, start, end)
+        self._boundary_guard = False
+        self._boundary_snapshot = None
+        if applied is not None:
+            new_start, new_end, units = applied
+            if self._auto_commit_enabled():
+                if snap and snap.get("page_snapshot") is not None:
+                    stack = self._undo.setdefault(self.page_index, [])
+                    stack.append((int(snap.get("line_index", self.line_index)),
+                                  snap["page_snapshot"]))
+                    if len(stack) > 60:
+                        stack.pop(0)
+                    self._redo[self.page_index] = []
+                self._apply_edited_timing(
+                    new_start, new_end, units, commit=True,
+                    hint="边界已静默提交",
+                )
+            else:
+                self._apply_edited_timing(
+                    new_start, new_end, units, commit=False,
+                    hint="时间草稿未提交 · 按 ✓ 或 Ctrl+Enter 提交",
+                )
+            self._maybe_auto_scroll_line(new_start, new_end)
+            if self._playing:
+                self._follow_line_playback()
+            else:
+                self._sync_idle_playhead()
         self.wave._clear_snap_flash()
 
     def _finish_boundary_commit(self) -> None:
         line = self.current_line()
-        if line:
-            units = copy.deepcopy(self.draft_units or line.get("units", []))
-            line["units"] = units
-            if self._from_auto:
-                self._manual_anchor_times[f"{self.page_index}:{self.line_index}"] = int(
-                    line["start"])
-            alignment.refresh_plain(line)
-            self.draft_units = copy.deepcopy(units)
-            self.committed_units = copy.deepcopy(units)
-            self._sync_split_bar(units, update_committed=True)
-            self.wave.units = copy.deepcopy(units)
-            self._syncing = True
-            self.start_edit.setText(format_time(line["start"]))
-            self.end_edit.setText(format_time(line["end"]))
-            self.duration_label.setText(
-                f"时长 {(line['end'] - line['start']) / 1000:.2f}s")
-            self._syncing = False
-            self.wave.set_timing(self.wave.view_start, self.wave.view_end,
-                                 line["start"], line["end"], units,
-                                 self.wave.playhead)
-            self._sync_row(self.line_index)
-            self._refresh_k_text(units)
-            self._refresh_preview()
-            self._emit_autosave()
         self._boundary_guard = False
         self._boundary_snapshot = None
         if line:
-            self.status_hint.setText("边界已静默提交（视口未移动）")
+            eff_start, eff_end = self._effective_times(line)
+            units = copy.deepcopy(self.draft_units or line.get("units", []))
+            self._apply_edited_timing(eff_start, eff_end, units, commit=True,
+                                      hint="边界已静默提交")
+            self._maybe_auto_scroll_line(eff_start, eff_end)
         if self._playing:
             self._follow_line_playback()
         else:
@@ -2130,32 +2354,22 @@ class TimingPage(QWidget):
             f"切分草稿已同步：{len(units)} 音 · ✓ 提交 / × 撤销")
 
     def _on_divider_finished(self) -> None:
-        """分界线拖拽松手：仅按当前 draft_units 静默提交，绝不按比例篡改其它音节。"""
+        """分界线拖拽松手：开启自动提交时静默写入，未开启时保留草稿等待提交。"""
         line = self.current_line()
         if not line:
             return
-        self._snapshot()
+        eff_start, _ = self._effective_times(line)
         units = copy.deepcopy(self.draft_units or line.get("units", []))
         total_cs = sum(max(0, int(u.get("dur", 0))) for u in units)
-        line["units"] = units
-        line["end"] = int(line["start"]) + total_cs * 10
-        alignment.refresh_plain(line)
-        self.draft_units = copy.deepcopy(units)
-        self.committed_units = copy.deepcopy(units)
-        self._sync_split_bar(units, update_committed=True)
-        self._syncing = True
-        self.end_edit.setText(format_time(line["end"]))
-        self.duration_label.setText(
-            f"时长 {(line['end'] - line['start']) / 1000:.2f}s")
-        self._syncing = False
-        self._sync_row(self.line_index)
-        self._refresh_preview()
-        self.wave.set_timing(self.wave.view_start, self.wave.view_end,
-                             line["start"], line["end"], units,
-                             self.wave.playhead)
-        self._emit_autosave()
-        self._refresh_k_text(units)
-        self.status_hint.setText("已静默提交")
+        new_end = eff_start + total_cs * 10
+        auto = self._auto_commit_enabled()
+        if auto:
+            self._snapshot()
+        self._apply_edited_timing(
+            eff_start, new_end, units, commit=auto,
+            hint=("已静默提交" if auto
+                  else "分界线草稿未提交 · 按 ✓ 或 Ctrl+Enter 提交"),
+        )
         if self._playing:
             self._follow_line_playback()
         else:
@@ -2286,14 +2500,17 @@ class TimingPage(QWidget):
                 pass
 
     def _link_sliders(self, enabled: bool) -> None:
-        try:
-            self.vzoom.valueChanged.disconnect(self.volume.setValue)
-            self.volume.valueChanged.disconnect(self.vzoom.setValue)
-        except (TypeError, RuntimeError):
-            pass
-        if enabled:
+        if self._sliders_linked and not enabled:
+            try:
+                self.vzoom.valueChanged.disconnect(self.volume.setValue)
+                self.volume.valueChanged.disconnect(self.vzoom.setValue)
+            except (TypeError, RuntimeError):
+                pass
+            self._sliders_linked = False
+        elif enabled and not self._sliders_linked:
             self.vzoom.valueChanged.connect(self.volume.setValue)
             self.volume.valueChanged.connect(self.vzoom.setValue)
+            self._sliders_linked = True
         self._save_timing_prefs()
 
     # ------------------------------------------------------------------ 工具栏状态持久化

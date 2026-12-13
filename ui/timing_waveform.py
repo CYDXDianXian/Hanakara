@@ -59,7 +59,7 @@ class RealWaveform(QFrame):
         self.setMinimumHeight(178)
         self.setMouseTracking(True)
         self.setToolTip(
-            "顶部时间尺｜滚轮平移，Ctrl+滚轮缩放｜拖动红/蓝边界改开始/结束｜"
+            "顶部时间尺｜滚轮平移，Ctrl+滚轮缩放｜行模式左键 / Karaoke Ctrl+左键拖红蓝边界｜"
             "按住 Alt 临时关闭吸附｜Shift+右键短音扩 30ms 语境")
         self.peaks: list[int] = []
         self.rms: list[int] = []
@@ -106,6 +106,13 @@ class RealWaveform(QFrame):
         self.loading_text = ""
         self._spectrum_pm = None
         self._spectrum_key = None
+        self._edge_scroll_dir = 0
+        self._last_drag_x = 0.0
+        self._last_drag_mods = Qt.NoModifier
+        self._last_drag_gpos = QPointF()
+        self._edge_scroll_timer = QTimer(self)
+        self._edge_scroll_timer.setInterval(30)
+        self._edge_scroll_timer.timeout.connect(self._on_edge_scroll_tick)
 
     # ------------------------------------------------------------------ 数据
     def set_line_context(self, prev: dict | None, nxt: dict | None,
@@ -587,33 +594,57 @@ class RealWaveform(QFrame):
                         else self._next_start)
 
         def paint_entries(items: list[tuple[int, float, str]],
-                          color: QColor, line_width: float) -> None:
+                          color: QColor, line_width: float,
+                          dashed: bool = False, halo: bool = False) -> None:
             for _ms, x, kind in items:
-                p.setPen(QPen(color, line_width))
+                if halo:
+                    p.setPen(QPen(QColor(0, 0, 0, 195), line_width + 2.0))
+                    p.drawLine(QLineF(x, wave.top(), x, wave.bottom()))
+                pen = QPen(color, line_width)
+                if dashed:
+                    pen.setStyle(Qt.DashLine)
+                    pen.setDashPattern([5.0, 3.0])
+                p.setPen(pen)
                 p.drawLine(QLineF(x, wave.top(), x, wave.bottom()))
-                p.setPen(Qt.NoPen)
-                p.setBrush(color)
                 direction = 1 if kind == "start" else -1
                 base_x = x + (1.6 if direction > 0 else -1.6)
-                size = self.ADJ_TRI_SIZE
+                size = self.ADJ_TRI_SIZE + (1.0 if halo else 0.0)
+                if halo:
+                    p.setPen(QPen(QColor(0, 0, 0, 210), 1.4))
+                else:
+                    p.setPen(Qt.NoPen)
+                p.setBrush(color)
                 p.drawPolygon(QPolygonF([
                     QPointF(base_x, wave.top() + 1.5),
-                    QPointF(base_x, wave.top() + 8.0),
-                    QPointF(base_x + direction * size, wave.top() + 4.75),
+                    QPointF(base_x, wave.top() + 8.5),
+                    QPointF(base_x + direction * size, wave.top() + 5.0),
                 ]))
                 p.drawPolygon(QPolygonF([
                     QPointF(base_x, wave.bottom() - 1.5),
-                    QPointF(base_x, wave.bottom() - 8.0),
-                    QPointF(base_x + direction * size, wave.bottom() - 4.75),
+                    QPointF(base_x, wave.bottom() - 8.5),
+                    QPointF(base_x + direction * size, wave.bottom() - 5.0),
                 ]))
+
+        # 频谱图下叠加黑底描边 + 高对比琥珀虚线与顶部色带，避免被亮/暗色阶淹没
+        if self.spectrum:
+            for start_ms, end_ms in ranges:
+                rx0 = max(wave.left(), x_of(start_ms))
+                rx1 = min(wave.right(), x_of(end_ms))
+                if rx1 > rx0:
+                    p.fillRect(QRectF(rx0, wave.top(), rx1 - rx0, 3.5),
+                               QColor(255, 214, 102, 165))
 
         highlighted = [item for item in entries
                        if flash_ms is not None
                        and abs(int(item[0]) - int(flash_ms)) <= 11]
+        base_color = QColor("#FFE082") if self.spectrum else QColor(self.ADJ_LINE_COLOR)
+        base_width = 1.8 if self.spectrum else self.ADJ_LINE_WIDTH
         paint_entries(sorted(entries, key=lambda item: item[1]),
-                      QColor(self.ADJ_LINE_COLOR), self.ADJ_LINE_WIDTH)
+                      base_color, base_width,
+                      dashed=bool(self.spectrum), halo=bool(self.spectrum))
         if highlighted:
-            paint_entries(highlighted, QColor("#00E5FF"), 2.8)
+            paint_entries(highlighted, QColor("#00E5FF"), 2.8,
+                          dashed=False, halo=bool(self.spectrum))
         p.restore()
 
     # ------------------------------------------------------------------ 波形引擎
@@ -997,8 +1028,142 @@ class RealWaveform(QFrame):
                 group.append(i)
         return group
 
+    def _set_edge_scroll_dir(self, direction: int) -> None:
+        direction = -1 if direction < 0 else (1 if direction > 0 else 0)
+        self._edge_scroll_dir = direction
+        if direction == 0:
+            self._edge_scroll_timer.stop()
+        elif not self._edge_scroll_timer.isActive():
+            self._edge_scroll_timer.start()
+
+    def _update_edge_scroll_from_x(self, x: float, wave: QRectF) -> None:
+        margin = 28.0
+        if x < wave.left() + margin:
+            self._set_edge_scroll_dir(-1)
+        elif x > wave.right() - margin:
+            self._set_edge_scroll_dir(1)
+        else:
+            self._set_edge_scroll_dir(0)
+
+    def _on_edge_scroll_tick(self) -> None:
+        if (self._line_drag is None and not self._drag_group) or not self._edge_scroll_dir:
+            self._edge_scroll_timer.stop()
+            return
+        span = max(300, int(self.view_end) - int(self.view_start))
+        step = max(20, int(round(span * 0.045))) * self._edge_scroll_dir
+        new_start = int(self.view_start) + step
+        new_end = int(self.view_end) + step
+        if new_start < 0:
+            new_end -= new_start
+            new_start = 0
+        if self.duration_ms > 0 and new_end > self.duration_ms:
+            shift = new_end - self.duration_ms
+            new_start = max(0, new_start - shift)
+            new_end = int(self.duration_ms)
+        if (new_start, new_end) == (self.view_start, self.view_end):
+            return
+        self.view_start = new_start
+        self.view_end = new_end
+        wave = self._wave()
+        ms = self._ms(self._last_drag_x, wave.left(), wave.width())
+        self.hover_ms = ms
+        if self._line_drag is not None:
+            self._apply_line_drag_step(
+                ms, self._last_drag_mods, self._last_drag_gpos.toPoint())
+        elif self._drag_group:
+            self._apply_divider_drag_step(ms)
+        self.update()
+
+    def _apply_line_drag_step(self, ms: int, mods, gpos) -> None:
+        snap = self._line_drag_snapshot
+        if not snap or self._line_drag is None:
+            return
+        units = snap.get("units") or []
+        snap_start = int(snap.get("start", self.line_start))
+        snap_end = int(snap.get("end", self.line_end))
+        if self._line_drag == "start":
+            if self.mode == "line":
+                max_start = max(0, snap_end - 100)
+            elif units:
+                max_start = snap_start + max(0, int(units[0].get("dur", 0))) * 10
+            else:
+                max_start = snap_end
+            snapped, did_snap = self._snap_boundary("start", ms, mods, gpos)
+            if did_snap and 0 <= snapped <= max_start:
+                new_start = snapped
+            else:
+                if did_snap:
+                    self._clear_snap_flash()
+                new_start = max(0, min(ms, max_start))
+            new_end = snap_end
+        else:
+            if self.mode == "line":
+                min_end = snap_start + 100
+            elif units:
+                min_end = snap_start + sum(
+                    max(0, int(u.get("dur", 0))) for u in units[:-1]) * 10
+            else:
+                min_end = snap_start
+            max_end = max(min_end, int(self.duration_ms or snap_end))
+            snapped, did_snap = self._snap_boundary("end", ms, mods, gpos)
+            if did_snap and min_end <= snapped <= max_end:
+                new_end = snapped
+            else:
+                if did_snap:
+                    self._clear_snap_flash()
+                new_end = max(min_end, min(ms, max_end))
+            new_start = snap_start
+
+        if new_start != self.line_start or new_end != self.line_end:
+            self._drag_changed = True
+            self.line_start = new_start
+            self.line_end = new_end
+            self.lineBoundaryDragged.emit(self._line_drag,
+                                          self.line_start, self.line_end)
+
+    def _apply_divider_drag_step(self, ms: int) -> None:
+        if not self._drag_group:
+            return
+        if self._drag_divider is None:
+            delta = ms - self._drag_press_ms
+            if delta < 0:
+                candidates = [idx for idx in self._drag_group
+                              if 0 < idx < len(self.units)
+                              and int(self.units[idx - 1].get("dur", 0)) > 0]
+                self._drag_divider = (min(candidates) if candidates
+                                      else min(self._drag_group))
+            elif delta > 0:
+                candidates = [idx for idx in self._drag_group
+                              if 0 < idx < len(self.units)
+                              and int(self.units[idx].get("dur", 0)) > 0]
+                self._drag_divider = (max(candidates) if candidates
+                                      else max(self._drag_group))
+            else:
+                return
+        intervals = self._unit_intervals()
+        i = self._drag_divider
+        if 0 < i < len(intervals):
+            left_start = intervals[i - 1][0]
+            right_end = intervals[i][1]
+            span = right_end - left_start
+            if span <= 0:
+                return
+            m = min(max(ms, left_start), right_end)
+            total_cs = max(0, int(self.units[i - 1].get("dur", 0))
+                           + int(self.units[i].get("dur", 0)))
+            left_cs = min(total_cs, max(0, int(round(
+                (m - left_start) / span * total_cs))))
+            right_cs = total_cs - left_cs
+            if (int(self.units[i - 1].get("dur", 0)) != left_cs
+                    or int(self.units[i].get("dur", 0)) != right_cs):
+                self._drag_changed = True
+                self.units[i - 1]["dur"] = int(left_cs)
+                self.units[i]["dur"] = int(right_cs)
+                self.dividerDraft.emit(i, int(left_cs), int(right_cs))
+
     def cancel_drag(self) -> bool:
         """拖拽过程中按 Esc/右键取消：恢复原边界或音节，不提交。"""
+        self._set_edge_scroll_dir(0)
         if self._line_drag is not None:
             snap = self._line_drag_snapshot
             self._line_drag = None
@@ -1037,6 +1202,7 @@ class RealWaveform(QFrame):
         self.hoverChanged.emit(False)
         self.hover_ms = None
         if self._line_drag is None and not self._drag_group:
+            self._set_edge_scroll_dir(0)
             self.setCursor(Qt.ArrowCursor)
         self.update()
         super().leaveEvent(event)
@@ -1047,100 +1213,28 @@ class RealWaveform(QFrame):
         ms = self._ms(x, wave.left(), wave.width())
         self.hover_ms = ms
         if self._line_drag is not None:
-            snap = self._line_drag_snapshot
-            if not snap:
-                return
-            units = snap.get("units") or []
-            snap_start = int(snap.get("start", self.line_start))
-            snap_end = int(snap.get("end", self.line_end))
-            gpos = event.globalPosition().toPoint()
-            mods = event.modifiers()
-            if self._line_drag == "start":
-                if self.mode == "line":
-                    max_start = max(0, snap_end - 100)
-                elif units:
-                    max_start = snap_start + max(0, int(units[0].get("dur", 0))) * 10
-                else:
-                    max_start = snap_end
-                snapped, did_snap = self._snap_boundary("start", ms, mods, gpos)
-                if did_snap and 0 <= snapped <= max_start:
-                    new_start = snapped
-                else:
-                    if did_snap:
-                        self._clear_snap_flash()
-                    new_start = max(0, min(ms, max_start))
-                new_end = snap_end
-            else:
-                if self.mode == "line":
-                    min_end = snap_start + 100
-                elif units:
-                    min_end = snap_start + sum(
-                        max(0, int(u.get("dur", 0))) for u in units[:-1]) * 10
-                else:
-                    min_end = snap_start
-                max_end = max(min_end, int(self.duration_ms or snap_end))
-                snapped, did_snap = self._snap_boundary("end", ms, mods, gpos)
-                if did_snap and min_end <= snapped <= max_end:
-                    new_end = snapped
-                else:
-                    if did_snap:
-                        self._clear_snap_flash()
-                    new_end = max(min_end, min(ms, max_end))
-                new_start = snap_start
-
-            if new_start != self.line_start or new_end != self.line_end:
-                self._drag_changed = True
-                self.line_start = new_start
-                self.line_end = new_end
-                self.lineBoundaryDragged.emit(self._line_drag,
-                                              self.line_start, self.line_end)
+            self._last_drag_x = x
+            self._last_drag_mods = event.modifiers()
+            self._last_drag_gpos = event.globalPosition()
+            self._apply_line_drag_step(ms, self._last_drag_mods, self._last_drag_gpos.toPoint())
+            self._update_edge_scroll_from_x(x, wave)
             self.setCursor(Qt.SizeHorCursor)
             self.update()
             return
 
         if self._drag_group:
-            if self._drag_divider is None:
-                delta = ms - self._drag_press_ms
-                if delta < 0:
-                    candidates = [idx for idx in self._drag_group
-                                  if 0 < idx < len(self.units)
-                                  and int(self.units[idx - 1].get("dur", 0)) > 0]
-                    self._drag_divider = (min(candidates) if candidates
-                                          else min(self._drag_group))
-                elif delta > 0:
-                    candidates = [idx for idx in self._drag_group
-                                  if 0 < idx < len(self.units)
-                                  and int(self.units[idx].get("dur", 0)) > 0]
-                    self._drag_divider = (max(candidates) if candidates
-                                          else max(self._drag_group))
-                else:
-                    self.setCursor(Qt.SizeHorCursor)
-                    self.update()
-                    return
-            intervals = self._unit_intervals()
-            i = self._drag_divider
-            if 0 < i < len(intervals):
-                left_start = intervals[i - 1][0]
-                right_end = intervals[i][1]
-                span = right_end - left_start
-                if span <= 0:
-                    return
-                m = min(max(ms, left_start), right_end)
-                total_cs = max(0, int(self.units[i - 1].get("dur", 0))
-                               + int(self.units[i].get("dur", 0)))
-                left_cs = min(total_cs, max(0, int(round(
-                    (m - left_start) / span * total_cs))))
-                right_cs = total_cs - left_cs
-                if (int(self.units[i - 1].get("dur", 0)) != left_cs
-                        or int(self.units[i].get("dur", 0)) != right_cs):
-                    self._drag_changed = True
-                    self.units[i - 1]["dur"] = int(left_cs)
-                    self.units[i]["dur"] = int(right_cs)
-                    self.dividerDraft.emit(i, int(left_cs), int(right_cs))
-                    self.update()
+            self._last_drag_x = x
+            self._last_drag_mods = event.modifiers()
+            self._last_drag_gpos = event.globalPosition()
+            self._apply_divider_drag_step(ms)
+            self._update_edge_scroll_from_x(x, wave)
+            self.setCursor(Qt.SizeHorCursor)
+            self.update()
             return
 
-        if self._line_edge_at(x) is not None:
+        allow_edge = (self.mode == "line"
+                      or bool(event.modifiers() & Qt.ControlModifier))
+        if allow_edge and self._line_edge_at(x) is not None:
             self.setCursor(Qt.SizeHorCursor)
         elif self.mode == "karaoke" and self._divider_group_at(x):
             self.setCursor(Qt.SizeHorCursor)
@@ -1160,7 +1254,9 @@ class RealWaveform(QFrame):
         wave = self._wave()
         x = event.position().x()
         ms = self._ms(x, wave.left(), wave.width())
-        edge = self._line_edge_at(x)
+        allow_edge = (self.mode == "line"
+                      or bool(event.modifiers() & Qt.ControlModifier))
+        edge = self._line_edge_at(x) if allow_edge else None
         if event.button() == Qt.LeftButton and edge:
             self._line_drag = edge
             self._drag_changed = False
@@ -1212,6 +1308,7 @@ class RealWaveform(QFrame):
                 self.update()
 
     def mouseReleaseEvent(self, event):  # noqa: N802
+        self._set_edge_scroll_dir(0)
         if self._line_drag is not None:
             which = self._line_drag
             changed = self._drag_changed

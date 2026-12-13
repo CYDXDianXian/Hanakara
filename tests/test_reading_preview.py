@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -85,8 +86,19 @@ class RubyPreviewAlignTests(unittest.TestCase):
 class ReadingPageAlignWiringTests(unittest.TestCase):
     def setUp(self):
         _app()
+        from core import settings
+        self._tmp = tempfile.TemporaryDirectory()
+        self._patch = mock.patch.object(
+            settings, "SETTINGS_PATH", Path(self._tmp.name) / "settings.json"
+        )
+        self._patch.start()
         from ui.reading_page import ReadingPage
         self.page = ReadingPage()
+
+    def tearDown(self):
+        self.page.close()
+        self._patch.stop()
+        self._tmp.cleanup()
 
     def test_align_segment_only_visible_in_preview(self):
         self.assertTrue(self.page.align_seg.isHidden())

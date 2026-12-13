@@ -2,7 +2,7 @@
 
 面向日语歌曲的 Windows 桌面卡拉 OK 工作台：导入歌词和视频，完成注音、自动打轴、逐音校对、模板渲染和视频导出。工程、音频和设置都保存在本机，不上传服务器。
 
-> 当前版本：**v0.0.2**<br>
+> 当前版本：**v0.0.3**<br>
 > 平台：Windows 10 / 11 x64<br>
 > 许可证：MIT（第三方组件另有许可，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）
 
@@ -12,20 +12,22 @@
 
 | 步骤 | 能力 |
 |---|---|
-| ① 导入歌词 | 单语 / 双语、原词 / 翻译 / 合成、多页歌词、LRC 时间戳、繁简转换 |
+| ① 导入歌词 | 本地 / 在线切换内嵌搜词（`chenmozhijin/LDDC` 内核 + 内置 QQ / 网易云 / 酷狗 / LRCLIB，支持逐字 YRC / 增强 LRC 并自动回填原词、翻译与逐字轴）、单语 / 双语、多页歌词、LRC 时间戳、繁简转换 |
 | ② 注音 | 内置 JMdict 轻量词表；可下载完整词表；可选 OpenAI 兼容接口在线注音；逐行校验与本地回退；预渲染审查（靠左 / 居中 / 靠右对齐） |
 | ③ 自动打轴 | MiliKara / FA-Kara 双引擎；LRC 软锚点；人声分离或导入现成人声；问题音节预览 |
-| ④ 编辑时轴 | 波形 / 频谱、逐音 `\k`、试听、拖动与快捷键；对齐结果可人工校对；Aegisub 式播放控制与工具栏偏好记忆 |
+| ④ 编辑时轴 | 波形 / 频谱、指数 ±30 dB 垂直缩放（`0.03×–32×`）、逐音 `\k` 接入在线逐字轴、轨道样式绑定字体预览、试听、拖动与快捷键；Aegisub 式播放控制与工具栏偏好记忆 |
 | ⑤ 应用模板 | Aegisub Karaoke Templater 双层模板、多页轨道样式绑定、Intro 倒计时、演唱者卡上色、实时渲染预览 |
 | ⑥ 压制导出 | NVENC / AMD AMF / CPU 三引擎 + ffmpeg 烧字幕，一次输出「原唱 / 伴奏」两个 mkv，支持标签快捷命名 |
 
-全局设置（标题栏「设置」）：常规与硬件、轨道与样式绑定、模板默认参数、压制与标签、样式库管理；演唱者库、样式库分类与 GPU 选择都在这里统一管理。
+全局设置（标题栏「设置」）：常规与硬件、轨道与样式绑定、模板默认参数、压制与标签、歌词搜索（LDDC）、样式库管理；演唱者库、样式库分类与 GPU 选择都在这里统一管理。
 
 界面视觉参考 Xiaomi HyperOS / Miuix：浅灰底、白色大圆角卡片、手绘线性图标与自绘控件。
 
 ## 更新日志
 
-v0.0.2（2026-12-13）：全局设置中心、AMD AMF / CPU 编码、多页轨道样式绑定、演唱者库、样式库分类、Miuix 弹窗统一、注音预渲染对齐等。完整记录见 [CHANGELOG.md](CHANGELOG.md)。
+v0.0.3（2026-12-14）：内嵌 LDDC/多源在线搜词与逐字工作流、Aegisub 平移时轴（Shift Times）、演唱者显示卡与音乐播放器模式、`furigana_offset` 联动、默认保留此音轨、视频预览去黑边与即点即播、Miuix `15px` 圆角统一与模式切换零位移。完整记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+v0.0.2（2026-12-13）：全局设置中心、AMD AMF / CPU 编码、多页轨道样式绑定、演唱者库、样式库分类、Miuix 弹窗统一、注音预渲染对齐等。
 
 ## 环境要求
 
@@ -39,6 +41,7 @@ v0.0.2（2026-12-13）：全局设置中心、AMD AMF / CPU 编码、多页轨�
 
 | 功能 | 需要 | 是否随仓库 |
 |---|---|---|
+| ① 在线歌词搜索（可选强化） | [chenmozhijin/LDDC](https://github.com/chenmozhijin/LDDC)（可在设置指定本地目录；未安装时自动启用内置 QQ / 网易云 / 酷狗 / LRCLIB 多源检索） | 否 |
 | ③ 自动打轴（MiliKara）、人声分离 | [MiliKara v1.3+ 便携包](https://github.com/BilyHurington/MiliKara) | 否 |
 | ③ 自动打轴（FA-Kara） | 外部 Python 3.10+，安装 torch / torchaudio / janome / nltk / pyphen / pykakasi / pypinyin / librosa | 源码已内置，依赖需自行安装 |
 | ⑤ 应用模板 | [aegisub-cli](https://github.com/Myaamori/aegisub-cli) + 已内置的 automation 脚本 | aegisub-cli 否；automation 是 |
@@ -126,7 +129,7 @@ Hanakara/
 - MiliKara 的对齐模型和 MMS_FA 模型均为**非商业**许可，使用前请确认用途。
 - FA-Kara 引擎需要 ② 注音完整，否则会拒绝运行。
 - ⑤ / ⑥ 依赖外部工具，缺失时页面会显示未就绪。
-- 当前版本为 v0.0.2，接口和工程格式仍可能变化。
+- 当前版本为 v0.0.3，接口和工程格式仍可能变化。
 
 ## 第三方与许可
 

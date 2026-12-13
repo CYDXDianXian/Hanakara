@@ -15,6 +15,8 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QWidget
 
+from core import settings
+
 from .fonts import ass_font_base
 
 TEXT = QColor("#20242B")
@@ -87,6 +89,11 @@ class RubyLyricsView(QWidget):
         self.setMouseTracking(True)
         self.setMinimumHeight(120)
         self._font_px = 18
+        try:
+            self._furigana_offset = int(
+                settings.load_template_defaults().get("furigana_offset", 18))
+        except Exception:  # noqa: BLE001
+            self._furigana_offset = 18
         self._style_base_name = ""
         self._style_furi_name = ""
         self._style_bold = False
@@ -192,6 +199,25 @@ class RubyLyricsView(QWidget):
     def font_size(self) -> int:
         return self._font_px
 
+    def set_furigana_offset(self, offset: int) -> None:
+        offset = max(-30, min(40, int(offset)))
+        if offset == self._furigana_offset:
+            return
+        self._furigana_offset = offset
+        self._relayout()
+        self.update()
+
+    def furigana_offset(self) -> int:
+        return self._furigana_offset
+
+    def _ruby_gap_px(self) -> float:
+        if not self._show_furigana:
+            return 0.0
+        furi_h = self._furi_fm.height()
+        base_gap = 2.0 * (self._font_px / 18.0)
+        shift = (self._furigana_offset - 18) * (self._font_px / 22.0)
+        return max(-furi_h * 0.65, base_gap - shift)
+
     # ------------------------------------------------------------ 模型
     def set_model(self, rows: list[dict], colors: dict[str, QColor],
                   default_color: QColor) -> None:
@@ -290,7 +316,9 @@ class RubyLyricsView(QWidget):
         right = 12.0
         furi_h = self._furi_fm.height() if self._show_furigana else 0.0
         base_h = self._base_fm.height()
-        line_h = furi_h + base_h + (7.0 if self._show_furigana else 6.0)
+        ruby_gap = self._ruby_gap_px()
+        furi_span = max(furi_h * 0.35, furi_h + ruby_gap) if self._show_furigana else 0.0
+        line_h = furi_span + base_h + 6.0
         y = float(self.PAD_Y)
         self._line_rects = {}
         self._check_rects = {}
@@ -319,7 +347,7 @@ class RubyLyricsView(QWidget):
                 rect = QRectF(x, sub_y, item_w, line_h)
                 visual["rect"] = rect
                 visual["line_top"] = sub_y
-                visual["base_top"] = sub_y + furi_h + (1.0 if self._show_furigana else 0.0)
+                visual["base_top"] = sub_y + furi_span
                 visual["base_x"] = x + (item_w - base_w) / 2.0
                 visual["base_w"] = base_w
                 visual["furi_x"] = x + (item_w - furi_w) / 2.0

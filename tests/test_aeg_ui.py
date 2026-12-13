@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 
 try:
     from PySide6.QtCore import QEvent, QPointF, Qt
-    from PySide6.QtGui import QColor, QKeyEvent
+    from PySide6.QtGui import QColor, QEnterEvent, QKeyEvent, QMouseEvent
     from PySide6.QtWidgets import QApplication, QWidget
     HAS_PYSIDE6 = True
 except Exception:  # noqa: BLE001
@@ -362,6 +362,50 @@ class TimingWidgetsUITests(unittest.TestCase):
         self.assertFalse(page.wave.show_playhead)
         page.shutdown(final=True)
 
+    def test_timing_preview_applies_track_bound_style_font(self) -> None:
+        from core import assfile, projects, settings
+        from ui.timing_editor import TimingPage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "settings.json"
+            tpl = root / "custom.ass"
+            doc = assfile.AssFile()
+            doc.styles = [
+                assfile.Style({"Name": "S_Main", "Fontname": "Times New Roman", "Fontsize": "60", "Bold": "-1", "Italic": "0"}),
+                assfile.Style({"Name": "S_Duet", "Fontname": "Consolas", "Fontsize": "52", "Bold": "0", "Italic": "-1"}),
+            ]
+            assfile.save(doc, tpl)
+            with mock.patch.object(projects, "PROJECTS", root), \
+                    mock.patch.object(settings, "SETTINGS_PATH", cfg):
+                data = settings.load()
+                data["track_bindings"]["主词"]["styles"] = ["S_Main"]
+                data["track_bindings"]["对唱"]["styles"] = ["S_Duet"]
+                settings.save(data)
+
+                page = TimingPage()
+                project = {
+                    "id": "font_test",
+                    "template": {"path": str(tpl)},
+                    "lyrics": {"pages": [
+                        {"name": "主词", "original": "[00:01.00]あいう"},
+                        {"name": "对唱", "original": "[00:03.00]かきく"},
+                    ]},
+                    "artifacts": {},
+                    "stages": {"align": {"status": "pending"}},
+                }
+                page.set_project(project, reload=True)
+                page._apply_pending_refresh()
+                self.assertEqual(page.preview.body_font.family(), "Times New Roman")
+                self.assertEqual(page.preview.ruby_font.family(), "Times New Roman")
+                self.assertTrue(page.preview.body_font.bold())
+
+                page._on_page_changed("对唱")
+                self.assertEqual(page.preview.body_font.family(), "Consolas")
+                self.assertEqual(page.preview.ruby_font.family(), "Consolas")
+                self.assertTrue(page.preview.body_font.italic())
+                page.shutdown(final=True)
+
 
 @unittest.skipUnless(HAS_PYSIDE6, "PySide6 未安装，跳过 UI 离屏回归测试")
 class StyleAndColorUITests(unittest.TestCase):
@@ -427,7 +471,7 @@ class StyleAndColorUITests(unittest.TestCase):
                     mock.patch.object(settings, "detect_gpus", return_value=[{"id": "0", "name": "Test GPU"}]):
                 dlg = SettingsDialog()
                 self.assertTrue(bool(dlg.windowFlags() & Qt.FramelessWindowHint))
-                self.assertEqual(len(dlg.nav_items), 5)
+                self.assertEqual(len(dlg.nav_items), 6)
 
                 # Page 0: 常规与硬件（验证容器不泄漏透明样式，且 Combo 使用 Miuix 悬浮弹窗）
                 for sb in dlg.findChildren(QWidget, "SettingsScrollBody"):
@@ -466,9 +510,18 @@ class StyleAndColorUITests(unittest.TestCase):
                 last_item = dlg.tag_list.item(dlg.tag_list.count() - 1)
                 last_item.setCheckState(Qt.Checked)
 
-                # Page 4: 样式库管理
+                # Page 4: 歌词搜索
                 dlg.set_section(4)
                 self.assertEqual(dlg.stack.currentIndex(), 4)
+                dlg._set_combo_data(dlg.cmb_ls_engine, "builtin")
+                dlg.chk_ls_sources["kg"].setChecked(False)
+                dlg._set_combo_data(dlg.cmb_ls_default_src, "ne")
+                dlg.spin_ls_limit.setValue(15)
+                dlg.chk_ls_to_simp.setChecked(True)
+
+                # Page 5: 样式库管理
+                dlg.set_section(5)
+                self.assertEqual(dlg.stack.currentIndex(), 5)
                 dlg._on_category_changed("主歌词")
                 shown_main = [dlg.lib_list.item(i).text()
                               for i in range(dlg.lib_list.count())]
@@ -487,6 +540,11 @@ class StyleAndColorUITests(unittest.TestCase):
                 self.assertIn("4K", reloaded["export_tags"])
                 self.assertIn("4K", reloaded["default_export_tags"])
                 self.assertEqual(reloaded["template_defaults"]["advance"], 2500)
+                self.assertEqual(reloaded["lyric_search"]["engine"], "builtin")
+                self.assertEqual(reloaded["lyric_search"]["default_source"], "ne")
+                self.assertEqual(reloaded["lyric_search"]["limit"], 15)
+                self.assertTrue(reloaded["lyric_search"]["trans_to_simplified"])
+                self.assertNotIn("kg", reloaded["lyric_search"]["sources"])
                 rule = settings.resolve_track_binding("伴唱", 3)
                 self.assertEqual(rule["mode"], "single")
                 self.assertEqual(rule["styles"], ["和声"])
@@ -734,6 +792,577 @@ class StyleAndColorUITests(unittest.TestCase):
             for m in re.finditer(r"\b(QComboBox|QFontComboBox)\s*\(", text):
                 raw_hits.append(f"{path.name}:{m.group(1)}")
         self.assertEqual(raw_hits, [])
+
+    def test_lyric_editor_online_search_dialog_and_import(self) -> None:
+        from core import lyric_search, settings
+        from ui.lyric_editor import LyricEditorPage
+        from ui.lyric_search_dialog import LyricSearchDialog
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "settings.json"
+            with mock.patch.object(settings, "SETTINGS_PATH", cfg):
+                editor = LyricEditorPage()
+                self.assertEqual(editor.source_switch.current(), "本地")
+                self.assertEqual(editor.content_stack.currentIndex(), 0)
+                editor.set_search_hint("夏宿り", "大神ミオ")
+                self.assertEqual(editor._default_search_query, "夏宿り 大神ミオ")
+                self.assertEqual(editor.online_panel.query_edit.text(), "夏宿り 大神ミオ")
+
+                editor.source_switch.set_current("在线", emit=True)
+                self.assertEqual(editor.content_stack.currentIndex(), 1)
+                self.assertTrue(editor.local_tools.isHidden())
+
+                fake_item = lyric_search.SearchResult(
+                    "ne", "42", "夏宿り", "大神ミオ", "Album", 210000,
+                )
+                fake_payload = lyric_search.LyricPayload(
+                    original="[00:01.00]薄紅が降った跡\n[00:03.00]萌黄の山",
+                    translation="[00:01.00]淡红飘落的痕迹\n[00:03.00]萌黄的山峦",
+                    source="ne",
+                    has_timestamps=True,
+                    verbatim_lines=[
+                        {
+                            "plain": "薄紅が降った跡", "start": 1000, "end": 2000,
+                            "words": [{"text": "薄紅が降った跡", "start": 1000, "dur": 1000}],
+                        },
+                        {
+                            "plain": "萌黄の山", "start": 3000, "end": 4500,
+                            "words": [{"text": "萌黄の山", "start": 3000, "dur": 1500}],
+                        },
+                    ],
+                )
+                panel = editor.online_panel
+                panel._on_search_done(panel._search_token, [fake_item], "builtin")
+                self.assertEqual(panel.result_table.rowCount(), 1)
+                self.assertEqual(panel.result_table.columnCount(), 5)
+                self.assertEqual(panel.result_table.item(0, 0).text(), "夏宿り")
+                self.assertEqual(panel.result_table.item(0, 4).text(), "网易云音乐")
+                panel._on_fetch_done(panel._fetch_token, fake_payload)
+                self.assertIn("逐字", panel.preview_hint.text())
+                self.assertTrue(panel.btn_import_cur.isEnabled())
+                self.assertTrue(panel.btn_import_new.isEnabled())
+
+                # 写入当前页 → 自动写回本地原词/翻译文本框并切回「本地」
+                panel._accept_import("current")
+                orig, trans, suggested = panel.result_payload
+                self.assertEqual(editor.source_switch.current(), "本地")
+                self.assertEqual(editor.content_stack.currentIndex(), 0)
+                self.assertEqual(editor.original_editor.toPlainText(), orig)
+                self.assertEqual(editor.translation_editor.toPlainText(), trans)
+                self.assertEqual(len(editor.pages_data()[0]["verbatim"]), 2)
+                self.assertIn("淡红飘落的痕迹", editor.combined_editor.toPlainText())
+
+                # 也支持新建页写入
+                panel._accept_import("new")
+                self.assertEqual(len(editor.pages), 2)
+                self.assertEqual(editor.pages[1]["name"], suggested)
+                self.assertEqual(editor.pages[1]["original"], orig)
+                self.assertEqual(editor.pages[1]["translation"], trans)
+                self.assertEqual(len(editor.pages_data()[1]["verbatim"]), 2)
+
+                dlg = LyricSearchDialog(initial_query="")
+                self.assertTrue(bool(dlg.windowFlags() & Qt.FramelessWindowHint))
+                dlg.close()
+                editor.close()
+
+    def test_shift_times_dialog_logic_history_and_undo(self) -> None:
+        from core import projects, settings
+        from ui.miuix import MiuixRadioButton, MiuixSpinBox
+        from ui.shift_times_dialog import (
+            ShiftTimesDialog, apply_shift_times, compute_shift_ms,
+            target_line_indices,
+        )
+        from ui.timing_editor import TimingPage
+
+        self.assertEqual(compute_shift_ms("time", "0:00:00.85", 0, "backward"), -850)
+        self.assertEqual(compute_shift_ms("frames", "0:00:00.00", 24, "forward", fps=24.0), 1000)
+        self.assertEqual(target_line_indices(5, [2], "all"), [0, 1, 2, 3, 4])
+        self.assertEqual(target_line_indices(5, [2], "selected"), [2])
+        self.assertEqual(target_line_indices(5, [2], "following"), [2, 3, 4])
+
+        lines = [
+            {"start": 500, "end": 1500, "units": [{"base": "a", "furi": "", "dur": 100}]},
+            {"start": 2000, "end": 3000, "units": [{"base": "b", "furi": "", "dur": 100}]},
+        ]
+        # 仅开始时间提前 200ms -> start 变 300，end 仍 1500，总 dur=120cs
+        changed = apply_shift_times(lines, [0], -200, "start")
+        self.assertEqual(changed, 1)
+        self.assertEqual((lines[0]["start"], lines[0]["end"]), (300, 1500))
+        self.assertEqual(lines[0]["units"][0]["dur"], 120)
+        # 提前超过 0 应夹断为 0
+        apply_shift_times(lines, [0], -1000, "both")
+        self.assertEqual(lines[0]["start"], 0)
+        self.assertEqual(lines[0]["end"], 500)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "settings.json"
+            with mock.patch.object(projects, "PROJECTS", Path(tmp)), \
+                    mock.patch.object(settings, "SETTINGS_PATH", cfg):
+                dlg = ShiftTimesDialog(track_name="主词", selected_rows=[0, 1])
+                self.assertTrue(bool(dlg.windowFlags() & Qt.FramelessWindowHint))
+                self.assertIsInstance(dlg.rb_time, MiuixRadioButton)
+                self.assertIsInstance(dlg.sp_frames, MiuixSpinBox)
+                dlg.ed_time.setText("0:00:00.50")
+                dlg.rb_backward.setChecked(True)
+                dlg.rb_following.setChecked(True)
+                dlg._on_accept()
+                params = dlg.result_params()
+                self.assertIsNotNone(params)
+                self.assertEqual(params["delta_ms"], -500)
+                self.assertEqual(params["affect"], "following")
+                dlg.close()
+
+                dlg2 = ShiftTimesDialog(track_name="主词", selected_rows=[0])
+                self.assertEqual(dlg2.history_list.count(), 1)
+                dlg2._on_history_clicked(dlg2.history_list.item(0))
+                self.assertEqual(dlg2.ed_time.text(), "0:00:00.50")
+                self.assertTrue(dlg2.rb_backward.isChecked())
+                dlg2._clear_history()
+                self.assertEqual(dlg2.history_list.count(), 0)
+                dlg2.close()
+
+                # TimingPage 批量平移与 Ctrl+Z 撤销
+                page = TimingPage()
+                project = {
+                    "id": "shift_ui",
+                    "lyrics": {"pages": [
+                        {"name": "主词", "original": "[00:01.00]あ\n[00:03.00]い"},
+                    ]},
+                    "artifacts": {},
+                    "stages": {"align": {"status": "pending"}},
+                }
+                page.set_project(project, reload=True)
+                page._load_page(0)
+                orig_s0 = int(page.artifact["pages"][0]["lines"][0]["start"])
+                orig_s1 = int(page.artifact["pages"][0]["lines"][1]["start"])
+                page._apply_shift_times_params(
+                    {"affect": "all", "delta_ms": 500, "times": "both"},
+                    selected_rows=[0],
+                )
+                self.assertEqual(page.artifact["pages"][0]["lines"][0]["start"], orig_s0 + 500)
+                self.assertEqual(page.artifact["pages"][0]["lines"][1]["start"], orig_s1 + 500)
+                page._undo_line()
+                self.assertEqual(page.artifact["pages"][0]["lines"][0]["start"], orig_s0)
+                self.assertEqual(page.artifact["pages"][0]["lines"][1]["start"], orig_s1)
+                page.shutdown(final=True)
+
+    def test_split_bar_ctrl_right_click_plain_split_without_hash(self) -> None:
+        from ui.timing_widgets import KaraokeSplitBar
+
+        bar = KaraokeSplitBar(["綺麗|きれい"])
+        bar.set_durations([40])
+        bar.resize(300, 42)
+        gaps = bar._compute_layout()["gaps"]
+        # 找到「綺麗|き / れい」即 gi=4 的分割点坐标
+        gx = next(gx for _si, gi, gx in gaps if gi == 4)
+        pos = QPointF(gx, bar.height() / 2.0)
+
+        ev_ctrl = QMouseEvent(
+            QEvent.MouseButtonPress, pos, pos, Qt.LeftButton,
+            Qt.LeftButton, Qt.ControlModifier,
+        )
+        bar.mousePressEvent(ev_ctrl)
+        self.assertEqual(bar.segments, ["綺麗|き", "れい"])
+
+        # 普通左键切分仍保持自动带 #|；普通右键插入空 K
+        bar2 = KaraokeSplitBar(["綺麗|きれい"])
+        bar2.set_durations([40])
+        bar2.resize(300, 42)
+        gx2 = next(gx for _si, gi, gx in bar2._compute_layout()["gaps"] if gi == 4)
+        pos2 = QPointF(gx2, bar2.height() / 2.0)
+        ev_left = QMouseEvent(
+            QEvent.MouseButtonPress, pos2, pos2, Qt.LeftButton,
+            Qt.LeftButton, Qt.NoModifier,
+        )
+        bar2.mousePressEvent(ev_left)
+        self.assertEqual(bar2.segments, ["綺麗|き", "#|れい"])
+
+        bar3 = KaraokeSplitBar(["綺麗|きれい"])
+        bar3.set_durations([40])
+        bar3.resize(300, 42)
+        gx3 = next(gx for _si, gi, gx in bar3._compute_layout()["gaps"] if gi == 4)
+        pos3 = QPointF(gx3, bar3.height() / 2.0)
+        ev_right = QMouseEvent(
+            QEvent.MouseButtonPress, pos3, pos3, Qt.RightButton,
+            Qt.RightButton, Qt.NoModifier,
+        )
+        bar3.mousePressEvent(ev_right)
+        self.assertEqual(bar3.segments, ["綺麗|き", "#|", "#|れい"])
+
+    def test_waveform_karaoke_ctrl_edge_and_spectrum_bounds(self) -> None:
+        from ui.timing_waveform import RealWaveform
+
+        w = RealWaveform()
+        w.resize(600, 200)
+        w.set_pcm(array("h", [800, -800] * 48000), 48000)
+        units = [{"base": "あ", "furi": "", "dur": 50},
+                 {"base": "い", "furi": "", "dur": 50}]
+        w.mode = "karaoke"
+        w.karaoke_mode = True
+        w.set_line_context(
+            {"start": 100, "end": 400},
+            {"start": 1600, "end": 1900},
+            [(100, 400), (1600, 1900)],
+        )
+        w.set_timing(0, 2000, 500, 1500, units, 500)
+
+        wave = w._wave()
+        sx = w._x(500, wave.left(), wave.width())
+        pos = QPointF(sx, wave.center().y())
+
+        # Karaoke 模式下普通左键点首尾边界不触发 _line_drag，避免与 \k 拖拽冲突
+        ev_plain = QMouseEvent(
+            QEvent.MouseButtonPress, pos, pos, Qt.LeftButton,
+            Qt.LeftButton, Qt.NoModifier,
+        )
+        w.mousePressEvent(ev_plain)
+        self.assertIsNone(w._line_drag)
+
+        # Karaoke 模式下按住 Ctrl+左键才允许拖拽行开始/结束边界
+        ev_ctrl = QMouseEvent(
+            QEvent.MouseButtonPress, pos, pos, Qt.LeftButton,
+            Qt.LeftButton, Qt.ControlModifier,
+        )
+        w.mousePressEvent(ev_ctrl)
+        self.assertEqual(w._line_drag, "start")
+        w.cancel_drag()
+
+        # 频谱图下渲染其它行时间边界不报错且产出有效图像
+        w.set_spectrum(True)
+        pm = w.grab()
+        self.assertFalse(pm.isNull())
+
+    def test_timing_page_non_auto_commit_keeps_draft_and_line_auto_scroll(self) -> None:
+        from core import projects, settings
+        from ui.timing_editor import TimingPage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(projects, "PROJECTS", Path(tmp)), \
+                    mock.patch.object(settings, "SETTINGS_PATH", Path(tmp) / "settings.json"):
+                page = TimingPage()
+                autosaves: list[dict] = []
+                page.autosaveRequested.connect(autosaves.append)
+                project = {
+                    "id": "draft_scroll_ui",
+                    "lyrics": {"pages": [
+                        {"name": "主词", "original": "[00:02.00]あいう\n[00:10.00]かきく"},
+                    ]},
+                    "artifacts": {},
+                    "stages": {"align": {"status": "pending"}},
+                }
+                page.set_project(project, reload=True)
+                page._load_page(0)
+                page.wave.duration_ms = 30000
+                line0 = page.current_line()
+                orig_start = int(line0["start"])
+                orig_end = int(line0["end"])
+
+                # 1. 关闭自动提交（btn_auto=False）：改时间/边界/分界线不得直接覆写 line["start"]/["end"]
+                page.btn_auto.setChecked(False)
+                page.wave.mode = "line"
+                page.wave.karaoke_mode = False
+                autosaves.clear()
+
+                page._on_line_start_picked(orig_start - 300)
+                self.assertEqual(int(line0["start"]), orig_start)
+                self.assertEqual(int(line0["end"]), orig_end)
+                self.assertEqual(page._draft_start, orig_start - 300)
+                self.assertEqual(len(autosaves), 0)
+
+                page._on_line_boundary_started("end")
+                page._on_line_boundary_committed("end", orig_start - 300, orig_end + 400)
+                self.assertEqual(int(line0["start"]), orig_start)
+                self.assertEqual(int(line0["end"]), orig_end)
+                self.assertEqual(page._draft_end, orig_end + 400)
+                self.assertEqual(len(autosaves), 0)
+
+                # 撤销草稿应恢复原时间
+                page._cancel_draft()
+                self.assertIsNone(page._draft_start)
+                self.assertIsNone(page._draft_end)
+                self.assertEqual(page.wave.line_start, orig_start)
+
+                # 分界线拖拽在非自动提交模式下同样保留为草稿，直至 _commit 才真正覆写
+                page.wave.mode = "karaoke"
+                page.wave.karaoke_mode = True
+                orig_dur0 = int(page.draft_units[0]["dur"])
+                page.draft_units[0]["dur"] = orig_dur0 + 20
+                page._on_divider_finished()
+                self.assertEqual(int(line0["end"]), orig_end)
+                self.assertEqual(len(autosaves), 0)
+
+                # 手动点击 ✓ (_commit) 后正式提交覆写
+                page._commit(manual=True)
+                self.assertEqual(int(line0["end"]), orig_end + 200)
+                self.assertGreater(len(autosaves), 0)
+
+                # 2. 行模式开启「自动滚动到所选行」后，拖拽边界结束应居中对齐到更新后的选区
+                page.wave.mode = "line"
+                page.wave.karaoke_mode = False
+                page.btn_auto.setChecked(True)
+                page.btn_auto_scroll.setChecked(True)
+                page.wave.view_start = 15000
+                page.wave.view_end = 18000
+                page._on_line_boundary_started("end")
+                page._on_line_boundary_committed("end", orig_start, orig_start + 3000)
+                mid = (line0["start"] + line0["end"]) / 2.0
+                self.assertLessEqual(page.wave.view_start, mid)
+                self.assertGreaterEqual(page.wave.view_end, mid)
+                page.shutdown(final=True)
+
+    def test_waveform_drag_edge_scroll_hzoom_range_and_sub_bar_stack(self) -> None:
+        from core import projects, settings
+        from ui.timing_editor import TimingPage, hzoom_span, span_to_hzoom
+        from ui.timing_waveform import RealWaveform
+
+        # 1. 水平缩放指数跨度：0 -> 大概览（120s），50 -> ~4.9s，100 -> 200ms
+        max_sp = hzoom_span(0, 3000, 180000)
+        mid_sp = hzoom_span(50, 3000, 180000)
+        min_sp = hzoom_span(100, 3000, 180000)
+        self.assertAlmostEqual(max_sp, 120000.0, delta=1.0)
+        self.assertAlmostEqual(min_sp, 200.0, delta=1.0)
+        self.assertGreater(max_sp / min_sp, 500.0)
+        self.assertEqual(span_to_hzoom(mid_sp, 3000, 180000), 50)
+
+        # 2. 拖拽到波形右侧边缘时自动向后滚动视口并延长边界
+        w = RealWaveform()
+        w.resize(600, 200)
+        w.duration_ms = 20000
+        w.mode = "line"
+        w.karaoke_mode = False
+        w.set_timing(0, 2000, 500, 1980, [], 500)
+        wave = w._wave()
+        ex = w._x(1980, wave.left(), wave.width())
+        w.mousePressEvent(QMouseEvent(
+            QEvent.MouseButtonPress, QPointF(ex, wave.center().y()),
+            QPointF(ex, wave.center().y()),
+            Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+        ))
+        self.assertEqual(w._line_drag, "end")
+        right_edge_x = wave.right() - 4.0
+        w.mouseMoveEvent(QMouseEvent(
+            QEvent.MouseMove, QPointF(right_edge_x, wave.center().y()),
+            QPointF(right_edge_x, wave.center().y()),
+            Qt.NoButton, Qt.LeftButton, Qt.NoModifier,
+        ))
+        self.assertEqual(w._edge_scroll_dir, 1)
+        prev_view_end = w.view_end
+        w._on_edge_scroll_tick()
+        self.assertGreater(w.view_end, prev_view_end)
+        self.assertGreater(w.line_end, prev_view_end)
+        w.cancel_drag()
+        self.assertEqual(w._edge_scroll_dir, 0)
+
+        # 3. 行模式 / Karaoke 模式切换时第 2 行固定 47px（无高度拉伸），平移时轴位于行模式工具栏
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(projects, "PROJECTS", Path(tmp)), \
+                    mock.patch.object(settings, "SETTINGS_PATH", Path(tmp) / "settings.json"):
+                page = TimingPage()
+                self.assertEqual(page.sub_bar_stack.height(), 47)
+                self.assertEqual(page.sub_bar_stack.currentIndex(), 0)
+                page._on_mode_changed("行模式")
+                self.assertEqual(page.sub_bar_stack.currentIndex(), 1)
+                self.assertEqual(page.sub_bar_stack.height(), 47)
+                self.assertIs(page.btn_shift_times.parentWidget(), page.line_tools_container)
+                page._on_mode_changed("Karaoke")
+                self.assertEqual(page.sub_bar_stack.currentIndex(), 0)
+                self.assertEqual(page.sub_bar_stack.height(), 47)
+                page.shutdown(final=True)
+
+    def test_template_page_reuses_segmented_and_readable_fonts(self) -> None:
+        from core import projects, settings
+        from ui.template_page import MODE_SINGERS, TemplatePage
+        from ui.widgets import Segmented
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(projects, "PROJECTS", Path(tmp)), \
+                    mock.patch.object(settings, "SETTINGS_PATH", Path(tmp) / "settings.json"):
+                tp = TemplatePage()
+                self.assertIsInstance(tp.track_bar, Segmented)
+                self.assertIsInstance(tp.lang_bar, Segmented)
+                self.assertIsInstance(tp.mode_bar, Segmented)
+                tp.track_bar.set_items(["主词", "和声"], "和声")
+                self.assertEqual(tp.track_bar.current(), "和声")
+                self.assertTrue(tp.track_bar.set_current("主词"))
+                from PySide6.QtWidgets import QHeaderView
+                hdr = tp.lines_table.horizontalHeader()
+                for col in range(5):
+                    self.assertEqual(hdr.sectionResizeMode(col), QHeaderView.ResizeToContents)
+                self.assertEqual(hdr.sectionResizeMode(5), QHeaderView.Stretch)
+                self.assertFalse(hasattr(tp, "info_line"))
+                tp._set_mode(MODE_SINGERS)
+                self.assertEqual(tp.mode_bar.current(), "演唱者标注模式")
+                tp.close()
+
+    def test_font_stack_rounded_rect_hover_anim_and_overlay_panel(self) -> None:
+        from core import projects, settings
+        from ui import theme
+        from ui.auto_align_page import AutoAlignPage
+        from ui.template_page import TemplatePage
+        from ui.widgets import PillButton, Segmented
+
+        self.assertEqual(theme.FONT_STACK[0], "Microsoft YaHei UI")
+
+        seg = Segmented(["A", "B"], "A")
+        seg.resize(160, 32)
+        btn_b = seg.button("B")
+        seg.eventFilter(btn_b, QEvent(QEvent.Enter))
+        self.assertIs(seg._hovered_btn, btn_b)
+        self.assertGreater(seg._hover_alpha, 0.5)
+        self.assertFalse(seg.grab().isNull())
+
+        pb = PillButton("测试", "secondary")
+        pb.resize(100, 34)
+        pb.enterEvent(QEnterEvent(QPointF(10, 10), QPointF(10, 10), QPointF(10, 10)))
+        self.assertGreater(pb._hover_t, 0.5)
+        self.assertFalse(pb.grab().isNull())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(projects, "PROJECTS", Path(tmp)), \
+                    mock.patch.object(settings, "SETTINGS_PATH", Path(tmp) / "settings.json"):
+                ap = AutoAlignPage()
+                self.assertIsInstance(ap.engine_seg, Segmented)
+                self.assertIsInstance(ap.page_bar, Segmented)
+                self.assertIsInstance(ap.log_seg, Segmented)
+                ap.close()
+
+                tp = TemplatePage()
+                project = {
+                    "id": "ov_ui",
+                    "title": "Last|<ラスト-resort|<リゾート",
+                    "artist": "天音かなた",
+                    "singers": [{"name": "大神ミオ", "aliases": ["大神澪"]}],
+                    "lyrics": {"pages": [{"name": "主词", "original": "[00:01.00]あ"}]},
+                    "artifacts": {
+                        "align": {
+                            "pages": [{
+                                "name": "主词",
+                                "lines": [{
+                                    "start": 1000, "end": 4000, "actor": "大神澪",
+                                    "units": [{"base": "あ", "furi": "", "dur": 300}],
+                                }],
+                            }],
+                        },
+                    },
+                    "stages": {"align": {"status": "done"}},
+                }
+                from PySide6.QtWidgets import QHeaderView
+                from ui.reading_page import RubyPreview
+                from ui.timing_editor import TimingPage
+
+                tp.set_project(project)
+                tp._fill_singer_card_from_project()
+                self.assertEqual(tp.singer_card_edit.text(), "大神澪=大神ミオ")
+                # 仅 1 位演唱者时演唱者显示卡不可启用
+                self.assertFalse(tp.chk_singer_card.isEnabled())
+                self.assertFalse(tp._params()["extras"]["singer_card"]["enabled"])
+
+                # 填入 2 位演唱者后启用演唱者显示卡
+                tp.singer_card_edit.setText("大神澪=大神ミオ, 白上吹雪=白上フブキ")
+                self.assertTrue(tp.chk_singer_card.isEnabled())
+                tp.chk_singer_card.setChecked(True)
+                tp.chk_music_player.setChecked(True)
+                tp.player_album_edit.setText("Trigger")
+                tp.player_actor_edit.setText("天音彼方")
+                tp._on_extras_changed()
+                extras = tp._params()["extras"]
+                self.assertTrue(extras["singer_card"]["enabled"])
+                self.assertTrue(extras["music_player"]["enabled"])
+
+                # 验证 furigana_offset 对预渲染假名间距的明显影响（包括 18 -> 40 正向收紧）
+                tp.ruby_view.set_furigana_offset(18)
+                gap_def = tp.ruby_view._ruby_gap_px()
+                tp.ruby_view.set_furigana_offset(40)
+                gap_tight = tp.ruby_view._ruby_gap_px()
+                tp.ruby_view.set_furigana_offset(0)
+                gap_far = tp.ruby_view._ruby_gap_px()
+                self.assertGreater(gap_far - gap_def, 10.0)
+                self.assertGreater(gap_def - gap_tight, 8.0)
+
+                rp = RubyPreview()
+                rp.set_furigana_offset(18)
+                rp_gap_def = rp._ruby_gap()
+                rp.set_furigana_offset(40)
+                rp_gap_tight = rp._ruby_gap()
+                rp.set_furigana_offset(0)
+                rp_gap_far = rp._ruby_gap()
+                self.assertGreater(rp_gap_far - rp_gap_def, 10.0)
+                self.assertGreater(rp_gap_def - rp_gap_tight, 6.0)
+
+                # 验证 SettingsDialog 默认保留此音轨 与 RenderPage 联动、统一圆角 5、无 OverlayBox 与播放器缓存优化
+                from PySide6.QtGui import QImage
+                from PySide6.QtWidgets import QFrame, QSizePolicy
+                from ui import render_player, theme
+                from ui.render_page import RenderPage
+                from ui.settings_dialog import SettingsDialog
+                from ui.widgets import PillButton
+
+                pb = PillButton("测试", "primary")
+                self.assertIsNone(pb._radius)  # 默认走 15
+                self.assertIn("border-radius: 15px;", theme.QSS)
+                self.assertIsNone(tp.findChild(QFrame, "OverlayBox"))
+                self.assertEqual(tp.mode_card.minimumHeight(), 210)
+                self.assertEqual(tp.mode_stack.sizePolicy().verticalPolicy(), QSizePolicy.Ignored)
+
+                # 验证切换 行模式 / 演唱者标注模式 时 mode_card 与视频预览高度不产生位移
+                from PySide6.QtWidgets import QApplication
+                from ui.template_page import MODE_ROWS, MODE_SINGERS
+
+                tp.resize(1280, 760)
+                tp.show()
+                QApplication.processEvents()
+                tp._set_mode(MODE_ROWS)
+                QApplication.processEvents()
+                h_mode_rows = tp.mode_card.height()
+                h_player_rows = tp.player.height()
+                tp._set_mode(MODE_SINGERS)
+                QApplication.processEvents()
+                self.assertEqual(tp.mode_card.height(), h_mode_rows)
+                self.assertEqual(tp.player.height(), h_player_rows)
+                tp._set_mode(MODE_ROWS)
+                QApplication.processEvents()
+                self.assertEqual(tp.mode_card.height(), h_mode_rows)
+                self.assertEqual(tp.player.height(), h_player_rows)
+
+                self.assertEqual(render_player.SEEK_DEBOUNCE_MS, 35)
+                player = tp.player
+                player.ass_path = Path(tmp) / "dummy.ass"
+                player.ass_path.write_text("[Events]\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,a\n", encoding="utf-8")
+                self.assertEqual(player._still_key(1015)[1], 1000)
+                self.assertEqual(player._still_key(1035)[1], 1000)
+                dummy_img = QImage(32, 18, QImage.Format_ARGB32)
+                dummy_img.fill(0xFFFFFFFF)
+                player._cache_still(player._still_key(1000), dummy_img)
+                self.assertIsNotNone(player._nearest_cached_still(1120, max_delta_ms=300))
+
+                dlg = SettingsDialog()
+                self.assertTrue(dlg.chk_def_keep_audio.isChecked())
+                dlg.chk_def_keep_audio.setChecked(False)
+                self.assertFalse(dlg._collect_render_defaults()["keep_audio"])
+                data = settings.load()
+                data["render_defaults"] = dlg._collect_render_defaults()
+                settings.save(data)
+                dlg.close()
+
+                rp_page = RenderPage()
+                self.assertFalse(rp_page.tracks["orig"]["keep"].isChecked())
+                self.assertFalse(rp_page.tracks["inst"]["keep"].isChecked())
+                data["render_defaults"]["keep_audio"] = True
+                settings.save(data)
+                rp_page.on_settings_updated()
+                self.assertTrue(rp_page.tracks["orig"]["keep"].isChecked())
+                self.assertTrue(rp_page.tracks["inst"]["keep"].isChecked())
+                rp_page.close()
+
+                timing_page = TimingPage()
+                t_hdr = timing_page.table.horizontalHeader()
+                for col in range(3):
+                    self.assertEqual(t_hdr.sectionResizeMode(col), QHeaderView.ResizeToContents)
+                self.assertEqual(t_hdr.sectionResizeMode(3), QHeaderView.Stretch)
+                timing_page.close()
+                self.assertEqual(extras["music_player"]["album"], "Trigger")
+                self.assertEqual(project["template_extras"]["music_player"]["actor"], "天音彼方")
+                tp.close()
 
 
 if __name__ == "__main__":

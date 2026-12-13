@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons
+from .fonts import ass_font_base
 from .theme import C
 
 
@@ -195,6 +196,9 @@ class ToolIconButton(QAbstractButton):
             p.drawPolygon(QPolygonF([
                 QPointF(cx + 6, cy - 5), QPointF(cx + 1, cy - 7), QPointF(cx + 4, cy),
             ]))
+        elif self.kind == "shift":
+            self._bracket(p, cx - 5.5, cy, black, left=True)
+            self._arrow(p, cx - 2.5, cx + 6.5, cy, blue)
         else:
             p.setPen(Qt.NoPen)
             p.setBrush(black)
@@ -360,11 +364,12 @@ class KaraokeSplitBar(QWidget):
         return True
 
     @staticmethod
-    def _split_segment_text(seg: str, gi: int) -> tuple[str, str]:
-        """切分单段文本；若切在 base|furi 的注音部分，右段自动补 #| 前缀。"""
+    def _split_segment_text(seg: str, gi: int,
+                            auto_hash: bool = True) -> tuple[str, str]:
+        """切分单段文本；默认切在 base|furi 注音部分时自动补 #| 前缀（auto_hash=False 则不补）。"""
         left, right = seg[:gi], seg[gi:]
         pipe = seg.find("|")
-        if pipe >= 0 and gi > pipe and not right.startswith("#"):
+        if auto_hash and pipe >= 0 and gi > pipe and not right.startswith("#"):
             right = "#|" + right
         return left, right
 
@@ -643,12 +648,13 @@ class KaraokeSplitBar(QWidget):
         self.durations.insert(index, 0)
         self.setToolTip("已插入空 K（默认 0ms），可拖动前后分割线分配时长")
 
-    def _insert_empty_gap(self, si: int, gi: int) -> bool:
+    def _insert_empty_gap(self, si: int, gi: int,
+                          auto_hash: bool = True) -> bool:
         self._ensure_durations()
         seg = self.segments[si]
         if self._is_blank(seg) or not self._gap_allowed(seg, gi):
             return False
-        left, right = self._split_segment_text(seg, gi)
+        left, right = self._split_segment_text(seg, gi, auto_hash=auto_hash)
         dl, dr = self._split_durations(self.durations[si], left, right)
         marker = self._marker_prefix(right)
         self.segments[si:si + 1] = [left, marker, right]
@@ -689,12 +695,12 @@ class KaraokeSplitBar(QWidget):
         self.durations[index:index + 2] = [da + db]
         return True
 
-    def _split_at(self, si: int, gi: int) -> bool:
+    def _split_at(self, si: int, gi: int, auto_hash: bool = True) -> bool:
         self._ensure_durations()
         seg = self.segments[si]
         if self._is_blank(seg) or not self._gap_allowed(seg, gi):
             return False
-        left, right = self._split_segment_text(seg, gi)
+        left, right = self._split_segment_text(seg, gi, auto_hash=auto_hash)
         dl, dr = self._split_durations(self.durations[si], left, right)
         self.segments[si:si + 1] = [left, right]
         self.durations[si:si + 1] = [dl, dr]
@@ -740,7 +746,8 @@ class KaraokeSplitBar(QWidget):
         if hit is not None and hit[0] == "merge":
             changed = self._merge_or_remove(hit[1])
         elif hit is not None and hit[0] == "split":
-            changed = self._split_at(hit[1], hit[2])
+            auto_hash = not bool(event.modifiers() & Qt.ControlModifier)
+            changed = self._split_at(hit[1], hit[2], auto_hash=auto_hash)
         if changed:
             self._hover = None
             self.setCursor(Qt.ArrowCursor)
@@ -799,6 +806,7 @@ class RealPreview(QWidget):
         self._scroll_target = 0.0
         self._block_h = 0.0
         self._layout_dirty = True
+        self._font_key: tuple[str, bool, bool] | None = None
         self.body_font = QFont("Microsoft YaHei UI")
         self.body_font.setPointSize(20)
         self.body_font.setWeight(QFont.Medium)
@@ -809,6 +817,32 @@ class RealPreview(QWidget):
         self._scroll_timer = QTimer(self)
         self._scroll_timer.setInterval(16)
         self._scroll_timer.timeout.connect(self._tick_scroll)
+
+    def set_font_name(self, font_name: str, bold: bool = False,
+                      italic: bool = False) -> None:
+        key = (str(font_name or "").strip(), bool(bold), bool(italic))
+        if key == self._font_key:
+            return
+        self._font_key = key
+        fallback = QFont("Microsoft YaHei UI")
+        body = ass_font_base(key[0], fallback)
+        body.setPointSize(20)
+        if not body.styleName():
+            body.setWeight(QFont.Bold if key[1] else QFont.Medium)
+        body.setItalic(key[2])
+
+        ruby = ass_font_base(key[0], fallback)
+        ruby.setPointSize(11)
+        if not ruby.styleName():
+            ruby.setWeight(QFont.Normal)
+        ruby.setItalic(key[2])
+
+        self.body_font = body
+        self.ruby_font = ruby
+        self._layout_dirty = True
+        self._layout()
+        self._update_scroll_target(reset=True)
+        self.update()
 
     def set_line(self, units: list[dict], start_ms: int,
                  pos_ms: int | None = None) -> None:

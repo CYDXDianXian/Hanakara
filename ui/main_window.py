@@ -84,7 +84,7 @@ class TitleBar(QWidget):
         self.name.setObjectName("AppName")
         lay.addWidget(self.name)
 
-        self.ver = QLabel("v0.0.2")
+        self.ver = QLabel("v0.0.3")
         self.ver.setObjectName("AppVer")
         lay.addWidget(self.ver)
         lay.addStretch(1)
@@ -181,7 +181,7 @@ class MainWindow(QWidget):
         self._build()
         self._wire()
         self._bootstrap()
-        self._note("v0.0.2：Hanakara 桌面版；③ 自动打轴支持 MiliKara / FA-Kara "
+        self._note("v0.0.3：Hanakara 桌面版；③ 自动打轴支持 MiliKara / FA-Kara "
                    "双引擎，在「打轴引擎」标题右侧切换；FA-Kara 需要外部 Python "
                    "（torch / torchaudio）与 MMS_FA 模型")
 
@@ -414,6 +414,7 @@ class MainWindow(QWidget):
         meta = p["meta"]
         pages = _load_pages(p)
         self.edit_page.set_pages(pages)
+        self.edit_page.set_search_hint(meta.get("title", ""), meta.get("artist", ""))
         self.edit_page.set_language_mode(p["lyrics"].get("language_mode", "bilingual"))
         self.reading_page.set_project(p, pages, p["artifacts"].get("reading"))
         self.auto_page.set_project(p)
@@ -862,6 +863,10 @@ class MainWindow(QWidget):
 
         dlg = SettingsDialog(self, initial_tab=initial_tab)
         if dlg.exec():
+            self.edit_page.on_settings_updated()
+            self.reading_page.on_settings_updated()
+            self.auto_page.on_settings_updated()
+            self.align_page.on_settings_updated()
             self.template_page.on_settings_updated()
             self.render_page.on_settings_updated()
             self._note("全局设置已保存")
