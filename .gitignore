@@ -12,9 +12,8 @@ dist_*/
 .mypy_cache/
 .ruff_cache/
 
-# 旧版打包脚本/规格（当前使用 Hanakara.spec）
-KaraWorkbench.spec
-KaraWorkbench_v101.spec
+# PyInstaller 规格文件（由 build.ps1 自动生成，无需入库）
+*.spec
 
 # 本地运行数据（工程、样式库、设置、API Key 等，绝不提交）
 /data/
