@@ -53,99 +53,6 @@ _COLOR_KV_RE = re.compile(
 )
 _ASS_HEX_RE = re.compile(r"H([0-9A-Fa-f]{6,8})", re.IGNORECASE)
 
-KNOWN_SINGER_ALIASES: dict[str, list[str]] = {
-    "时乃空": ["ときのそら", "Tokino Sora", "Sora"],
-    "萝卜子": ["ロボ子さん", "ロボ子", "Robocosan", "Roboco"],
-    "AZKi": ["アズキ"],
-    "樱巫女": ["さくらみこ", "Sakura Miko", "Miko"],
-    "星街彗星": ["星街すいせい", "すいせい", "Hoshimachi Suisei", "Suisei"],
-    "夜空梅露": ["夜空メル", "Yozora Mel"],
-    "亚绮罗森塔尔": ["アキ・ローゼンタール", "アキロゼ", "Aki Rosenthal", "Akirose"],
-    "赤井心": ["赤井はあと", "はあちゃま", "Akai Haato", "Haachama"],
-    "白上吹雪": ["白上フブキ", "フブキ", "Shirakami Fubuki", "Fubuki"],
-    "夏色祭": ["夏色まつり", "まつり", "Natsuiro Matsuri", "Matsuri"],
-    "湊阿库娅": ["湊あくあ", "あくあ", "Minato Aqua", "Aqua"],
-    "紫咲诗音": ["紫咲シオン", "シオン", "Murasaki Shion", "Shion"],
-    "百鬼绫目": ["百鬼あやめ", "あやめ", "Nakiri Ayame", "Ayame"],
-    "癒月巧可": ["癒月ちょこ", "ちょこ", "Yuzuki Choco", "Choco"],
-    "大空昴": ["大空スバル", "スバル", "Oozora Subaru", "Subaru"],
-    "大神澪": ["大神ミオ", "Ookami Mio"],
-    "猫又小粥": ["猫又おかゆ", "おかゆ", "Nekomata Okayu", "Okayu"],
-    "戌神沁音": ["戌神ころね", "ころね", "Inugami Korone", "Korone"],
-    "兔田佩克拉": ["兎田ぺこら", "ぺこら", "Usada Pekora", "Pekora"],
-    "潤羽露西娅": ["潤羽るしあ", "るしあ", "Uruha Rushia", "Rushia"],
-    "不知火芙蕾": ["不知火フレア", "不知火芙蕾雅", "フレア", "Shiranui Flare", "Flare"],
-    "白银诺艾尔": ["白銀ノエル", "ノエル", "Shirogane Noel", "Noel"],
-    "宝钟玛琳": ["宝鐘マリン", "マリン", "Houshou Marine", "Marine"],
-    "天音彼方": ["天音かなた", "かなた", "Amane Kanata", "Kanata"],
-    "桐生可可": ["桐生ココ", "Kiryu Coco", "Coco"],
-    "角卷绵芽": ["角巻わため", "わため", "Tsunomaki Watame", "Watame"],
-    "常暗永远": ["常闇トワ", "Tokoyami Towa", "Towa"],
-    "姬森璐娜": ["姫森ルーナ", "ルーナ", "Himemori Luna", "Luna"],
-    "雪花菈米": ["雪花ラミィ", "ラミィ", "Yukihana Lamy", "Lamy"],
-    "桃铃音音": ["桃鈴ねね", "Momosuzu Nene", "Nene"],
-    "狮白牡丹": ["獅白ぼたん", "ぼたん", "Shishiro Botan", "Botan"],
-    "尾丸波尔卡": ["尾丸ポルカ", "ポルカ", "Omaru Polka", "Polka"],
-    "魔乃阿萝耶": ["魔乃アロエ", "アロエ", "Mano Aloe", "Aloe"],
-    "拉普拉斯暗黑": ["ラプラス・ダークネス", "ラプラス", "La+ Darknesss", "Laplus"],
-    "鹰岭琉依": ["鷹嶺ルイ", "Takane Lui"],
-    "博衣小夜璃": ["博衣こより", "こより", "Hakui Koyori", "Koyori"],
-    "沙花叉克萝伊": ["沙花叉クロヱ", "クロヱ", "Sakamata Chloe", "Chloe"],
-    "风真伊吕波": ["風真いろは", "いろは", "Kazama Iroha", "Iroha"],
-    "火威青": ["青くん", "Hiodoshi Ao"],
-    "音乃濑奏": ["音乃瀬奏", "Otonose Kanade", "Kanade"],
-    "一条莉莉华": ["一条莉々華", "Ichijou Ririka", "Ririka"],
-    "儒乌风亭螺钿": ["儒烏風亭らでん", "らでん", "Juufuutei Raden", "Raden"],
-    "轰一": ["轟はじめ", "はじめ", "Todoroki Hajime", "Hajime"],
-    "响咲莉欧娜": ["響咲リオナ", "リオナ", "Isaki Riona", "Riona"],
-    "虎金妃笑虎": ["Koganei Niko", "Niko"],
-    "水宫枢": ["水宮枢", "Mizumiya Su"],
-    "轮堂千速": ["輪堂千速", "ちはや", "Rindo Chihaya", "Chihaya"],
-    "绮绮罗罗薇薇": ["綺々羅々ヴィヴィ", "ヴィヴィ", "Kikirara Vivi", "Vivi"],
-    "阿芸达栗丝": ["アユンダ・リス", "Ayunda Risu", "Risu"],
-    "暮娜惑星诺瓦": ["ムーナ・ホシノヴァ", "Moona Hoshinova", "Moona"],
-    "艾拉妮伊欧菲芙婷": ["アイラニ・イオフィフティーン", "Airani Iofifteen", "Iofi"],
-    "克蕾西奥莉": ["クレイジー・オリー", "Kureiji Ollie", "Ollie"],
-    "阿妮娅梅尔菲莎": ["アーニャ・メルフィッサ", "Anya Melfissa", "Anya"],
-    "帕沃莉亚蕾内": ["パヴォリア・レイネ", "Pavolia Reine", "Reine"],
-    "维斯提亚泽塔": ["ベスティア・ゼータ", "Vestia Zeta", "Zeta"],
-    "卡埃拉科瓦尔斯基亚": ["カエラ・コヴァルスキア", "Kaela Kovalskia", "Kaela"],
-    "可波卡娜埃露": ["こぼ・かなえる", "Kobo Kanaeru", "Kobo"],
-    "森美声": ["森カリオペ", "Mori Calliope", "Calliope"],
-    "小鸟游琪亚拉": ["小鳥遊キアラ", "Takanashi Kiara", "Kiara"],
-    "一伊那尔栖": ["一伊那尓栖", "Ninomae Ina'nis"],
-    "噶呜古拉": ["がうる・ぐら", "Gawr Gura", "Gura"],
-    "华生艾米莉亚": ["ワトソン・アメリア", "Watson Amelia", "Amelia"],
-    "IRyS": ["アイリス"],
-    "奥罗克洛尼": ["オーロ・クロニー", "Ouro Kronii", "Kronii"],
-    "七诗无铭": ["七詩ムメイ", "Nanashi Mumei", "Mumei"],
-    "哈珂斯贝尔丝": ["ハコス・ベールズ", "Hakos Baelz", "Baelz"],
-    "塞莱希法娜": ["セレス・ファウナ", "Ceres Fauna", "Fauna"],
-    "九十九佐命": ["Tsukumo Sana", "Sana"],
-    "诗织诺薇拉": ["シオリ・ノヴェラ", "Shiori Novella", "Shiori"],
-    "古石碧珠": ["古石ビジュー", "Koseki Bijou", "Bijou", "Biboo"],
-    "纳瑞莎雷文克罗夫特": ["ネリッサ・レイヴンクロフト", "Nerissa Ravencroft", "Nerissa"],
-    "软软阿比斯加德": ["フワワ・アビスガード", "Fuwawa Abyssgard", "Fuwawa"],
-    "茸茸阿比斯加德": ["モココ・アビスガード", "Mococo Abyssgard", "Mococo"],
-    "伊丽莎白露丝布拉德弗雷姆": ["エリザベス・ローズ・ブラッドフレイム", "Elizabeth Rose Bloodflame"],
-    "琪琪沐林": ["ジジ・ムリン", "Gigi Murin", "Gigi"],
-    "塞西莉亚伊默格林": ["セシリア・イマーグリーン", "Cecilia Immergreen", "Cecilia"],
-    "拉欧拉潘特拉": ["ラオーラ・パンテーラ", "Raora Panthera", "Raora"],
-    "春先和香": ["春先のどか", "Harusaki Nodoka", "Nodoka"],
-    "友人a": ["友人A", "えーちゃん", "A-chan"],
-    "omegaalpha": ["Omegaα"],
-    "谷乡元昭": ["谷郷元昭", "YAGOO"],
-    "结成昨奈": ["結城さくな", "结城昨奈", "さくな", "Yuuki Sakuna", "Sakuna"],
-    "神楽めあ": ["神乐mea", "Kagura Mea"],
-    "田中姬": ["田中ヒメ", "Tanaka Hime", "Hime"],
-    "铃木雏": ["鈴木ヒナ", "Suzuki Hina", "Hina"],
-    "时雨羽衣": ["しぐれうい", "Shigure Ui"],
-    "花园Serena": ["花園セレナ", "花园セレナ", "Hanazono Serena", "Serena"],
-    "星川莎拉": ["星川サラ", "Hoshikawa Sara", "Sara"],
-    "壹百满天原莎乐美": ["壱百満天原サロメ", "サロメ", "Hyakumantenbara Salome", "Salome"],
-}
-
-
 def _normalize_ass_color(value: str) -> str:
     """将 ASS color_table 里的颜色规范为 &HAABBGGRR&（兼容多余 &、小写与 6 位 hex）。"""
     match = _ASS_HEX_RE.search(str(value or ""))
@@ -160,6 +67,38 @@ def _normalize_ass_color(value: str) -> str:
 def _normalize(text: str) -> str:
     text = unicodedata.normalize("NFKC", str(text or "")).lower()
     return _PUNCT_RE.sub("", text)
+
+
+
+_KNOWN_ALIASES_CACHE: dict[str, list[str]] | None = None
+_ALIAS_FILE = "singer_aliases.json"
+
+
+def _known_singer_aliases() -> dict[str, list[str]]:
+    """本机演唱者别名表（数据目录下的 singer_aliases.json，仅本地使用）。"""
+    global _KNOWN_ALIASES_CACHE
+    if _KNOWN_ALIASES_CACHE is not None:
+        return _KNOWN_ALIASES_CACHE
+    out: dict[str, list[str]] = {}
+    try:
+        raw = json.loads(
+            (storage.DATA / _ALIAS_FILE).read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            for name, values in raw.items():
+                key = str(name or "").strip()
+                if not key:
+                    continue
+                if isinstance(values, str):
+                    values = re.split(r"[,，、;；\s]+", values)
+                if not isinstance(values, list):
+                    continue
+                cleaned = [str(v).strip() for v in values if str(v).strip()]
+                if cleaned:
+                    out[key] = cleaned
+    except (OSError, ValueError):
+        pass
+    _KNOWN_ALIASES_CACHE = out
+    return out
 
 
 def _record(raw: dict) -> dict:
@@ -414,7 +353,7 @@ def parse_color_table_from_ass(path: str | Path) -> list[dict]:
             continue
         seen_names.add(norm)
         aliases = _dedupe_aliases(
-            raw_name, list(KNOWN_SINGER_ALIASES.get(raw_name, ())),
+            raw_name, list(_known_singer_aliases().get(raw_name, ())),
         )
         entries.append(_record({
             "name": raw_name,

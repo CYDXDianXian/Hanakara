@@ -557,7 +557,10 @@ class StyleAndColorUITests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             from core import singers
             cfg = Path(tmp) / "singers.json"
-            with mock.patch.object(singers, "SINGERS_PATH", cfg):
+            with mock.patch.object(singers, "SINGERS_PATH", cfg), \
+                    mock.patch.object(
+                        singers, "_KNOWN_ALIASES_CACHE",
+                        {"大神澪": ["大神ミオ", "Ookami Mio"]}):
                 dlg = SingerManagerDialog(project=None)
                 self.assertEqual(len(dlg.global_records), 89)
                 self.assertTrue(hasattr(dlg, "search_edit"))

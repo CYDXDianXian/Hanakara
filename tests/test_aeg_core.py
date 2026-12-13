@@ -348,7 +348,10 @@ class SingerAssImportTests(unittest.TestCase):
                 json.dumps({"singers": singers.DEFAULT_SINGERS}, ensure_ascii=False),
                 encoding="utf-8",
             )
-            with mock.patch.object(singers, "SINGERS_PATH", cfg):
+            with mock.patch.object(singers, "SINGERS_PATH", cfg), \
+                    mock.patch.object(
+                        singers, "_KNOWN_ALIASES_CACHE",
+                        {"大神澪": ["大神ミオ", "Ookami Mio"]}):
                 merged, stats = singers.import_from_ass(template.builtin_template())
                 self.assertEqual(stats, {"total": 89, "added": 85, "updated": 0, "skipped": 4})
                 self.assertEqual(len(merged), 89)
@@ -356,6 +359,26 @@ class SingerAssImportTests(unittest.TestCase):
                 self.assertIsNotNone(matched)
                 self.assertEqual(matched["name"], "大神澪")
                 self.assertEqual(matched["primary"], "&H003F23C2&")
+
+    def test_known_singer_aliases_loads_from_local_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "singer_aliases.json"
+            p.write_text(
+                json.dumps({"大神澪": ["大神ミオ", "Ookami Mio"]},
+                           ensure_ascii=False),
+                encoding="utf-8",
+            )
+            with mock.patch.object(singers, "_ALIAS_FILE", str(p)), \
+                    mock.patch.object(singers, "_KNOWN_ALIASES_CACHE", None):
+                table = singers._known_singer_aliases()
+                self.assertEqual(table["大神澪"], ["大神ミオ", "Ookami Mio"])
+
+    def test_known_singer_aliases_missing_file_is_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                    singers, "_ALIAS_FILE", str(Path(tmp) / "nope.json")), \
+                    mock.patch.object(singers, "_KNOWN_ALIASES_CACHE", None):
+                self.assertEqual(singers._known_singer_aliases(), {})
 
 
 class SettingsGeneralAndRenderTests(unittest.TestCase):
