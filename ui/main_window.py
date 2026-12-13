@@ -84,7 +84,7 @@ class TitleBar(QWidget):
         self.name.setObjectName("AppName")
         lay.addWidget(self.name)
 
-        self.ver = QLabel("v0.0.1")
+        self.ver = QLabel("v0.0.2")
         self.ver.setObjectName("AppVer")
         lay.addWidget(self.ver)
         lay.addStretch(1)
@@ -181,7 +181,7 @@ class MainWindow(QWidget):
         self._build()
         self._wire()
         self._bootstrap()
-        self._note("v0.0.1：Hanakara 桌面版；③ 自动打轴支持 MiliKara / FA-Kara "
+        self._note("v0.0.2：Hanakara 桌面版；③ 自动打轴支持 MiliKara / FA-Kara "
                    "双引擎，在「打轴引擎」标题右侧切换；FA-Kara 需要外部 Python "
                    "（torch / torchaudio）与 MMS_FA 模型")
 
