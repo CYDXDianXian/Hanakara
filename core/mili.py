@@ -349,6 +349,7 @@ def _env(runtime: Path, home: Path) -> dict:
         "PYTHONUTF8": "1",
         "PYTHONDONTWRITEBYTECODE": "1",
     })
+    settings.apply_gpu_env(env)
     home.mkdir(parents=True, exist_ok=True)
     return env
 

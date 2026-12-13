@@ -328,6 +328,7 @@ def _run_runner(info: dict, workdir: Path, feed: Path, audio: Path,
         "PYTHONIOENCODING": "utf-8",
         "PYTHONDONTWRITEBYTECODE": "1",
     })
+    settings.apply_gpu_env(env)
     cmd = [str(python), "-u", str(fa_dir / "fa_kara_runner.py"),
            "--fa-dir", str(fa_dir), "--audio", str(audio),
            "--text", str(feed), "--out", str(result_path),

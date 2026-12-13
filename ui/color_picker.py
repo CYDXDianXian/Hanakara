@@ -5,11 +5,12 @@ from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import (
     QDialog, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
-    QMessageBox, QPushButton, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
+    QPushButton, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from core import colors
-from .desktop_style import apply_desktop_style
+from . import dialogs
+from .widgets import button
 
 
 def configure_spin(spin: QSpinBox, width: int = 92) -> QSpinBox:
@@ -228,19 +229,23 @@ PALETTE = [
 ]
 
 
-class ColorPickerDialog(QDialog):
-    """Aegisub 风格三级选色窗口。"""
+class ColorPickerDialog(dialogs.MiuixDialog):
+    """Miuix 无边框选色器：2D HSV 光谱 + 色相条 + alpha 条 + RGB/ASS/HTML/HSL/HSV。"""
 
     def __init__(self, color: QColor | None = None, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("选择颜色")
-        self.resize(680, 445)
+        super().__init__(
+            parent,
+            title="选择颜色",
+            subtitle="支持 HSV/HSL、RGB 与 ASS (&HBBGGRR&) 色值",
+            surface="root",
+            resizable=False,
+        )
+        self.resize(740, 500)
         self._color = QColor(color or QColor("#FFFFFF"))
         self._hue = max(0, self._color.hsvHue())
         self._transparency = 255 - self._color.alpha()
         self._updating = False
         self._build()
-        apply_desktop_style(self)
         self._set_color(self._color)
 
     @staticmethod
@@ -256,11 +261,8 @@ class ColorPickerDialog(QDialog):
         return c
 
     def _build(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
-        root.setSpacing(6)
         body = QHBoxLayout()
-        body.setSpacing(8)
+        body.setSpacing(10)
 
         left = QVBoxLayout()
         left.setSpacing(8)
@@ -360,20 +362,21 @@ class ColorPickerDialog(QDialog):
         right.addWidget(pal_box)
         right.addStretch(1)
         body.addLayout(right, 4)
-        root.addLayout(body, 1)
+        self.body.addLayout(body, 1)
 
         bottom = QHBoxLayout()
-        self.btn_help = QPushButton("Help")
-        self.btn_ok = QPushButton("确认")
-        self.btn_cancel = QPushButton("取消")
+        bottom.setSpacing(8)
+        self.btn_help = button("帮助", "Ghost")
+        self.btn_cancel = button("取消", "Secondary")
+        self.btn_ok = button("确认", "Primary")
         self.btn_ok.setDefault(True)
         bottom.addWidget(self.btn_help)
         bottom.addStretch(1)
-        bottom.addWidget(self.btn_ok)
         bottom.addWidget(self.btn_cancel)
-        root.addLayout(bottom)
-        self.btn_help.clicked.connect(lambda: QMessageBox.information(
-            self, "Help",
+        bottom.addWidget(self.btn_ok)
+        self.body.addLayout(bottom)
+        self.btn_help.clicked.connect(lambda: dialogs.show_info(
+            self, "选色帮助",
             "拖动左侧光谱选择颜色，拖动色相条选择色相，"
             "拖动 alpha 条设置透明度。ASS 使用 &HBBGGRR&。"))
         self.btn_ok.clicked.connect(self.accept)

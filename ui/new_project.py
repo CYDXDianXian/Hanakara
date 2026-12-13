@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from core import downloader, projects, singers
+from core import downloader, projects, settings, singers
 from . import theme
 from .theme import C
 from .widgets import Segmented, button
@@ -169,6 +169,8 @@ class NewProjectDialog(QDialog):
         self.progress.setVisible(busy)
 
     def _apply_singer_match(self, project: dict, *extra: str) -> None:
+        if not settings.load().get("auto_match_singer", True):
+            return
         title = self.title_edit.text().strip()
         artist = self.artist_edit.text().strip()
         record = singers.match([title, artist, *extra])

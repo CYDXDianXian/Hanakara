@@ -20,6 +20,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from . import assfile, settings
+
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 PREVIEW_W = 960
@@ -203,6 +205,17 @@ def _sub_path(workdir: Path, path: Path) -> str:
         return Path(path).as_posix()
 
 
+def _sub_filter(workdir: Path, ass: Path) -> str:
+    """构造 ffmpeg subtitles 滤镜；带上 original_size 让 libass 按 PlayRes 正确缩放 \\blur。"""
+    res = assfile.read_play_res(ass)
+    if res is None:
+        res = assfile.read_play_res(Path(workdir) / "main.ass")
+    spec = f"subtitles={_sub_path(workdir, ass)}"
+    if res is not None:
+        spec += f":original_size={res[0]}x{res[1]}"
+    return spec
+
+
 def still_command(media: Path | None, workdir: Path, at_ms: int,
                   ass: Path | None = None) -> list[str]:
     exe = ffmpeg_path()
@@ -211,7 +224,7 @@ def still_command(media: Path | None, workdir: Path, at_ms: int,
     workdir = Path(workdir)
     ass = ass or preview_dir(workdir) / STILL_ASS
     sec = max(0.0, int(at_ms) / 1000.0)
-    vf = f"{_VF_SCALE},subtitles={_sub_path(workdir, ass)}"
+    vf = f"{_VF_SCALE},{_sub_filter(workdir, ass)}"
     if media:
         return [exe, "-v", "error", "-copyts", "-ss", f"{sec:.3f}",
                 "-i", str(media), "-an", "-sn", "-frames:v", "1",
@@ -232,7 +245,7 @@ def stream_command(media: Path, workdir: Path, from_ms: int,
     workdir = Path(workdir)
     ass = ass or preview_dir(workdir) / TAIL_ASS
     sec = max(0.0, int(from_ms) / 1000.0)
-    vf = f"{_VF_SCALE},fps={PREVIEW_FPS},subtitles={_sub_path(workdir, ass)}"
+    vf = f"{_VF_SCALE},fps={PREVIEW_FPS},{_sub_filter(workdir, ass)}"
     return [exe, "-v", "error", "-copyts", "-ss", f"{sec:.3f}",
             "-i", str(media), "-an", "-sn",
             "-vf", vf, "-f", "rawvideo", "-pix_fmt", "bgra", "-"]
@@ -335,16 +348,44 @@ _PROXY_VF = (f"scale={PREVIEW_W}:{PREVIEW_H}:force_original_aspect_ratio=decreas
 
 _NVENC = ["-c:v", "h264_nvenc", "-preset", "p1", "-cq", str(PROXY_CRF),
           "-g", str(PROXY_GOP), "-keyint_min", str(PROXY_GOP), "-sc_threshold", "0"]
+_AMF = ["-c:v", "h264_amf", "-quality", "speed", "-rc", "qvbr",
+        "-qvbr_quality_level", str(PROXY_CRF), "-g", str(PROXY_GOP)]
 _X264 = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", str(PROXY_CRF),
          "-g", str(PROXY_GOP), "-keyint_min", str(PROXY_GOP), "-sc_threshold", "0"]
 
 
 def proxy_candidates() -> list[dict]:
-    """按速度排序：NVIDIA CUDA 解码最快，其次是 D3D11 硬解，最后纯 CPU。"""
+    """按速度排序：NVIDIA CUDA、AMD AMF D3D11、最后纯 CPU。"""
+    vendor, idx = settings.parse_gpu_device(settings.load_gpu_device())
+    if vendor == "cpu":
+        return [{"name": "CPU + x264", "hw": [], "enc": _X264}]
+    amd_dx = settings.dxgi_device_index("amd", idx if vendor == "amd" else "0")
+    hw_d3d_amd = (["-hwaccel", "d3d11va", "-hwaccel_device", amd_dx]
+                  if amd_dx is not None else [])
+    if vendor == "amd":
+        return [
+            {"name": "D3D11 + AMF", "hw": hw_d3d_amd, "enc": _AMF},
+            {"name": "D3D11 + x264", "hw": ["-hwaccel", "d3d11va"], "enc": _X264},
+            {"name": "CPU + x264", "hw": [], "enc": _X264},
+        ]
+    hw_cuda = (
+        ["-hwaccel", "cuda", "-hwaccel_device", idx]
+        if (vendor == "nvidia" and idx.isdigit()) else ["-hwaccel", "cuda"]
+    )
+    enc_nvenc = [*_NVENC, "-gpu", idx] if (vendor == "nvidia" and idx.isdigit()) else _NVENC
+    if vendor == "nvidia":
+        return [
+            {"name": "CUDA + NVENC", "hw": hw_cuda, "enc": enc_nvenc},
+            {"name": "D3D11 + NVENC", "hw": ["-hwaccel", "d3d11va"], "enc": enc_nvenc},
+            {"name": "CUDA + x264", "hw": hw_cuda, "enc": _X264},
+            {"name": "D3D11 + x264", "hw": ["-hwaccel", "d3d11va"], "enc": _X264},
+            {"name": "CPU + x264", "hw": [], "enc": _X264},
+        ]
     return [
-        {"name": "CUDA + NVENC", "hw": ["-hwaccel", "cuda"], "enc": _NVENC},
-        {"name": "D3D11 + NVENC", "hw": ["-hwaccel", "d3d11va"], "enc": _NVENC},
-        {"name": "CUDA + x264", "hw": ["-hwaccel", "cuda"], "enc": _X264},
+        {"name": "CUDA + NVENC", "hw": hw_cuda, "enc": enc_nvenc},
+        {"name": "D3D11 + NVENC", "hw": ["-hwaccel", "d3d11va"], "enc": enc_nvenc},
+        {"name": "D3D11 + AMF", "hw": hw_d3d_amd, "enc": _AMF},
+        {"name": "CUDA + x264", "hw": hw_cuda, "enc": _X264},
         {"name": "D3D11 + x264", "hw": ["-hwaccel", "d3d11va"], "enc": _X264},
         {"name": "CPU + x264", "hw": [], "enc": _X264},
     ]

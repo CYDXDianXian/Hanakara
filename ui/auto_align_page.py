@@ -10,12 +10,13 @@ import time
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QButtonGroup, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-    QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+    QLineEdit, QPlainTextEdit, QProgressBar, QPushButton,
     QScrollArea, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from core import (assfile, colors, fa_kara, mili, projects, separate, settings,
                   singers, template)
+from . import dialogs
 from .ruby_view import RubyLyricsView
 from .theme import C
 from .widgets import Card, Chip, button
@@ -1181,7 +1182,7 @@ class AutoAlignPage(QWidget):
             meta = separate.import_vocals(self.project, path)
         except Exception as exc:  # noqa: BLE001
             self._append_log(f"{time.strftime('%H:%M:%S')} 导入人声失败：{exc}")
-            QMessageBox.warning(self, "导入人声失败", str(exc))
+            dialogs.show_warning(self, "导入人声失败", str(exc))
             return
         self._refresh_vocals_state()
         self._refresh_run_state()
@@ -1312,13 +1313,11 @@ class AutoAlignPage(QWidget):
             self.notified.emit("人声分轨不完整，请重新剥离或导入人声")
             return
         if (self.project.get("stages", {}).get("align", {}).get("status") == "done"):
-            box = QMessageBox(self)
-            box.setWindowTitle("重新自动打轴")
-            box.setText("④ 编辑时轴已经有校对过的结果。\n"
-                        "重新自动打轴会用新草稿覆盖它，继续吗？")
-            box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-            box.setDefaultButton(QMessageBox.No)
-            if box.exec() != QMessageBox.Yes:
+            if not dialogs.ask_confirm(
+                    self, "重新自动打轴",
+                    "④ 编辑时轴已经有校对过的结果。\n"
+                    "重新自动打轴会用新草稿覆盖它，继续吗？",
+                    ok_text="继续打轴"):
                 return
         self._show_log_view()
         self.log_view.clear()

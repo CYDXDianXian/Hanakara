@@ -101,7 +101,7 @@ class RealWaveform(QFrame):
         self._snap_timer = QTimer(self)
         self._snap_timer.setSingleShot(True)
         self._snap_timer.timeout.connect(self._clear_snap_flash)
-        self.show_playhead = True
+        self.show_playhead = False
         self.spectrum = False
         self.loading_text = ""
         self._spectrum_pm = None
@@ -689,15 +689,14 @@ class RealWaveform(QFrame):
             mags = _np.abs(_np.fft.rfft(frames, axis=1))
             win_sum = float(_np.sum(window)) / 2.0
             mags = mags / max(1e-9, win_sum)
-            db = 20.0 * _np.log10(_np.maximum(mags, 1e-9) / 32768.0)
+            gain_db = 20.0 * math.log10(max(0.03, float(self.gain)))
+            db = 20.0 * _np.log10(_np.maximum(mags, 1e-9) / 32768.0) + gain_db
             _np.clip(db, SPECTRUM_DB_FLOOR, SPECTRUM_DB_CEIL, out=db)
             max_bin = min(db.shape[1] - 1, int(SPECTRUM_MAX_HZ / rate * n_fft))
             db = db[:, :max_bin + 1]
             rows = max(56, int(wave.height()))
             norm = (db - SPECTRUM_DB_FLOOR) / (SPECTRUM_DB_CEIL - SPECTRUM_DB_FLOOR)
-            norm = _np.power(_np.clip(norm, 0.0, 1.0), 1.8)
-            contrast = 0.75 + float(self.gain) * 0.90
-            norm = _np.clip(norm * contrast, 0.0, 1.0)
+            norm = _np.power(_np.clip(norm, 0.0, 1.0), 1.45)
             src = _np.linspace(float(max_bin), 0.0, rows)
             i0 = _np.floor(src).astype(_np.int64)
             i1 = _np.minimum(i0 + 1, max_bin)
@@ -794,15 +793,15 @@ class RealWaveform(QFrame):
                 lit = bright[px] if px < len(bright) else False
                 peak_color = self.PCM_BRIGHT_PEAK if lit else self.PCM_DIM_PEAK
                 rms_color = self.PCM_BRIGHT_RMS if lit else self.PCM_DIM_RMS
-                ytop = mid - mx * scale
-                ybot = mid - mn * scale
+                ytop = max(0.0, min(float(h), mid - mx * scale))
+                ybot = max(0.0, min(float(h), mid - mn * scale))
                 if ybot - ytop < 1:
-                    ybot = ytop + 1
+                    ybot = min(float(h), ytop + 1)
                 qp.fillRect(int(px), int(ytop), 1, max(1, int(ybot - ytop)),
                             peak_color)
                 if rms:
-                    r0 = mid - rms * scale
-                    r1 = mid + rms * scale
+                    r0 = max(0.0, min(float(h), mid - rms * scale))
+                    r1 = max(0.0, min(float(h), mid + rms * scale))
                     qp.fillRect(int(px), int(r0), 1, max(1, int(r1 - r0)),
                                 rms_color)
         else:
@@ -814,7 +813,7 @@ class RealWaveform(QFrame):
             poly = QPolygonF()
             for idx in range(start, end):
                 x = (idx - start) / n * w
-                y = mid - self.pcm[idx] * scale
+                y = max(0.0, min(float(h), mid - self.pcm[idx] * scale))
                 poly.append(QPointF(x, y))
             qp.drawPolyline(poly)
 
@@ -842,7 +841,7 @@ class RealWaveform(QFrame):
                                else self.PCM_DIM_PEAK, 1))
                 last_lit = lit
             peak = max(chunk)
-            hp = peak / 100.0 * self.gain * h * 0.47
+            hp = min(mid, peak / 100.0 * self.gain * h * 0.47)
             qp.drawLine(QLineF(px + 0.5, mid - hp, px + 0.5, mid + hp))
 
     def _paint_units(self, p: QPainter, wave: QRectF) -> None:

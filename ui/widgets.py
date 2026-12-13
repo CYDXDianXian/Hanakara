@@ -1,7 +1,9 @@
 """Miuix 风格基础控件。"""
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QEasingCurve, QEvent, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal,
+)
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QFrame, QLabel, QPlainTextEdit, QPushButton, QButtonGroup, QHBoxLayout,
@@ -385,27 +387,154 @@ class StepItem(QFrame):
 
 
 class Segmented(QFrame):
+    """HyperOS 3 分段选择器：自绘胶囊轨道 + 滑动白色选中药丸。"""
+
     changed = Signal(str)
 
     def __init__(self, options: list[str], current: str):
         super().__init__()
         self.setObjectName("SegBox")
+        self.setAttribute(Qt.WA_StyledBackground, False)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(3, 3, 3, 3)
         lay.setSpacing(2)
         self.group = QButtonGroup(self)
         self.group.setExclusive(True)
+        self._hovered_btn: QPushButton | None = None
+        self._pill_rect: QRectF | None = None
+        self._pill_anim = QVariantAnimation(self)
+        self._pill_anim.setDuration(140)
+        self._pill_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._pill_anim.valueChanged.connect(self._on_pill_anim)
         for opt in options:
             b = QPushButton(opt)
             b.setObjectName("Segment")
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
             b.setChecked(opt == current)
+            b.installEventFilter(self)
             self.group.addButton(b)
             lay.addWidget(b)
             b.clicked.connect(lambda _=False, o=opt: self.changed.emit(o))
-        self.setFixedHeight(38)
+        self.group.buttonToggled.connect(self._on_button_toggled)
         self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        self.setFixedHeight(38)
+
+    # ------------------------------------------------------------ API
+    def current(self) -> str:
+        b = self.group.checkedButton()
+        return b.text() if b is not None else ""
+
+    def set_current(self, text: str, emit: bool = False) -> bool:
+        for b in self.group.buttons():
+            if b.text() == text:
+                b.setChecked(True)
+                self._snap_pill()
+                if emit:
+                    self.changed.emit(text)
+                return True
+        return False
+
+    def setFixedHeight(self, h: int) -> None:  # noqa: N802
+        super().setFixedHeight(h)
+        compact = h <= 32
+        pad = 12 if compact else 16
+        size = 12 if compact else 12.5
+        margin = 2 if compact else 3
+        lay = self.layout()
+        if lay is not None:
+            lay.setContentsMargins(margin, margin, margin, margin)
+        for b in self.group.buttons():
+            b.setStyleSheet(
+                f"QPushButton#Segment {{ background: transparent; border: none;"
+                f" padding: 0px {pad}px; font-size: {size}px; color: #6E7480; }}"
+                "QPushButton#Segment:hover { color: #2A2F3A; }"
+                "QPushButton#Segment:checked { color: #1E2430; font-weight: 600; }")
+            b.setFixedHeight(max(16, h - margin * 2))
+        self._snap_pill()
+
+    # ------------------------------------------------------------ 内部
+    def _snap_pill(self) -> None:
+        self._pill_anim.stop()
+        self._pill_rect = None
+        self.update()
+
+    def _on_pill_anim(self, value) -> None:
+        if isinstance(value, QRectF):
+            self._pill_rect = value
+        self.update()
+
+    def _on_button_toggled(self, btn, checked: bool) -> None:
+        if not checked:
+            return
+        target = QRectF(btn.geometry())
+        start = self._pill_rect
+        if start is None:
+            prev = getattr(self, "_last_checked_rect", None)
+            start = prev
+        self._last_checked_rect = target
+        if (not self.isVisible() or start is None or start.isEmpty()
+                or target.isEmpty() or start == target):
+            self._snap_pill()
+            return
+        self._pill_anim.stop()
+        self._pill_anim.setStartValue(QRectF(start))
+        self._pill_anim.setEndValue(target)
+        self._pill_anim.start()
+
+    def eventFilter(self, obj, event):  # noqa: N802
+        t = event.type()
+        if t == QEvent.Enter and isinstance(obj, QPushButton):
+            self._hovered_btn = obj
+            self.update()
+        elif t == QEvent.Leave and obj is self._hovered_btn:
+            self._hovered_btn = None
+            self.update()
+        return super().eventFilter(obj, event)
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self._snap_pill()
+
+    def showEvent(self, event):  # noqa: N802
+        super().showEvent(event)
+        self._snap_pill()
+        b = self.group.checkedButton()
+        if b is not None:
+            self._last_checked_rect = QRectF(b.geometry())
+
+    def paintEvent(self, _e):  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        track = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        tr = track.height() / 2.0
+        p.setPen(QPen(QColor("#E5E8F0"), 0.8))
+        p.setBrush(QColor("#EEF0F5"))
+        p.drawRoundedRect(track, tr, tr)
+
+        checked = self.group.checkedButton()
+        hb = self._hovered_btn
+        if hb is not None and hb is not checked and hb.isEnabled():
+            r = QRectF(hb.geometry())
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 130))
+            p.drawRoundedRect(r, r.height() / 2.0, r.height() / 2.0)
+
+        if checked is not None:
+            if (self._pill_anim.state() == QVariantAnimation.Running
+                    and self._pill_rect is not None):
+                rect = QRectF(self._pill_rect)
+            else:
+                rect = QRectF(checked.geometry())
+            if not rect.isEmpty():
+                rad = rect.height() / 2.0
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(18, 28, 45, 18))
+                p.drawRoundedRect(rect.translated(0, 1.0), rad, rad)
+                p.setPen(QPen(QColor("#E4E8F0"), 0.8))
+                p.setBrush(QColor("#FFFFFF"))
+                p.drawRoundedRect(rect, rad, rad)
+        p.end()
 
 
 class IssueRow(QFrame):

@@ -162,14 +162,14 @@ QPushButton#Ghost {
 QPushButton#Ghost:hover { background: #ECEEF3; }
 
 QPushButton#Segment {
-    background: transparent; border: none; border-radius: 14px;
-    padding: 6px 16px; color: #6E7480; font-size: 12.5px;
+    background: transparent; border: none;
+    padding: 0px 14px; color: #6E7480; font-size: 12.5px;
 }
 QPushButton#Segment:hover { color: #2A2F3A; }
 QPushButton#Segment:checked {
-    background: #FFFFFF; color: #1E2430; font-weight: 600;
+    background: transparent; color: #1E2430; font-weight: 600;
 }
-#SegBox { background: #EEF0F5; border-radius: 16px; }
+#SegBox { background: transparent; border: none; }
 
 QLabel#Chip {
     background: #F1F3F7; color: #5F6673; border-radius: 11px;

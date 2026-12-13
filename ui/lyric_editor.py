@@ -10,10 +10,11 @@ import re
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
-    QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QSizePolicy,
+    QLabel, QLineEdit, QMenu, QPlainTextEdit, QSizePolicy,
     QTabBar, QVBoxLayout, QWidget,
 )
 
+from . import dialogs
 from .theme import C
 from .widgets import Card, Chip, EditorFrame, PillButton, Segmented, button
 
@@ -890,12 +891,10 @@ class LyricEditorPage(QWidget):
     def _delete_page_confirmed(self, index: int) -> None:
         if index <= 0 or index >= len(self.pages):
             return
-        box = QMessageBox(self)
-        box.setWindowTitle("删除歌词页")
-        box.setText(f"删除「{self.pages[index]['name']}」？这一页的原词、翻译、合成都会删掉。")
-        box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-        box.setDefaultButton(QMessageBox.No)
-        if box.exec() == QMessageBox.Yes:
+        if dialogs.ask_confirm(
+                self, "删除歌词页",
+                f"删除「{self.pages[index]['name']}」？这一页的原词、翻译、合成都会删掉。",
+                ok_text="删除", danger=True):
             self._close_page(index)
 
     def _add_page_dialog(self) -> None:

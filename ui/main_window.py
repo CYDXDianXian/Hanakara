@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit,
+    QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit,
     QPushButton, QScrollArea, QSizeGrip, QSizePolicy, QStackedWidget,
     QVBoxLayout, QWidget,
 )
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 from core import pipeline, projects, singers, storage
 from core.jobs import Job
 from core.sample import build_sample
-from ui import theme
+from ui import dialogs, theme
 from ui.auto_align_page import AutoAlignPage
 from ui.home import HomePage
 from ui.lyric_editor import LyricEditorPage
@@ -89,10 +89,12 @@ class TitleBar(QWidget):
         lay.addWidget(self.ver)
         lay.addStretch(1)
 
+        self.btn_settings = button("设置", "Ghost")
         self.btn_data = button("数据", "Ghost")
         self.btn_log = button("日志", "Ghost")
         self.btn_reset = button("重置", "Ghost")
         self.btn_reset.hide()
+        lay.addWidget(self.btn_settings)
         lay.addWidget(self.btn_data)
         lay.addWidget(self.btn_log)
         lay.addWidget(self.btn_reset)
@@ -143,25 +145,23 @@ class TitleBar(QWidget):
             self.win.toggle_max()
 
 
-class LogDialog(QDialog):
+class LogDialog(dialogs.MiuixDialog):
     def __init__(self, parent, lines: list[str]):
-        super().__init__(parent)
-        self.setWindowTitle("运行日志")
-        self.resize(720, 460)
-        self.setStyleSheet(f"QDialog {{ background:{C['bg']}; }}")
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 16, 16, 16)
+        super().__init__(parent, title="运行日志", subtitle="最近 500 条运行记录",
+                         surface="root", resizable=True)
+        self.resize(760, 480)
         edit = QPlainTextEdit()
         edit.setObjectName("Log")
         edit.setReadOnly(True)
         edit.setPlainText("\n".join(lines[-500:]))
-        lay.addWidget(edit)
+        self.body.addWidget(edit, 1)
         row = QHBoxLayout()
         row.addStretch(1)
         close = button("关闭", "Primary")
+        close.setDefault(True)
         close.clicked.connect(self.accept)
         row.addWidget(close)
-        lay.addLayout(row)
+        self.body.addLayout(row)
 
 
 class MainWindow(QWidget):
@@ -329,6 +329,7 @@ class MainWindow(QWidget):
         self.render_page.sepProgress.connect(self._on_sep_progress)
         self.render_page.sepDone.connect(self._on_sep_done)
         self.render_page.sepFailed.connect(self._on_sep_failed)
+        self.render_page.manageTagsRequested.connect(lambda: self._open_settings("render"))
 
         # 文本框改动实时落盘（180ms 合并写盘，避免每个键都写磁盘）
         self._pages_timer = QTimer(self)
@@ -337,6 +338,7 @@ class MainWindow(QWidget):
         self._pages_timer.timeout.connect(self._commit_pages)
         self.edit_page.pagesChanged.connect(lambda: self._pages_timer.start())
 
+        self.titlebar.btn_settings.clicked.connect(lambda: self._open_settings())
         self.titlebar.btn_log.clicked.connect(self._show_log)
         self.titlebar.btn_data.clicked.connect(self._open_data)
         self.titlebar.btn_reset.clicked.connect(self._reset_project)
@@ -447,12 +449,10 @@ class MainWindow(QWidget):
         if not p:
             return
         title = p["meta"].get("title") or "未命名"
-        box = QMessageBox(self)
-        box.setWindowTitle("删除项目")
-        box.setText(f"删除项目「{title}」？\n项目文件夹（视频、封面、工程）会一起删除。")
-        box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-        box.setDefaultButton(QMessageBox.No)
-        if box.exec() != QMessageBox.Yes:
+        if not dialogs.ask_confirm(
+                self, "删除项目",
+                f"删除项目「{title}」？\n项目文件夹（视频、封面、工程）会一起删除。",
+                ok_text="删除项目", danger=True):
             return
         if self.project and self.project.get("id") == pid:
             self._go_home()
@@ -857,6 +857,16 @@ class MainWindow(QWidget):
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(projects.workdir(self.project))))
 
+    def _open_settings(self, initial_tab: str = "general") -> None:
+        from ui.settings_dialog import SettingsDialog  # noqa: PLC0415
+
+        dlg = SettingsDialog(self, initial_tab=initial_tab)
+        if dlg.exec():
+            self.template_page.on_settings_updated()
+            self.render_page.on_settings_updated()
+            self._note("全局设置已保存")
+            self._toast("设置已保存")
+
     def _open_data(self) -> None:
         storage.DATA.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(storage.DATA)))
@@ -868,12 +878,10 @@ class MainWindow(QWidget):
     def _reset_project(self) -> None:
         if not self.project:
             return
-        box = QMessageBox(self)
-        box.setWindowTitle("重置项目")
-        box.setText("清空这个项目的歌词、阶段状态与产物？（视频与封面保留）")
-        box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-        box.setDefaultButton(QMessageBox.No)
-        if box.exec() != QMessageBox.Yes:
+        if not dialogs.ask_confirm(
+                self, "重置项目",
+                "清空这个项目的歌词、阶段状态与产物？（视频与封面保留）",
+                ok_text="确定重置", danger=True):
             return
         p = self.project
         work = projects.workdir(p)

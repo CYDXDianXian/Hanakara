@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import audio, mili, projects, storage
+from . import audio, mili, projects, settings, storage
 
 CREATE_NO_WINDOW = mili.CREATE_NO_WINDOW
 MODEL = "model_mel_band_roformer_ep_3005_sdr_11.4360.ckpt"
@@ -355,6 +355,7 @@ def _ensure_locked(project: dict, progress=None, log=None, cancelled=None,
     env["PATH"] = f"{ff_dir}{os.pathsep}{env.get('PATH', '')}"
     env.update({"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1",
                 "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1"})
+    settings.apply_gpu_env(env)
     cmd = [tc["python"], str(helper_path()),
            "--input", str(mix), "--out", str(inst),
            "--model-dir", tc["model_dir"], "--model", MODEL,

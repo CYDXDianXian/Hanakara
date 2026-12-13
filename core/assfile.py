@@ -158,6 +158,50 @@ def load(path: str | Path) -> AssFile:
     return doc
 
 
+def read_play_res(path: str | Path) -> tuple[int, int] | None:
+    """快速读取 ASS [Script Info] 的 PlayResX / PlayResY（仅扫头部，不加载全部事件）。"""
+    p = Path(path)
+    if not p.is_file():
+        return None
+    w = h = 0
+    in_info = False
+    try:
+        with p.open("r", encoding="utf-8-sig", errors="replace") as f:
+            for idx, raw in enumerate(f):
+                if idx > 200:
+                    break
+                line = raw.strip()
+                if not line or line.startswith(";"):
+                    continue
+                if line.startswith("[") and line.endswith("]"):
+                    sec = line[1:-1].strip().lower()
+                    if sec == "script info":
+                        in_info = True
+                        continue
+                    if in_info:
+                        break
+                    continue
+                if not in_info or ":" not in line:
+                    continue
+                key, val = line.split(":", 1)
+                k = key.strip().lower()
+                if k == "playresx":
+                    try:
+                        w = int(float(val.strip()))
+                    except ValueError:
+                        pass
+                elif k == "playresy":
+                    try:
+                        h = int(float(val.strip()))
+                    except ValueError:
+                        pass
+                if w > 0 and h > 0:
+                    return w, h
+    except OSError:
+        return None
+    return (w, h) if (w > 0 and h > 0) else None
+
+
 def save(doc: AssFile, path: str | Path) -> None:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     lines = ["[Script Info]"]

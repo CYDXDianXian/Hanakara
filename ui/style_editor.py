@@ -2,17 +2,19 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRect, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
-    QFontComboBox, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
-    QMessageBox, QPushButton, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
+    QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
+    QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+    QPushButton, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from core import colors
+from . import dialogs
 from .color_picker import ColorPickerDialog, _checkerboard, configure_spin
-from .desktop_style import apply_desktop_style
 from .fonts import ass_font_base
+from .miuix import MiuixComboBox
+from .widgets import button
 
 
 class ColorSwatch(QWidget):
@@ -224,40 +226,35 @@ class StylePreview(QWidget):
         p.end()
 
 
-class StyleEditorDialog(QDialog):
+class StyleEditorDialog(dialogs.MiuixDialog):
     def __init__(self, values: dict, parent=None, on_apply=None,
                  preview_text: str = "Aegisub\\N0123 月語",
                  scope: str = ""):
-        super().__init__(parent)
         self._scope = str(scope or "").strip()
-        self.setWindowTitle("样式编辑器" + (f" · {self._scope}" if self._scope else ""))
-        self.resize(900, 525)
+        super().__init__(
+            parent,
+            title="样式编辑器",
+            subtitle=(f"作用范围：{self._scope}" if self._scope else "编辑 ASS 字体、颜色、描边与排版参数"),
+            surface="root",
+            resizable=True,
+        )
+        self.resize(960, 590)
         self._original = dict(values)
         self._values = dict(values)
         self._on_apply = on_apply
         self._preview_bg: QColor | None = None
         self._updating = True
         self._build(preview_text)
-        apply_desktop_style(self)
         self._load_values(values)
         self._updating = False
         self._update_preview()
 
     def _build(self, preview_text: str) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
-        root.setSpacing(6)
         body = QHBoxLayout()
-        body.setSpacing(8)
+        body.setSpacing(10)
 
         left = QVBoxLayout()
         left.setSpacing(8)
-        if self._scope:
-            scope_label = QLabel(f"作用范围：{self._scope}")
-            scope_label.setStyleSheet(
-                "color:#2A6BDB; background:#EEF4FF; border-radius:4px;"
-                " padding:4px 7px; font-size:11px;")
-            left.addWidget(scope_label)
         left.addWidget(QLabel("样式名称"))
         self.name_edit = QLineEdit()
         left.addWidget(self.name_edit)
@@ -266,9 +263,14 @@ class StyleEditorDialog(QDialog):
         fg = QGridLayout(font_box)
         fg.setHorizontalSpacing(8)
         fg.setVerticalSpacing(6)
-        self.font_combo = QFontComboBox()
+        self.font_combo = MiuixComboBox()
         self.font_combo.setEditable(True)
         self.font_combo.setInsertPolicy(QComboBox.NoInsert)
+        self.font_combo.addItems(sorted(QFontDatabase.families()))
+        completer = self.font_combo.completer()
+        if completer is not None:
+            completer.setFilterMode(Qt.MatchContains)
+            completer.setCaseSensitivity(Qt.CaseInsensitive)
         self.size_spin = configure_spin(QDoubleSpinBox(), 104)
         self.size_spin.setRange(1, 500)
         self.size_spin.setDecimals(2)
@@ -332,7 +334,7 @@ class StyleEditorDialog(QDialog):
         self.shadow_spin = configure_spin(QDoubleSpinBox(), 100)
         self.shadow_spin.setRange(0, 50)
         self.shadow_spin.setDecimals(2)
-        self.border_style = QComboBox()
+        self.border_style = MiuixComboBox()
         self.border_style.addItem("描边", "1")
         self.border_style.addItem("不透明背景框", "3")
         og.addWidget(QLabel("边框"), 0, 0); og.addWidget(self.outline_spin, 0, 1)
@@ -354,7 +356,7 @@ class StyleEditorDialog(QDialog):
         self.angle.setDecimals(2)
         self.spacing.setRange(-100, 200)
         self.spacing.setDecimals(3)
-        self.encoding = QComboBox()
+        self.encoding = MiuixComboBox()
         for label, value in (
                 ("0 - 自动", "0"), ("1 - 默认", "1"),
                 ("128 - Shift_JIS", "128"), ("134 - GB2312", "134"),
@@ -385,21 +387,19 @@ class StyleEditorDialog(QDialog):
         pv.addLayout(prow)
         right.addWidget(preview_box, 1)
         body.addLayout(right, 6)
-        root.addLayout(body, 1)
+        self.body.addLayout(body, 1)
 
         bottom_buttons = QHBoxLayout()
+        bottom_buttons.setSpacing(8)
         bottom_buttons.addStretch(1)
-        self.btn_ok = QPushButton("确认")
-        self.btn_cancel = QPushButton("取消")
-        self.btn_apply = QPushButton("应用")
+        self.btn_cancel = button("取消", "Secondary")
+        self.btn_apply = button("应用", "Secondary")
+        self.btn_ok = button("确认", "Primary")
         self.btn_ok.setDefault(True)
-        self.btn_ok.setMinimumWidth(88)
-        self.btn_cancel.setMinimumWidth(90)
-        self.btn_apply.setMinimumWidth(90)
-        bottom_buttons.addWidget(self.btn_ok)
         bottom_buttons.addWidget(self.btn_cancel)
         bottom_buttons.addWidget(self.btn_apply)
-        root.addLayout(bottom_buttons)
+        bottom_buttons.addWidget(self.btn_ok)
+        self.body.addLayout(bottom_buttons)
         self.btn_ok.clicked.connect(self._confirm)
         self.btn_cancel.clicked.connect(self.reject)
         self.btn_apply.clicked.connect(self._apply)
@@ -535,10 +535,10 @@ class StyleEditorDialog(QDialog):
         values = self.values()
         name = values.get("Name") or ""
         if not name:
-            QMessageBox.warning(self, "样式编辑器", "样式名称不能为空")
+            dialogs.show_warning(self, "样式编辑器", "样式名称不能为空")
             return False
         if "," in name or "\n" in name or "\r" in name:
-            QMessageBox.warning(self, "样式编辑器", "样式名称不能包含英文逗号或换行符")
+            dialogs.show_warning(self, "样式编辑器", "样式名称不能包含英文逗号或换行符")
             return False
         self._values = values
         if self._on_apply is not None:
@@ -559,18 +559,15 @@ class StyleEditorDialog(QDialog):
     def reject(self) -> None:  # noqa: N802
         # 用户点 X / 取消时，若有未应用修改，避免“看着改了但没保存”。
         if self._has_unsaved_values():
-            box = QMessageBox(self)
-            box.setWindowTitle("样式编辑器")
-            box.setIcon(QMessageBox.Question)
-            box.setText("样式有未应用的修改，是否应用？")
-            box.setStandardButtons(
-                QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
-            box.setDefaultButton(QMessageBox.Save)
-            choice = box.exec()
-            if choice == QMessageBox.Save:
+            choice = dialogs.ask_choice(
+                self, "样式编辑器", "样式有未应用的修改，是否应用？",
+                [("cancel", "取消", "Ghost"),
+                 ("discard", "不保存", "Secondary"),
+                 ("save", "保存并关闭", "Primary")])
+            if choice == "save":
                 if self._apply():
                     self.accept()
                 return
-            if choice == QMessageBox.Cancel:
+            if choice != "discard":
                 return
         super().reject()

@@ -20,7 +20,7 @@ from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox,
     QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
+    QLineEdit, QListWidget, QListWidgetItem, QMenu,
     QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy,
     QSlider, QSpinBox, QStackedWidget, QStyledItemDelegate, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
@@ -31,6 +31,7 @@ from core import (
     template_library,
 )
 from core.assfile import format_time
+from . import dialogs
 from .miuix import MiuixCheckBox, MiuixComboBox, MiuixSpinBox
 from .render_player import RenderPlayer
 from .ruby_view import RubyLyricsView
@@ -240,17 +241,10 @@ class TemplatePage(QWidget):
         border: 1px solid #3482FF; background: #3482FF;
     }
     QComboBox#TemplateCombo {
-        background: #F7F8FB; border: 1px solid #E3E6EC; border-radius: 8px;
-        padding: 2px 22px 2px 8px; min-width: 160px; max-width: 230px;
-        min-height: 20px; max-height: 24px;
-        font-size: 11.5px; color: #2A2F3A;
-    }
-    QComboBox#TemplateCombo:focus { border-color: #C7D7FF; background: #FFFFFF; }
-    QComboBox#TemplateCombo::drop-down { border: none; width: 18px; }
-    QComboBox#TemplateCombo QAbstractItemView {
-        background: #FFFFFF; border: 1px solid #E3E6EC; border-radius: 8px;
-        padding: 3px; selection-background-color: #EAF1FF;
-        selection-color: #1E2430; font-size: 11.5px;
+        padding: 2px 28px 2px 10px;
+        min-width: 160px; max-width: 230px;
+        min-height: 18px;
+        font-size: 11.5px;
     }
     QFrame#ModeSegBox { background: #F1F3F7; border-radius: 8px; }
     QPushButton#ModeSeg {
@@ -525,11 +519,11 @@ class TemplatePage(QWidget):
         self.radio_custom.toggled.connect(self._on_template_mode_toggled)
         row2.addWidget(self.radio_default)
         row2.addWidget(self.radio_custom)
-        self.template_combo = QComboBox()
+        self.template_combo = MiuixComboBox()
         self.template_combo.setObjectName("TemplateCombo")
         self.template_combo.setMinimumWidth(160)
         self.template_combo.setMaximumWidth(230)
-        self.template_combo.setFixedHeight(24)
+        self.template_combo.setFixedHeight(26)
         self.template_combo.setSizePolicy(
             QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.template_combo.hide()
@@ -1239,8 +1233,8 @@ class TemplatePage(QWidget):
         self._sync_template_controls()
         self._refresh_singer_list()
         meta = ((project or {}).get("artifacts") or {}).get("sub") or {}
+        self._restore_params(settings.load_template_defaults())
         if meta:
-            self._restore_params(meta.get("params") or {})
             self._show_result(meta)
         else:
             self._clear_result()
@@ -1265,18 +1259,24 @@ class TemplatePage(QWidget):
             self.chk_singer.setChecked(bool(params["singer_color"]))
 
     def _params(self) -> dict:
-        res = [1920, 1080] if self.play_res.currentIndex() == 0 else [2560, 1440]
+        defaults = settings.load_template_defaults()
         return {
-            "advance": self.spins["advance"].value(),
-            "extend": self.spins["extend"].value(),
-            "sep": self.spins["sep"].value(),
-            "countdown": self.chk_countdown.isChecked(),
-            "countdown_text": self.countdown_edit.text() or "●●●",
-            "play_res": res,
-            "singer_color": self.chk_singer.isChecked(),
+            "advance": int(defaults.get("advance", 3000)),
+            "extend": int(defaults.get("extend", 1000)),
+            "sep": int(defaults.get("sep", 4000)),
+            "countdown": bool(defaults.get("countdown", True)),
+            "countdown_text": str(defaults.get("countdown_text") or "●●●"),
+            "play_res": list(defaults.get("play_res") or [1920, 1080]),
+            "singer_color": bool(defaults.get("singer_color", True)),
             "template": str(self.template_path),
             "translation": self._translation_config(),
         }
+
+    def on_settings_updated(self) -> None:
+        self._restore_params(settings.load_template_defaults())
+        self._refresh_ruby_model()
+        if self.project:
+            self.status_hint.setText("全局设置已更新：重新应用模板后生效")
 
     def set_status(self, status: str | None) -> None:
         if status == "running" and not self._running:
@@ -2022,17 +2022,20 @@ class TemplatePage(QWidget):
 
     def _ruby_style_names(self) -> tuple[str, str]:
         track_name = ""
+        page_index = max(0, self._current_track)
         if self._tracks and 0 <= self._current_track < len(self._tracks):
             track_name = str(self._tracks[self._current_track].get("name") or "")
+            page_index = int(self._tracks[self._current_track].get("page", page_index))
+        binding = settings.resolve_track_binding(track_name, page_index)
+        styles = list(binding.get("styles") or ["K1"])
+        trans = list(binding.get("trans_styles") or [])
         translation = self._ruby_source == "translation"
-        if "和声" in track_name:
-            base = "和声翻译" if translation else "和声"
-            furi = "和声翻译-furigana" if translation else "和声-furigana"
-            return base, furi
-        index = max(0, self._current_track)
-        base = "K2" if index % 2 else "K1"
         if translation:
-            base = template.TRANSLATION_STYLE_MAP.get(base, "K1翻译")
+            base = next((t for t in trans if str(t or "").strip()), "")
+            if not base:
+                base = settings.derive_translation_style(styles[0]) or "K1翻译"
+        else:
+            base = styles[0]
         return base, base + "-furigana"
 
     def _ruby_style_map(self) -> dict[str, assfile.Style]:
@@ -2845,7 +2848,7 @@ class TemplatePage(QWidget):
             return
         main_path = projects.workdir(self.project) / "main.ass"
         if not main_path.is_file():
-            QMessageBox.information(
+            dialogs.show_info(
                 self, "导出最终ASS",
                 "还没有生成 main.ass。\n请先点击「应用模板」。")
             return
@@ -2862,7 +2865,7 @@ class TemplatePage(QWidget):
                 return
             shutil.copyfile(main_path, Path(target))
         except OSError as exc:
-            QMessageBox.warning(self, "导出最终ASS", f"导出失败：{exc}")
+            dialogs.show_warning(self, "导出最终ASS", f"导出失败：{exc}")
             return
         self.status_hint.setText(f"已导出：{Path(target).name}")
         self.status_hint.setToolTip(f"已导出最终 ASS：{target}")
@@ -2876,6 +2879,8 @@ class TemplatePage(QWidget):
         dlg = StyleManagerDialog(self.template_path, self.project, self)
         accepted = dlg.exec()
         count = len(template.project_styles(self.project))
+        if getattr(dlg, "bindings_changed", False):
+            self.on_settings_updated()
         if accepted or count:
             # 样式写入工程数据，模板路径保持不变；应用模板时由 core 覆盖同名样式。
             self._refresh_path_label()

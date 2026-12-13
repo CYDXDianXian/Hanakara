@@ -19,20 +19,21 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QProgressBar, QVBoxLayout, QWidget,
 )
 
-from core import projects, render, separate
+from core import projects, render, separate, settings
 from .miuix import (
     IconLabel, MiuixCheckBox, MiuixComboBox, MiuixRadioButton, MiuixSpinBox,
 )
 from .theme import C
 from .widgets import Card, Chip, button
 
+ENCODERS = [("NVENC (N卡)", "nvenc"), ("AMD AMF (A卡/核显)", "amf"), ("CPU (软编)", "cpu")]
 CODECS = [("HEVC", "hevc"), ("H.264", "h264"), ("AV1", "av1")]
 PRESETS = [("质量优先", "quality"), ("均衡", "default"), ("速度优先", "performance")]
 DEPTHS = [("8 bit", 8), ("10 bit", 10)]
 AUDIO_FORMATS = [("复制", "copy"), ("自定义", "wav"), ("导入文件", "import")]
 AUDIO_DEPTHS = [("16 bits", 16), ("24 bits", 24)]
 AUDIO_RATES = [("48000 Hz", 48000), ("44100 Hz", 44100)]
-TAGS = ["卡拉OK", "中字", "Live", "Hi-Res", "双版"]
+TAGS = list(settings.DEFAULT_EXPORT_TAGS)
 TRACKS = {
     "orig": ("复制音频流（on vocal）", "原唱", "视频音轨"),
     "inst": ("生成伴奏（off vocal）", "伴奏", "分离伴奏"),
@@ -130,6 +131,7 @@ class RenderPage(QWidget):
     sepProgress = Signal(int, str)
     sepDone = Signal(dict)
     sepFailed = Signal(str)
+    manageTagsRequested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -142,13 +144,15 @@ class RenderPage(QWidget):
         self._sep_size = 0
         self._sep_auto_failed = False
         self._render_result: dict | None = None
-        self._tags: list[str] = ["卡拉OK", "中字"]
+        self._available_tags: list[str] = settings.load_export_tags()
+        self._tags: list[str] = settings.load_default_export_tags()
         self._running = False
         self._render_phase = "idle"   # idle / encoding / muxing / done / failed
         self._preview_rows: list[dict] = []
         self._sep_logged: set[int] = set()
         self.tracks: dict[str, dict] = {}
         self._build()
+        self._apply_render_defaults()
         self.refresh_toolchain()
 
     # ------------------------------------------------------------------ UI
@@ -238,9 +242,10 @@ class RenderPage(QWidget):
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(7)
-        self.cmb_codec = self._combo(CODECS, 116)
-        self.cmb_depth = self._combo(DEPTHS, 92)
-        self.cmb_preset = self._combo(PRESETS, 124)
+        self.cmb_encoder = self._combo(ENCODERS, 164)
+        self.cmb_codec = self._combo(CODECS, 102)
+        self.cmb_depth = self._combo(DEPTHS, 88)
+        self.cmb_preset = self._combo(PRESETS, 116)
 
         self.spin_bitrate = MiuixSpinBox()
         self.spin_bitrate.setRange(100, 40000)
@@ -260,9 +265,7 @@ class RenderPage(QWidget):
         self.spin_cbr_bitrate.setFixedWidth(128)
 
         grid.addWidget(self._field("编码器"), 0, 0)
-        self.lbl_encoder = QLabel("NVENC")
-        self.lbl_encoder.setStyleSheet("color:#2A2F3A; font-size:12.5px;")
-        grid.addWidget(self.lbl_encoder, 0, 1)
+        grid.addWidget(self.cmb_encoder, 0, 1)
         grid.addWidget(self._field("输出编码"), 0, 2)
         grid.addWidget(self.cmb_codec, 0, 3)
         grid.addWidget(self._field("位深"), 0, 4)
@@ -283,7 +286,9 @@ class RenderPage(QWidget):
         vbr_row.addWidget(self.radio_vbr)
         vbr_row.addWidget(self._field("码率"))
         vbr_row.addWidget(self.spin_bitrate)
-        vbr_row.addWidget(self._field("VBR 质量"))
+        self.lbl_vbr_quality = QLabel("VBR 质量")
+        self.lbl_vbr_quality.setObjectName("FieldLabel")
+        vbr_row.addWidget(self.lbl_vbr_quality)
         vbr_row.addWidget(self.spin_vbr_quality)
         vbr_row.addStretch(1)
         grid.addLayout(vbr_row, 1, 1, 1, 7)
@@ -342,22 +347,28 @@ class RenderPage(QWidget):
         tag_row = QHBoxLayout()
         tag_row.setSpacing(6)
         tag_row.addWidget(self._field("标签快捷选入", "tag"))
-        self.tag_chips: dict[str, TagChip] = {}
-        for tag in TAGS:
-            chip = TagChip(tag)
-            chip.clicked.connect(self._toggle_tag)
-            self.tag_chips[tag] = chip
-            tag_row.addWidget(chip)
+        self.tag_chips_layout = QHBoxLayout()
+        self.tag_chips_layout.setContentsMargins(0, 0, 0, 0)
+        self.tag_chips_layout.setSpacing(6)
+        tag_row.addLayout(self.tag_chips_layout)
+        self.btn_manage_tags = button("管理", "Ghost")
+        self.btn_manage_tags.setFixedHeight(24)
+        self.btn_manage_tags.setToolTip("管理「标签快捷选入」列表与默认勾选")
+        tag_row.addWidget(self.btn_manage_tags)
         tag_row.addStretch(1)
+        self.tag_chips: dict[str, TagChip] = {}
+        self._rebuild_tag_chips()
         card.v.addLayout(tag_row)
         card.v.addStretch(1)
 
         # 联动
         self.btn_folder.clicked.connect(self._open_folder)
+        self.btn_manage_tags.clicked.connect(self.manageTagsRequested.emit)
         self.name_edit.textChanged.connect(self._on_name_changed)
         self.chk_cover.toggled.connect(lambda _on: self._refresh_preview())
         self.radio_vbr.toggled.connect(self._on_rate_mode)
-        for combo in (self.cmb_codec, self.cmb_depth, self.cmb_preset):
+        for combo in (self.cmb_encoder, self.cmb_codec, self.cmb_depth,
+                      self.cmb_preset):
             combo.currentIndexChanged.connect(self._on_video_option)
         for spin in (self.spin_bitrate, self.spin_cbr_bitrate,
                      self.spin_vbr_quality):
@@ -476,12 +487,93 @@ class RenderPage(QWidget):
         return card
 
     # ------------------------------------------------------------------ 状态
+    @staticmethod
+    def _set_combo_data(combo: MiuixComboBox, value) -> None:
+        for idx in range(combo.count()):
+            if combo.itemData(idx) == value:
+                combo.setCurrentIndex(idx)
+                return
+
+    def _rebuild_tag_chips(self) -> None:
+        while self.tag_chips_layout.count():
+            item = self.tag_chips_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+        self.tag_chips.clear()
+        for tag in self._available_tags:
+            chip = TagChip(tag)
+            chip.clicked.connect(self._toggle_tag)
+            self.tag_chips[tag] = chip
+            self.tag_chips_layout.addWidget(chip)
+
+    def _apply_render_defaults(self) -> None:
+        defs = settings.load_render_defaults()
+        for w in (self.cmb_encoder, self.cmb_codec, self.cmb_depth,
+                  self.cmb_preset, self.radio_vbr, self.radio_cbr,
+                  self.spin_bitrate, self.spin_vbr_quality, self.chk_cover):
+            w.blockSignals(True)
+        self._set_combo_data(self.cmb_encoder, defs.get("encoder", "nvenc"))
+        self._set_combo_data(self.cmb_codec, defs.get("codec", "hevc"))
+        self._set_combo_data(self.cmb_depth, int(defs.get("depth", 8)))
+        self._set_combo_data(self.cmb_preset, defs.get("preset", "quality"))
+        if defs.get("rate_mode") == "cbr":
+            self.radio_cbr.setChecked(True)
+            self.spin_cbr_bitrate.setValue(int(defs.get("bitrate", 1500)))
+        else:
+            self.radio_vbr.setChecked(True)
+            self.spin_bitrate.setValue(int(defs.get("bitrate", 800)))
+        self.spin_vbr_quality.setValue(int(defs.get("vbr_quality", 0)))
+        self.chk_cover.setChecked(bool(defs.get("export_cover", False)))
+        for w in (self.cmb_encoder, self.cmb_codec, self.cmb_depth,
+                  self.cmb_preset, self.radio_vbr, self.radio_cbr,
+                  self.spin_bitrate, self.spin_vbr_quality, self.chk_cover):
+            w.blockSignals(False)
+        self._on_rate_mode(self.radio_vbr.isChecked())
+        self._on_video_option()
+
+    def on_settings_updated(self) -> None:
+        self._available_tags = settings.load_export_tags()
+        self._rebuild_tag_chips()
+        if not self._running:
+            self._apply_render_defaults()
+        self._sync_tags_from_name()
+        self.refresh_toolchain()
+        self._refresh_preview()
+        self._refresh_run_state()
+
     def refresh_toolchain(self) -> None:
         self.tool = render.toolchain_info()
-        ok = bool(self.tool.get("ok"))
+        nvenc_ok = bool(self.tool.get("nvenc_ok"))
+        amf_ok = bool(self.tool.get("amf_ok"))
+        cpu_ok = bool(self.tool.get("cpu_ok"))
+        if not nvenc_ok and self.cmb_encoder.currentData() == "nvenc":
+            fallback = "amf" if amf_ok else ("cpu" if cpu_ok else "")
+            if fallback:
+                self.cmb_encoder.blockSignals(True)
+                self._set_combo_data(self.cmb_encoder, fallback)
+                self.cmb_encoder.blockSignals(False)
+                self._on_video_option()
         ver = self.tool.get("version") or ""
-        self.lbl_encoder.setText("NVENC" if ok else "NVENC（缺失）")
-        self.lbl_encoder.setToolTip(ver or self.tool.get("reason") or "")
+        amf_encs = " / ".join(
+            render.CODEC_NAMES[k] for k in (self.tool.get("amf_encoders") or {})
+        ) or "未检测到"
+        cpu_encs = ", ".join((self.tool.get("cpu_encoders") or {}).values()) or "x264/x265"
+        gpu_dev = settings.load_gpu_device()
+        vendor, idx = settings.parse_gpu_device(gpu_dev)
+        if vendor == "cpu":
+            gpu_txt = "仅 CPU"
+        elif vendor in ("nvidia", "amd", "intel") and idx.isdigit():
+            gpu_txt = f"{vendor.upper()} #{idx}"
+        else:
+            gpu_txt = "自动 GPU"
+        self.cmb_encoder.setToolTip(
+            f"NVENC：{ver or self.tool.get('reason') or '不可用'}（设备：{gpu_txt}）\n"
+            f"AMD AMF (A卡/核显)：{amf_encs}\n"
+            f"CPU 软编：{cpu_encs}"
+        )
         self._refresh_run_state()
 
     def _append_log(self, text: str) -> None:
@@ -526,11 +618,17 @@ class RenderPage(QWidget):
             self._append_log("伴奏：" + self._sep_log_text())
         if project is not None and changed:
             state = separate.status(project)
-            if (not self._sep_auto_failed
-                    and self._needs_separation()
-                    and state["state"] in ("missing", "stale")
-                    and state["toolchain"].get("ok")):
-                self._start_separation()
+            auto_sep = bool(settings.load().get("auto_separate_on_open", True))
+            if state["state"] in ("missing", "stale"):
+                if not auto_sep:
+                    self._append_log("伴奏：已关闭自动分离（可在 ③ 或下方按钮手动分离）")
+                elif (not self._sep_auto_failed
+                      and self._needs_separation()
+                      and state["toolchain"].get("ok")):
+                    self._start_separation()
+        self.btn_resep.setText(
+            "开始分离" if self._sep_state in ("missing", "stale") else "重新分离"
+        )
         self._update_audio_controls()
         self._refresh_preview()
         self._refresh_run_state()
@@ -579,6 +677,9 @@ class RenderPage(QWidget):
             meta = self.project.get("meta") or {}
             title = meta.get("title") or "未命名"
             artist = meta.get("artist") or ""
+            defaults = settings.load_default_export_tags()
+            if not saved:
+                self._tags = list(defaults)
             tags = "/".join(self._tags) if self._tags else ""
             default = (f"【{tags}】 " if tags else "") + title
             if artist:
@@ -601,8 +702,8 @@ class RenderPage(QWidget):
         if match:
             raw = match.group(1).replace("／", "/")
             current = [t.strip() for t in raw.split("/") if t.strip()]
-        known = [t for t in TAGS if t in current]
-        others = [t for t in current if t not in TAGS]
+        known = [t for t in self._available_tags if t in current]
+        others = [t for t in current if t not in self._available_tags]
         self._tags = known + others
         for tag, chip in self.tag_chips.items():
             chip.set_selected(tag in self._tags)
@@ -611,7 +712,9 @@ class RenderPage(QWidget):
         if tag in self._tags:
             self._tags = [t for t in self._tags if t != tag]
         else:
-            self._tags = [t for t in TAGS if t in set(self._tags) | {tag}]
+            known = [t for t in self._available_tags if t in set(self._tags) | {tag}]
+            others = [t for t in self._tags if t not in self._available_tags and t != tag]
+            self._tags = known + others
         text = self.name_edit.text()
         body = re.sub(r"^[\[【][^\]】]*[\]】]\s*", "", text) or \
             ((self.project or {}).get("meta", {}).get("title") or "")
@@ -952,10 +1055,27 @@ class RenderPage(QWidget):
 
     def _on_video_option(self, _index: int = 0) -> None:
         codec = self.cmb_codec.currentData()
+        enc = self.cmb_encoder.currentData()
         self.cmb_depth.setEnabled(codec in ("hevc", "av1"))
         if codec == "h264" and self.cmb_depth.currentData() == 10:
             self.cmb_depth.setCurrentIndex(0)
+        if enc == "cpu":
+            self.lbl_vbr_quality.setText("CRF 质量")
+            self.spin_vbr_quality.setToolTip(
+                "0 = 按目标码率；1~51 = CRF 恒定质量（值越小画质越高，推荐 18~24）"
+            )
+        elif enc == "amf":
+            self.lbl_vbr_quality.setText("QVBR 质量")
+            self.spin_vbr_quality.setToolTip(
+                "0 = VBR 峰值模式；1~51 = AMD AMF QVBR 质量目标（值越小画质越高，推荐 18~26）"
+            )
+        else:
+            self.lbl_vbr_quality.setText("VBR 质量")
+            self.spin_vbr_quality.setToolTip(
+                "0 = 自动；1~51 = NVENC 目标质量（值越小画质越高）"
+            )
         self._refresh_preview()
+        self._refresh_run_state()
 
     # ------------------------------------------------------------------ 分离
     def _start_separation(self, manual: bool = False) -> None:
@@ -1015,7 +1135,9 @@ class RenderPage(QWidget):
 
     # ------------------------------------------------------------------ 运行
     def _params(self) -> dict:
+        render_defs = settings.load_render_defaults()
         p = {
+            "encoder": self.cmb_encoder.currentData() or "nvenc",
             "codec": self.cmb_codec.currentData(),
             "rate_mode": "vbr" if self.radio_vbr.isChecked() else "cbr",
             "bitrate": (self.spin_bitrate.value() if self.radio_vbr.isChecked()
@@ -1023,6 +1145,8 @@ class RenderPage(QWidget):
             "vbr_quality": self.spin_vbr_quality.value(),
             "preset": self.cmb_preset.currentData(),
             "depth": self.cmb_depth.currentData(),
+            "decode": render_defs.get("decode", "hw"),
+            "gpu_device": settings.load_gpu_device(),
             "export_cover": self.chk_cover.isChecked(),
             "name": self.name_edit.text().strip(),
         }
@@ -1058,10 +1182,47 @@ class RenderPage(QWidget):
         has_ass = (work / "main.ass").is_file()
         need_sep = self._needs_separation()
         sep_ready = (self._sep_state == "ready") or not need_sep
-        ready = bool(self.tool.get("ok") and has_ass and sep_ready
+        enc = self.cmb_encoder.currentData() or "nvenc"
+        codec = self.cmb_codec.currentData() or "hevc"
+        depth = int(self.cmb_depth.currentData() or 8)
+        amf_encs = self.tool.get("amf_encoders") or {}
+        enc_err = ""
+        if enc == "nvenc":
+            enc_ok = bool(self.tool.get("nvenc_ok"))
+            if not enc_ok:
+                if self.tool.get("amf_ok"):
+                    enc_err = "NVENC 不可用：请在上方切换为「AMD AMF (A卡/核显)」或「CPU (软编)」"
+                elif self.tool.get("cpu_ok"):
+                    enc_err = "NVENC 不可用：请在上方将编码器切换为「CPU (软编)」"
+                else:
+                    enc_err = self.tool.get("reason") or "压制工具链不可用"
+        elif enc == "amf":
+            if not self.tool.get("amf_ok"):
+                enc_ok = False
+                enc_err = "未检测到可用的 AMD AMF 编码器：请确认 A 卡/核显驱动或切换 NVENC / CPU"
+            elif codec not in amf_encs:
+                enc_ok = False
+                supported = " / ".join(render.CODEC_NAMES[k] for k in amf_encs)
+                enc_err = (
+                    f"当前 A 卡/核显不支持 {render.CODEC_NAMES.get(codec, codec)} AMF"
+                    f"（支持：{supported}）"
+                )
+            elif codec == "hevc" and depth >= 10 and not self.tool.get("amf_10bit_ok"):
+                enc_ok = False
+                enc_err = "当前 A 卡/核显驱动不支持 10-bit HEVC AMF，请将位深改为 8 bit"
+            else:
+                enc_ok = True
+        else:
+            enc_ok = bool(self.tool.get("cpu_ok"))
+            if not enc_ok:
+                enc_err = self.tool.get("reason") or "缺少 ffmpeg，无法使用 CPU 软编"
+        ready = bool(enc_ok and has_ass and sep_ready
                      and not self._running and self.render_job is None)
         self.btn_run.setEnabled(ready)
         if self._running or self.render_job is not None:
+            return
+        if not enc_ok:
+            self.status_hint.setText(enc_err)
             return
         if not has_ass:
             self.status_hint.setText("还没有 main.ass：先完成 ⑤ 应用模板")
@@ -1084,10 +1245,11 @@ class RenderPage(QWidget):
         self.btn_run.setEnabled(not running)
         self.btn_cancel.setVisible(running)
         widgets = [
-            self.cmb_codec, self.cmb_depth, self.cmb_preset,
+            self.cmb_encoder, self.cmb_codec, self.cmb_depth, self.cmb_preset,
             self.radio_vbr, self.radio_cbr,
             self.spin_bitrate, self.spin_cbr_bitrate, self.spin_vbr_quality,
             self.chk_cover, self.name_edit, self.btn_resep, self.btn_folder,
+            self.btn_manage_tags,
         ]
         for kind, tr in self.tracks.items():
             widgets += [tr["enabled"], tr["keep"], tr["format"],
@@ -1116,8 +1278,9 @@ class RenderPage(QWidget):
             self.notified.emit("等伴奏分离完成后再开始压制")
             return
         p = self._params()
+        enc_label = render.ENCODER_NAMES.get(p["encoder"], p["encoder"].upper())
         self._append_log(
-            f"开始压制：{render.CODEC_NAMES.get(p['codec'], p['codec'])} / "
+            f"开始压制：{enc_label} / {render.CODEC_NAMES.get(p['codec'], p['codec'])} / "
             f"{p['rate_mode'].upper()} {p['bitrate']}kbps / "
             f"{'保留原唱' if p['orig_keep'] else '不保留原唱'}、"
             f"{'保留伴奏' if p['inst_keep'] else '不保留伴奏'}")

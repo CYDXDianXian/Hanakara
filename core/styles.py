@@ -140,3 +140,42 @@ def add_or_replace(style: dict) -> list[dict]:
         styles.append(_style(style))
     save(styles)
     return styles
+
+
+STYLE_CATEGORIES = ("主歌词", "和声 / 对唱", "翻译", "信息 / 辅助")
+
+
+def classify_style(name: str, bindings: dict | None = None) -> str:
+    """按绑定规则或样式名归类到四个标准分类。"""
+    clean = str(name or "").strip()
+    if not clean:
+        return "信息 / 辅助"
+    if bindings is None:
+        from . import settings  # noqa: PLC0415
+        bindings = settings.load_track_bindings()
+
+    trans_set: set[str] = set()
+    main_set: set[str] = {"K1", "K2"}
+    other_set: set[str] = {"K3", "K4", "和声", "和声K1", "和声K2"}
+    for key, rule in (bindings or {}).items():
+        if not isinstance(rule, dict):
+            continue
+        for tst in rule.get("trans_styles") or []:
+            if str(tst or "").strip():
+                trans_set.add(str(tst).strip())
+        for st in rule.get("styles") or []:
+            s = str(st or "").strip()
+            if not s:
+                continue
+            if key == "主词":
+                main_set.add(s)
+            else:
+                other_set.add(s)
+
+    if clean.endswith("翻译") or clean in trans_set:
+        return "翻译"
+    if clean in main_set:
+        return "主歌词"
+    if clean in other_set:
+        return "和声 / 对唱"
+    return "信息 / 辅助"

@@ -23,18 +23,20 @@ import threading
 import time
 from pathlib import Path
 
-from . import audio, projects, separate, storage
+from . import assfile, audio, projects, separate, settings, storage
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 DEFAULTS = {
+    "encoder": "nvenc",       # nvenc / cpu
     "codec": "hevc",          # hevc / h264 / av1
     "rate_mode": "vbr",       # vbr / cbr
     "bitrate": 800,           # kbps
-    "vbr_quality": 0,         # 0 = auto；VBR 模式下的质量目标（0-51）
+    "vbr_quality": 0,         # 0 = auto；VBR/CRF 质量（0-51）
     "preset": "quality",      # performance / default / quality
     "depth": 8,               # 8 / 10
     "decode": "hw",           # hw / sw
+    "gpu_device": "auto",     # auto / cpu / 0 / 1 ...
     "scale": "source",        # source / 1080p / 720p
     "burn": True,
     "gop": 0,                 # 0 = auto
@@ -62,10 +64,15 @@ DEFAULTS = {
 }
 
 CODEC_NAMES = {"hevc": "HEVC", "h264": "H.264", "av1": "AV1"}
+ENCODER_NAMES = {"nvenc": "NVENC", "amf": "AMD AMF", "cpu": "CPU"}
 AUDIO_KINDS = {"orig": ("原唱", "on vocal"), "inst": ("伴奏", "off vocal")}
 _TMP_VIDEO = "render_tmp_video.mkv"
 _FRAMES_RE = re.compile(r"(\d+)\s+frames")
+_OUT_TIME_US_RE = re.compile(r"^out_time_us=(\d+)$")
+_FRAME_EQ_RE = re.compile(r"^frame=(\d+)$")
 _CHANNELS = 2
+_CPU_ENCODERS_CACHE: dict[str, dict[str, str]] = {}
+_AMF_PROBE_CACHE: dict[str, tuple[dict[str, str], bool]] = {}
 
 
 class RenderError(RuntimeError):
@@ -77,27 +84,128 @@ class Cancelled(RuntimeError):
 
 
 # ---------------------------------------------------------------- 工具链
+def _detect_cpu_encoders(ffmpeg: str) -> dict[str, str]:
+    hit = _CPU_ENCODERS_CACHE.get(ffmpeg)
+    if hit is not None:
+        return dict(hit)
+    fallback = {"h264": "libx264", "hevc": "libx265", "av1": "libaom-av1"}
+    try:
+        proc = subprocess.run(
+            [ffmpeg, "-v", "error", "-encoders"],
+            capture_output=True, timeout=10, creationflags=CREATE_NO_WINDOW,
+        )
+        text = (proc.stdout or b"").decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return fallback
+    if proc.returncode != 0 or not text.strip():
+        return fallback
+    found: dict[str, str] = {}
+    if re.search(r"\blibx264\b", text):
+        found["h264"] = "libx264"
+    if re.search(r"\blibx265\b", text):
+        found["hevc"] = "libx265"
+    if re.search(r"\blibsvtav1\b", text):
+        found["av1"] = "libsvtav1"
+    elif re.search(r"\blibaom-av1\b", text):
+        found["av1"] = "libaom-av1"
+    if not found:
+        return fallback
+    _CPU_ENCODERS_CACHE[ffmpeg] = found
+    return dict(found)
+
+
+def _detect_amf_encoders(ffmpeg: str) -> tuple[dict[str, str], bool]:
+    """探测本机 AMD 显卡/APU 核显实际可用的 AMF 硬件编码器与 HEVC 10-bit 支持。"""
+    hit = _AMF_PROBE_CACHE.get(ffmpeg)
+    if hit is not None:
+        return dict(hit[0]), hit[1]
+    try:
+        proc = subprocess.run(
+            [ffmpeg, "-v", "error", "-encoders"],
+            capture_output=True, timeout=10, creationflags=CREATE_NO_WINDOW,
+        )
+        text = (proc.stdout or b"").decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return {}, False
+    if proc.returncode != 0 or not text.strip():
+        return {}, False
+
+    found: dict[str, str] = {}
+    for codec, enc in (("h264", "h264_amf"), ("hevc", "hevc_amf"), ("av1", "av1_amf")):
+        if not re.search(rf"\b{re.escape(enc)}\b", text):
+            continue
+        try:
+            probe_cmd = [
+                ffmpeg, "-v", "error", "-f", "lavfi",
+                "-i", "color=c=black:s=320x180:r=24:d=0.08",
+                "-c:v", enc, "-pix_fmt", "yuv420p", "-f", "null", "-",
+            ]
+            p = subprocess.run(
+                probe_cmd, capture_output=True, timeout=5,
+                creationflags=CREATE_NO_WINDOW,
+            )
+            if p.returncode == 0:
+                found[codec] = enc
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+
+    hevc_10bit = False
+    if "hevc" in found:
+        try:
+            p10 = subprocess.run(
+                [
+                    ffmpeg, "-v", "error", "-f", "lavfi",
+                    "-i", "color=c=black:s=320x180:r=24:d=0.08",
+                    "-c:v", "hevc_amf", "-profile", "main10",
+                    "-pix_fmt", "p010le", "-f", "null", "-",
+                ],
+                capture_output=True, timeout=5, creationflags=CREATE_NO_WINDOW,
+            )
+            hevc_10bit = p10.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    _AMF_PROBE_CACHE[ffmpeg] = (dict(found), hevc_10bit)
+    return dict(found), hevc_10bit
+
+
 def toolchain_info() -> dict:
     root = storage.program_dir()
     nvenc = root / "tools" / "NVEncC" / "NVEncC64.exe"
     ffmpeg = shutil.which("ffmpeg")
-    info = {"ok": False, "reason": "", "nvenc": "", "ffmpeg": "", "version": ""}
-    info["nvenc"] = str(nvenc) if nvenc.is_file() else ""
-    info["ffmpeg"] = ffmpeg or ""
-    if not nvenc.is_file():
-        info["reason"] = f"缺少 NVEncC：{nvenc}"
-        return info
+    nvenc_exists = nvenc.is_file()
+    amf_encs, amf_10bit = _detect_amf_encoders(ffmpeg) if ffmpeg else ({}, False)
+    info = {
+        "ok": False,
+        "reason": "",
+        "nvenc": str(nvenc) if nvenc_exists else "",
+        "ffmpeg": ffmpeg or "",
+        "version": "",
+        "ffmpeg_ok": bool(ffmpeg),
+        "nvenc_ok": bool(nvenc_exists and ffmpeg),
+        "amf_ok": bool(amf_encs),
+        "amf_encoders": amf_encs,
+        "amf_10bit_ok": amf_10bit,
+        "cpu_ok": bool(ffmpeg),
+        "cpu_encoders": _detect_cpu_encoders(ffmpeg) if ffmpeg else {},
+    }
     if not ffmpeg:
         info["reason"] = "找不到 ffmpeg（PATH 里没有）"
         return info
-    try:
-        proc = subprocess.run([str(nvenc), "--version"], capture_output=True,
-                              timeout=30, creationflags=CREATE_NO_WINDOW)
-        text = (proc.stdout or proc.stderr).decode("utf-8", "replace")
-        first = text.strip().splitlines()[0] if text.strip() else ""
-        info["version"] = first[:120]
-    except (OSError, subprocess.TimeoutExpired):
-        pass
+    if not nvenc_exists:
+        info["reason"] = (
+            f"缺少 NVEncC：{nvenc}（可切换为 AMD AMF 或 CPU 软编）"
+            if amf_encs else f"缺少 NVEncC：{nvenc}（可切换为 CPU 软编）"
+        )
+    else:
+        try:
+            proc = subprocess.run([str(nvenc), "--version"], capture_output=True,
+                                  timeout=30, creationflags=CREATE_NO_WINDOW)
+            text = (proc.stdout or proc.stderr).decode("utf-8", "replace")
+            first = text.strip().splitlines()[0] if text.strip() else ""
+            info["version"] = first[:120]
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     info["ok"] = True
     return info
 
@@ -272,6 +380,8 @@ def _extract_audio(src: Path, out: Path, item: dict, log) -> int:
 
 def _plan(params: dict) -> dict:
     p = {**DEFAULTS, **(params or {})}
+    enc_raw = str(p.get("encoder") or "nvenc").lower()
+    encoder = enc_raw if enc_raw in ("nvenc", "amf", "cpu") else "nvenc"
     codec = str(p.get("codec") or "hevc").lower()
     if codec not in CODEC_NAMES:
         codec = "hevc"
@@ -281,6 +391,16 @@ def _plan(params: dict) -> dict:
         preset = "quality"
     depth = 10 if int(p.get("depth") or 8) >= 10 and codec in ("hevc", "av1") else 8
     scale = str(p.get("scale") or "source").lower()
+    gpu_device = (
+        settings.load_gpu_device({"gpu_device": p.get("gpu_device")})
+        if (params and "gpu_device" in params)
+        else settings.load_gpu_device()
+    )
+    decode = (
+        "sw"
+        if gpu_device == "cpu" or str(p.get("decode") or "hw").lower() == "sw"
+        else "hw"
+    )
 
     def audio_format(key: str) -> str:
         raw = str(p.get(key) or "copy").lower()
@@ -313,11 +433,13 @@ def _plan(params: dict) -> dict:
         return bool(p.get(key, default))
 
     return {
+        "encoder": encoder,
         "codec": codec, "rate_mode": "cbr" if rate == "cbr" else "vbr",
         "bitrate": max(100, int(p.get("bitrate") or 800)),
         "vbr_quality": max(0.0, min(63.0, float(p.get("vbr_quality") or 0))),
         "preset": preset, "depth": depth,
-        "decode": "sw" if str(p.get("decode") or "hw").lower() == "sw" else "hw",
+        "decode": decode,
+        "gpu_device": gpu_device,
         "scale": scale if scale in ("1080p", "720p") else "source",
         "burn": bool(p.get("burn", True)),
         "gop": max(0, int(p.get("gop") or 0)),
@@ -350,19 +472,37 @@ def _scale_size(plan: dict, probe: dict) -> tuple[int, int] | None:
     return (w, h)
 
 
-def ffmpeg_prep_command(media: Path, workdir: Path, plan: dict, probe: dict) -> list[str]:
-    """ffmpeg：解码 + 烧字幕 + 缩放 → y4m 到 stdout。"""
-    ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
+def _build_vf(workdir: Path, plan: dict, probe: dict) -> list[str]:
     vf = []
     target = _scale_size(plan, probe)
     if target:
         vf.append(f"scale={target[0]}:{target[1]}:flags=lanczos")
     if plan["burn"]:
-        vf.append("ass=main.ass")
+        play_res = assfile.read_play_res(Path(workdir) / "main.ass")
+        if play_res is not None:
+            vf.append(f"ass=main.ass:original_size={play_res[0]}x{play_res[1]}")
+        else:
+            vf.append("ass=main.ass")
+    return vf
+
+
+def ffmpeg_prep_command(media: Path, workdir: Path, plan: dict, probe: dict) -> list[str]:
+    """ffmpeg：解码 + 烧字幕 + 缩放 → y4m 到 stdout。"""
+    ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
+    vf = _build_vf(workdir, plan, probe)
     fps = round(float(probe.get("fps") or 30.0), 3) or 30.0
     cmd = [ffmpeg, "-v", "error", "-nostdin"]
-    if plan["decode"] == "hw":
-        cmd += ["-hwaccel", "cuda"]
+    gpu_vendor, gpu_idx = settings.parse_gpu_device(plan.get("gpu_device"))
+    if plan["decode"] == "hw" and gpu_vendor != "cpu":
+        if gpu_vendor in ("amd", "intel"):
+            cmd += ["-hwaccel", "d3d11va"]
+            dx = settings.dxgi_device_index(gpu_vendor, gpu_idx)
+            if dx is not None:
+                cmd += ["-hwaccel_device", dx]
+        else:
+            cmd += ["-hwaccel", "cuda"]
+            if gpu_vendor == "nvidia" and gpu_idx.isdigit():
+                cmd += ["-hwaccel_device", gpu_idx]
     cmd += ["-i", str(media), "-an", "-sn"]
     if vf:
         cmd += ["-vf", ",".join(vf)]
@@ -375,6 +515,9 @@ def nvenc_command(plan: dict, out: Path) -> list[str]:
     nvenc = toolchain_info()["nvenc"]
     cmd = [nvenc, "--y4m", "-i", "-", "--codec", plan["codec"],
            "--preset", plan["preset"]]
+    gpu_vendor, gpu_idx = settings.parse_gpu_device(plan.get("gpu_device"))
+    if gpu_vendor == "nvidia" and gpu_idx.isdigit():
+        cmd += ["--device", gpu_idx]
     if plan["rate_mode"] == "cbr":
         cmd += ["--cbr", str(plan["bitrate"])]
     else:
@@ -391,6 +534,148 @@ def nvenc_command(plan: dict, out: Path) -> list[str]:
         except ValueError:
             cmd += plan["custom"].split()
     cmd += ["-o", str(out)]
+    return cmd
+
+
+def ffmpeg_cpu_command(
+    media: Path,
+    workdir: Path,
+    plan: dict,
+    probe: dict,
+    out: Path,
+    cpu_encoders: dict[str, str] | None = None,
+) -> list[str]:
+    """纯 CPU 软编单进程命令（libx264 / libx265 / libsvtav1 或 libaom-av1）。"""
+    ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
+    enc_map = cpu_encoders or _detect_cpu_encoders(ffmpeg)
+    codec = plan["codec"]
+    vcodec = enc_map.get(codec) or {
+        "h264": "libx264", "hevc": "libx265", "av1": "libaom-av1",
+    }[codec]
+    vf = _build_vf(workdir, plan, probe)
+    fps = round(float(probe.get("fps") or 30.0), 3) or 30.0
+    br = int(plan["bitrate"])
+    q = float(plan["vbr_quality"])
+    preset_key = plan["preset"]
+
+    cmd = [ffmpeg, "-v", "error", "-nostdin", "-y", "-i", str(media), "-an", "-sn"]
+    if vf:
+        cmd += ["-vf", ",".join(vf)]
+    cmd += ["-fps_mode", "cfr", "-r", f"{fps:g}"]
+
+    pix_fmt = "yuv420p10le" if (plan["depth"] >= 10 and codec in ("hevc", "av1")) else "yuv420p"
+    cmd += ["-c:v", vcodec]
+    if vcodec == "libx264":
+        p_map = {"quality": "slow", "default": "medium", "performance": "veryfast"}
+        cmd += ["-preset", p_map[preset_key], "-pix_fmt", "yuv420p"]
+        if plan["rate_mode"] == "cbr":
+            cmd += ["-b:v", f"{br}k", "-minrate", f"{br}k",
+                    "-maxrate", f"{br}k", "-bufsize", f"{br * 2}k"]
+        elif q > 0:
+            cmd += ["-crf", f"{min(51.0, q):g}"]
+        else:
+            cmd += ["-b:v", f"{br}k", "-maxrate", f"{int(br * 1.5)}k",
+                    "-bufsize", f"{br * 2}k"]
+    elif vcodec == "libx265":
+        p_map = {"quality": "slow", "default": "medium", "performance": "faster"}
+        cmd += ["-preset", p_map[preset_key], "-pix_fmt", pix_fmt,
+                "-x265-params", "log-level=error"]
+        if plan["rate_mode"] == "cbr":
+            cmd += ["-b:v", f"{br}k", "-minrate", f"{br}k",
+                    "-maxrate", f"{br}k", "-bufsize", f"{br * 2}k"]
+        elif q > 0:
+            cmd += ["-crf", f"{min(51.0, q):g}"]
+        else:
+            cmd += ["-b:v", f"{br}k", "-maxrate", f"{int(br * 1.5)}k",
+                    "-bufsize", f"{br * 2}k"]
+    elif vcodec == "libsvtav1":
+        p_map = {"quality": "5", "default": "7", "performance": "10"}
+        cmd += ["-preset", p_map[preset_key], "-pix_fmt", pix_fmt]
+        if plan["rate_mode"] == "cbr":
+            cmd += ["-b:v", f"{br}k", "-maxrate", f"{br}k",
+                    "-bufsize", f"{br * 2}k"]
+        elif q > 0:
+            cmd += ["-crf", f"{min(63.0, q):g}"]
+        else:
+            cmd += ["-b:v", f"{br}k"]
+    else:  # libaom-av1
+        p_map = {"quality": "4", "default": "6", "performance": "8"}
+        cmd += ["-cpu-used", p_map[preset_key], "-row-mt", "1", "-pix_fmt", pix_fmt]
+        if plan["rate_mode"] == "cbr":
+            cmd += ["-b:v", f"{br}k", "-minrate", f"{br}k",
+                    "-maxrate", f"{br}k", "-bufsize", f"{br * 2}k"]
+        elif q > 0:
+            cmd += ["-crf", f"{min(63.0, q):g}", "-b:v", "0"]
+        else:
+            cmd += ["-b:v", f"{br}k"]
+
+    if plan["gop"] > 0:
+        cmd += ["-g", str(plan["gop"])]
+    if plan["custom"]:
+        try:
+            cmd += shlex.split(plan["custom"])
+        except ValueError:
+            cmd += plan["custom"].split()
+    cmd += ["-progress", "pipe:1", "-nostats", str(out)]
+    return cmd
+
+
+def ffmpeg_amf_command(
+    media: Path,
+    workdir: Path,
+    plan: dict,
+    probe: dict,
+    out: Path,
+    amf_encoders: dict[str, str] | None = None,
+) -> list[str]:
+    """AMD 显卡 / Ryzen APU 核显 AMF 硬件编码单进程命令。"""
+    ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
+    enc_map = amf_encoders or _detect_amf_encoders(ffmpeg)[0]
+    codec = plan["codec"]
+    vcodec = enc_map.get(codec) or f"{codec}_amf"
+    vf = _build_vf(workdir, plan, probe)
+    fps = round(float(probe.get("fps") or 30.0), 3) or 30.0
+    br = int(plan["bitrate"])
+    q = float(plan["vbr_quality"])
+    q_map = {"quality": "quality", "default": "balanced", "performance": "speed"}
+    q_preset = q_map[plan["preset"]]
+
+    cmd = [ffmpeg, "-v", "error", "-nostdin", "-y"]
+    gpu_vendor, gpu_idx = settings.parse_gpu_device(plan.get("gpu_device"))
+    if plan["decode"] == "hw" and gpu_vendor != "cpu":
+        amd_dx = settings.dxgi_device_index("amd", gpu_idx if gpu_vendor == "amd" else "0")
+        if amd_dx is not None:
+            cmd += ["-hwaccel", "d3d11va", "-hwaccel_device", amd_dx]
+    cmd += ["-i", str(media), "-an", "-sn"]
+    if vf:
+        cmd += ["-vf", ",".join(vf)]
+    cmd += ["-fps_mode", "cfr", "-r", f"{fps:g}", "-c:v", vcodec, "-quality", q_preset]
+
+    if plan["depth"] >= 10 and codec == "hevc":
+        cmd += ["-profile", "main10", "-pix_fmt", "p010le"]
+    elif plan["depth"] >= 10 and codec == "av1":
+        cmd += ["-pix_fmt", "p010le"]
+    else:
+        cmd += ["-pix_fmt", "yuv420p"]
+
+    if plan["rate_mode"] == "cbr":
+        cmd += ["-rc", "cbr", "-b:v", f"{br}k",
+                "-maxrate", f"{br}k", "-bufsize", f"{br * 2}k"]
+    elif q > 0:
+        cmd += ["-rc", "qvbr", "-qvbr_quality_level",
+                f"{max(1, min(51, int(round(q))))}", "-b:v", f"{br}k"]
+    else:
+        cmd += ["-rc", "vbr_peak", "-b:v", f"{br}k",
+                "-maxrate", f"{int(br * 1.5)}k", "-bufsize", f"{br * 2}k"]
+
+    if plan["gop"] > 0:
+        cmd += ["-g", str(plan["gop"])]
+    if plan["custom"]:
+        try:
+            cmd += shlex.split(plan["custom"])
+        except ValueError:
+            cmd += plan["custom"].split()
+    cmd += ["-progress", "pipe:1", "-nostats", str(out)]
     return cmd
 
 
@@ -426,6 +711,102 @@ def _pump_lines(stream, sink: list, limit: int = 60, progress=None) -> None:
                 progress(text)
 
 
+def _run_ffmpeg_single_pipeline(
+    ff_cmd: list[str],
+    label: str,
+    workdir: Path,
+    probe: dict,
+    tmp_video: Path,
+    progress,
+    log,
+    cancelled,
+) -> dict:
+    enc_idx = ff_cmd.index("-c:v") + 1 if "-c:v" in ff_cmd else -1
+    enc_name = ff_cmd[enc_idx] if enc_idx >= 0 else label
+    log(f"› {label}（{enc_name}）")
+    fps = probe["fps"] or 30.0
+    total_frames = max(1, int(round(probe["duration_s"] * fps)))
+    duration_us = max(1, int(round(probe["duration_s"] * 1_000_000)))
+
+    ff_proc = subprocess.Popen(
+        ff_cmd, cwd=str(workdir), stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        creationflags=CREATE_NO_WINDOW,
+    )
+    ff_tail: list[str] = []
+    prog_tail: list[str] = []
+    last_pct = -1
+
+    def prog_cb(text: str) -> None:
+        nonlocal last_pct
+        m_us = _OUT_TIME_US_RE.match(text)
+        m_fr = _FRAME_EQ_RE.match(text) if not m_us else None
+        pct = None
+        if m_us:
+            pct = 2 + int(int(m_us.group(1)) * 76 / duration_us)
+        elif m_fr:
+            pct = 2 + int(int(m_fr.group(1)) * 76 / total_frames)
+        if pct is not None:
+            pct = max(0, min(80, pct))
+            if pct != last_pct:
+                last_pct = pct
+                progress(pct, f"编码 {pct}%")
+
+    t_out = threading.Thread(target=_pump_lines, args=(ff_proc.stdout, prog_tail),
+                             kwargs={"progress": prog_cb}, daemon=True)
+    t_err = threading.Thread(target=_pump_lines, args=(ff_proc.stderr, ff_tail),
+                             daemon=True)
+    t_out.start()
+    t_err.start()
+    started = time.monotonic()
+    while True:
+        if cancelled():
+            try:
+                ff_proc.kill()
+            except OSError:
+                pass
+            try:
+                ff_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            t_out.join(timeout=3)
+            t_err.join(timeout=3)
+            _unlink(tmp_video)
+            raise Cancelled()
+        if ff_proc.poll() is not None:
+            break
+        time.sleep(0.1)
+        if time.monotonic() - started > 12 * 3600:
+            raise RenderError(f"{label} 超时（>12 小时）")
+    ff_code = ff_proc.wait()
+    t_out.join(timeout=3)
+    t_err.join(timeout=3)
+    if cancelled():
+        _unlink(tmp_video)
+        raise Cancelled()
+    if ff_code != 0 or not tmp_video.is_file() or tmp_video.stat().st_size < 256:
+        _unlink(tmp_video)
+        tail = " | ".join((ff_tail or ["未知错误"])[-4:])
+        raise RenderError(f"{label} 失败（{ff_code}）：{tail[:400]}")
+    return probe
+
+
+def _run_cpu_pipeline(media: Path, workdir: Path, plan: dict, probe: dict,
+                      tmp_video: Path, progress, log, cancelled) -> dict:
+    ff_cmd = ffmpeg_cpu_command(media, workdir, plan, probe, tmp_video)
+    return _run_ffmpeg_single_pipeline(
+        ff_cmd, "ffmpeg CPU 软编", workdir, probe, tmp_video, progress, log, cancelled,
+    )
+
+
+def _run_amf_pipeline(media: Path, workdir: Path, plan: dict, probe: dict,
+                      tmp_video: Path, progress, log, cancelled) -> dict:
+    ff_cmd = ffmpeg_amf_command(media, workdir, plan, probe, tmp_video)
+    return _run_ffmpeg_single_pipeline(
+        ff_cmd, "ffmpeg AMD AMF 硬编", workdir, probe, tmp_video, progress, log, cancelled,
+    )
+
+
 def _run_pipeline(project: dict, workdir: Path, plan: dict, tmp_video: Path,
                   progress, log, cancelled) -> dict:
     media = audio.project_media(project)
@@ -434,6 +815,12 @@ def _run_pipeline(project: dict, workdir: Path, plan: dict, tmp_video: Path,
     probe = _probe(media)
     if probe["duration_s"] <= 0:
         raise RenderError("读不到视频时长")
+    if plan["encoder"] == "cpu":
+        return _run_cpu_pipeline(media, workdir, plan, probe, tmp_video,
+                                 progress, log, cancelled)
+    if plan["encoder"] == "amf":
+        return _run_amf_pipeline(media, workdir, plan, probe, tmp_video,
+                                 progress, log, cancelled)
     fps = probe["fps"] or 30.0
     total_frames = max(1, int(round(probe["duration_s"] * fps)))
     ff_cmd = ffmpeg_prep_command(media, workdir, plan, probe)
@@ -637,9 +1024,16 @@ def preview(project: dict, params: dict | None = None) -> dict:
     video_mb = plan["bitrate"] * 1000 / 8 * duration / 1048576
     fps = float(info.get("fps") or 0)
     fps_text = f"{fps:.0f}fps" if fps > 0 else ""
+    enc_label = ENCODER_NAMES.get(plan["encoder"], "NVENC")
+    if plan["encoder"] == "cpu" and plan["rate_mode"] == "vbr" and plan["vbr_quality"] > 0:
+        rate_desc = f"CRF {plan['vbr_quality']:g}・约 {plan['bitrate']} kbps"
+    elif plan["encoder"] == "amf" and plan["rate_mode"] == "vbr" and plan["vbr_quality"] > 0:
+        rate_desc = f"QVBR {plan['vbr_quality']:g}・{plan['bitrate']} kbps"
+    else:
+        rate_desc = f"{plan['rate_mode'].upper()}・{plan['bitrate']} kbps"
     video_line = (
-        f"NVENC・{CODEC_NAMES[plan['codec']]}・{plan['rate_mode'].upper()}・"
-        f"{plan['bitrate']} kbps・{fps_text}・{_duration_text(duration)} - "
+        f"{enc_label}・{CODEC_NAMES[plan['codec']]}・{rate_desc}・"
+        f"{fps_text}・{_duration_text(duration)} - "
         f"{video_mb:.0f}MB")
     items = []
     total = 0.0
@@ -726,16 +1120,30 @@ def encode(project: dict, workdir: Path, params: dict | None = None,
     cancelled = cancelled or (lambda: False)
     workdir = Path(workdir)
 
+    plan = _plan(params)
     info = toolchain_info()
-    if not info.get("ok"):
-        raise RenderError(info.get("reason") or "压制工具链不完整")
+    if plan["encoder"] == "nvenc" and not info.get("nvenc_ok"):
+        raise RenderError(info.get("reason") or "NVENC 不可用，请切换为 AMD AMF 或 CPU 软编")
+    if plan["encoder"] == "amf":
+        amf_encs = info.get("amf_encoders") or {}
+        if not info.get("amf_ok"):
+            raise RenderError("未检测到可用的 AMD AMF 硬件编码器（请确认 AMD 显卡/核显驱动已安装，或切换 NVENC / CPU 软编）")
+        if plan["codec"] not in amf_encs:
+            supported = " / ".join(CODEC_NAMES[k] for k in amf_encs)
+            raise RenderError(
+                f"当前 AMD 显卡/核显不支持 {CODEC_NAMES[plan['codec']]} AMF 硬件编码"
+                f"（可用：{supported}），请更换输出编码或使用 CPU 软编"
+            )
+        if plan["codec"] == "hevc" and plan["depth"] >= 10 and not info.get("amf_10bit_ok"):
+            raise RenderError("当前 AMD 显卡/核显或驱动不支持 10-bit HEVC AMF，请将位深切换为 8 bit")
+    if plan["encoder"] == "cpu" and not info.get("cpu_ok"):
+        raise RenderError(info.get("reason") or "缺少 ffmpeg，无法进行 CPU 编码")
     if not (workdir / "main.ass").is_file():
         raise RenderError("还没有 ⑤ 的 main.ass：先把模板应用完")
     media = audio.project_media(project)
     if not media:
         raise RenderError("工程里没有视频/音频")
 
-    plan = _plan(params)
     outputs = planned_outputs(project, plan)
     if not outputs:
         raise RenderError("没有勾选任何音频轨，不会输出文件")
@@ -754,9 +1162,10 @@ def encode(project: dict, workdir: Path, params: dict | None = None,
                               (sep_status["reason"] or "人声分离未完成") + "）")
         instrumental = Path(sep_status["instrumental"])
 
+    enc_label = ENCODER_NAMES.get(plan["encoder"], "NVENC")
     log(f"准备：视频源 {media.name}")
-    log(f"字幕：main.ass 已就绪")
-    log(f"开始视频编码：NVENC・{CODEC_NAMES[plan['codec']]}・"
+    log("字幕：main.ass 已就绪")
+    log(f"开始视频编码：{enc_label}・{CODEC_NAMES[plan['codec']]}・"
         f"{plan['rate_mode'].upper()}・{plan['bitrate']}kbps")
     tmp_video = workdir / _TMP_VIDEO
     _unlink(tmp_video)
@@ -820,6 +1229,8 @@ def encode(project: dict, workdir: Path, params: dict | None = None,
         _unlink(tmp_video)
 
     meta = {
+        "encoder": plan["encoder"],
+        "gpu_device": plan["gpu_device"],
         "codec": plan["codec"],
         "codec_name": CODEC_NAMES[plan["codec"]],
         "rate_mode": plan["rate_mode"],

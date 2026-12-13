@@ -19,7 +19,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import alignment, assfile, audio, colors, projects, singers, storage, timing
+from . import alignment, assfile, audio, colors, projects, settings, singers, storage, timing
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -205,12 +205,129 @@ def units_to_karaoke_text_actors(units: list[dict],
     return "".join(out)
 
 
-def interleave_rows(rows: list[dict], params: dict) -> tuple[list[dict], list[dict]]:
-    return timing.interleave(
-        rows, ["K1", "K2"],
-        advance=int(params["advance"]), extend=int(params["extend"]),
-        sep=int(params["sep"]), countdown=bool(params["countdown"]),
-        countdown_text=str(params["countdown_text"]), countdown_style="Intro")
+def effective_params(params: dict | None = None) -> dict:
+    return {**DEFAULT_PARAMS, **settings.load_template_defaults(), **(params or {})}
+
+
+def project_pages(project: dict | None) -> list[dict]:
+    pages = ((project or {}).get("lyrics") or {}).get("pages") or []
+    if not pages:
+        art = alignment.normalize(((project or {}).get("artifacts") or {}).get("align"))
+        pages = (art or {}).get("pages") or []
+    out: list[dict] = []
+    for idx, page in enumerate(pages):
+        name = str(page.get("name") or ("主词" if idx == 0 else f"页{idx + 1}")).strip()
+        out.append({"page_index": idx, "page_name": name or f"页{idx + 1}"})
+    return out or [{"page_index": 0, "page_name": "主词"}]
+
+
+def project_track_bindings(project: dict | None,
+                           bindings: dict | None = None) -> list[dict]:
+    out: list[dict] = []
+    for pg in project_pages(project):
+        resolved = settings.resolve_track_binding(
+            pg["page_name"], pg["page_index"], bindings)
+        out.append({
+            "page_index": pg["page_index"],
+            "page_name": pg["page_name"],
+            **resolved,
+        })
+    return out
+
+
+def style_usage_map(project: dict | None,
+                    bindings: dict | None = None) -> dict[str, list[str]]:
+    if not project:
+        return {}
+    usage: dict[str, list[str]] = {}
+
+    def add(style_name: str, label: str) -> None:
+        key = str(style_name or "").strip()
+        if not key:
+            return
+        bucket = usage.setdefault(key, [])
+        if label not in bucket:
+            bucket.append(label)
+
+    for info in project_track_bindings(project, bindings):
+        pname = info["page_name"]
+        styles = info.get("styles") or []
+        trans = info.get("trans_styles") or []
+        single = info.get("mode") == "single" or len(styles) <= 1
+        for i, st in enumerate(styles):
+            add(st, pname if single else f"{pname}·层{i + 1}")
+        for i, tst in enumerate(trans):
+            if tst:
+                add(tst, f"{pname}·译" if single else f"{pname}·译{i + 1}")
+    return usage
+
+
+def all_translation_styles(project: dict | None = None,
+                           bindings: dict | None = None) -> set[str]:
+    out = set(TRANSLATION_STYLES)
+    rules = (settings.load_track_bindings({"track_bindings": bindings})
+             if bindings is not None else settings.load_track_bindings())
+    for rule in rules.values():
+        for tst in rule.get("trans_styles") or []:
+            if str(tst or "").strip():
+                out.add(str(tst).strip())
+    if project:
+        for info in project_track_bindings(project, bindings):
+            for tst in info.get("trans_styles") or []:
+                if str(tst or "").strip():
+                    out.add(str(tst).strip())
+    return out
+
+
+def interleave_rows(rows: list[dict], params: dict,
+                    bindings: dict | None = None) -> tuple[list[dict], list[dict]]:
+    if not rows:
+        return [], []
+    params = effective_params(params)
+    groups: dict[tuple[int, str], list[dict]] = {}
+    order: list[tuple[int, str]] = []
+    for row in rows:
+        pidx = int(row.get("page_index", 0) or 0)
+        pname = str(row.get("page_name") or ("主词" if pidx == 0 else f"页{pidx + 1}")).strip()
+        key = (pidx, pname)
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(row)
+
+    converted_all: list[dict] = []
+    intros_all: list[dict] = []
+    global_countdown = bool(params.get("countdown", True))
+
+    for pidx, pname in order:
+        binding = settings.resolve_track_binding(pname, pidx, bindings)
+        styles = list(binding.get("styles") or ["K1", "K2"])
+        trans_styles = list(binding.get("trans_styles") or [])
+        style_to_trans = {
+            st: (trans_styles[i] if i < len(trans_styles) else "")
+            for i, st in enumerate(styles)
+        }
+        page_rows = sorted(
+            groups[(pidx, pname)],
+            key=lambda r: (int(r.get("start", 0)), int(r.get("end", 0)),
+                           int(r.get("line_index", 0))),
+        )
+        page_cd = global_countdown and bool(binding.get("countdown", False))
+        converted, intros = timing.interleave(
+            page_rows, styles,
+            advance=int(params["advance"]), extend=int(params["extend"]),
+            sep=int(params["sep"]), countdown=page_cd,
+            countdown_text=str(params["countdown_text"]), countdown_style="Intro")
+        for ev in converted:
+            ev["trans_style"] = style_to_trans.get(ev.get("style", ""), "")
+        converted_all.extend(converted)
+        intros_all.extend(intros)
+
+    converted_all.sort(key=lambda r: (
+        int(r.get("start", 0)), int(r.get("end", 0)),
+        int(r.get("page_index", 0) or 0), int(r.get("line_index", 0) or 0)))
+    intros_all.sort(key=lambda r: (int(r.get("start", 0)), int(r.get("end", 0))))
+    return converted_all, intros_all
 
 
 # ---------------------------------------------------------------- 翻译轨
@@ -296,10 +413,12 @@ def _translation_k_cs(speed) -> int:
 
 
 def _translation_style(row: dict) -> str:
+    if "trans_style" in row:
+        return str(row.get("trans_style") or "").strip()
     if "和声" in str(row.get("page_name") or ""):
         return "和声翻译"
     base = str(row.get("style") or "K1")
-    return TRANSLATION_STYLE_MAP.get(base, "K1翻译")
+    return TRANSLATION_STYLE_MAP.get(base, settings.derive_translation_style(base))
 
 
 TRANSLATION_STYLES = set(TRANSLATION_STYLE_MAP.values())
@@ -320,6 +439,9 @@ def _translation_source_from_rows(converted: list[dict], speed) -> list[assfile.
         body = str(row.get("translation") or "").strip()
         if not body:
             continue
+        t_style = _translation_style(row)
+        if not t_style:
+            continue
         # 每个字符一个 k 标签；逐字演唱者色用 inline-fx 标签插入，
         # 翻译视图里按字标注的颜色和模板 grad_color 的取色保持一致。
         line_actor = str(row.get("actor") or "").strip()
@@ -339,7 +461,7 @@ def _translation_source_from_rows(converted: list[dict], speed) -> list[assfile.
             pieces.append(f"{{\\k{k_cs}}}{char}")
         events.append(_event(
             0, int(row["start"]), int(row["end"]),
-            _translation_style(row), "karaoke", "".join(pieces),
+            t_style, "karaoke", "".join(pieces),
             name=line_actor))
     return events
 
@@ -347,7 +469,7 @@ def _translation_source_from_rows(converted: list[dict], speed) -> list[assfile.
 def translation_source_events(project: dict,
                               params: dict | None = None
                               ) -> list[assfile.Event]:
-    params = {**DEFAULT_PARAMS, **(params or {})}
+    params = effective_params(params)
     cfg = params.get("translation") or {}
     if not isinstance(cfg, dict):
         cfg = {}
@@ -360,9 +482,11 @@ def translation_source_events(project: dict,
     return _translation_source_from_rows(converted, cfg.get("speed", 3))
 
 
-def _translation_template_ok(doc: assfile.AssFile) -> bool:
+def _translation_template_ok(doc: assfile.AssFile,
+                             extra_styles: set[str] | None = None) -> bool:
     styles = {style.name for style in doc.styles}
-    if not any(name in styles for name in TRANSLATION_STYLES):
+    known = TRANSLATION_STYLES | (extra_styles or set())
+    if not any(name in styles for name in known):
         return False
     names = {event.name for event in doc.events if event.comment}
     return bool(TRANSLATION_TEMPLATE_EFFECTS & names)
@@ -375,6 +499,13 @@ def _translation_only_doc(project: dict, params: dict, log
         **(params.get("translation") or {}), "enabled": False, "auto": False}}
     doc, _stats = _merge(project, merge_params, log)
     source = translation_source_events(project, params)
+    used_trans = {event.style for event in source if event.style}
+    if used_trans:
+        _ensure_bound_styles(doc, set(), used_trans, log)
+        _ensure_template_style_hooks(doc, set(), used_trans, log)
+        _normalize_fonts(doc, log)
+        _normalize_translation_metrics(doc, log, used_trans)
+        _ensure_furigana_styles(doc, log)
     doc.events = [event for event in doc.events if event.comment]
     doc.events.extend(source)
     # 模板注释必须排在源行前，Aegisub 的 macro 校验只扫描前若干行。
@@ -393,8 +524,8 @@ def _render_translation_events(project: dict, workdir: Path, params: dict,
     doc, source = _translation_only_doc(project, params, log)
     if not source:
         return []
-    if not _translation_template_ok(doc):
-        raise TemplateError("当前模板没有 K1翻译/K2翻译/和声翻译 模板")
+    if not _translation_template_ok(doc, all_translation_styles(project)):
+        raise TemplateError("当前模板没有可用的翻译样式或 trans 模板")
     src = Path(workdir) / "_translation_src.ass"
     out = Path(workdir) / "_translation_out.ass"
     assfile.save(doc, src)
@@ -411,14 +542,16 @@ def _render_translation_events(project: dict, workdir: Path, params: dict,
     return [event for event in rendered.events if not event.comment]
 
 
-def remove_translations(workdir: Path, main_name: str = "main.ass") -> int:
+def remove_translations(workdir: Path, main_name: str = "main.ass",
+                        extra_styles: set[str] | None = None) -> int:
     """移除 main.ass 里所有翻译轨事件（含源行注释），保留原词特效。"""
     main_path = Path(workdir) / main_name
     if not main_path.is_file():
         return 0
     doc = assfile.load(main_path)
+    trans_set = TRANSLATION_STYLES | all_translation_styles() | (extra_styles or set())
     kept = [event for event in doc.events
-            if (event.style not in TRANSLATION_STYLES
+            if (event.style not in trans_set
                 and event.effect != "kara_translation")]
     removed = len(doc.events) - len(kept)
     if removed:
@@ -428,14 +561,16 @@ def remove_translations(workdir: Path, main_name: str = "main.ass") -> int:
 
 
 def clean_translation_source_comments(workdir: Path,
-                                      main_name: str = "main.ass") -> int:
+                                      main_name: str = "main.ass",
+                                      extra_styles: set[str] | None = None) -> int:
     """Templater 过后歌手卡脚本会把源行留成注释，这里清掉不影响渲染。"""
     main_path = Path(workdir) / main_name
     if not main_path.is_file():
         return 0
     doc = assfile.load(main_path)
+    trans_set = TRANSLATION_STYLES | all_translation_styles() | (extra_styles or set())
     kept = [event for event in doc.events
-            if not (event.comment and event.style in TRANSLATION_STYLES)]
+            if not (event.comment and event.style in trans_set)]
     removed = len(doc.events) - len(kept)
     if removed:
         doc.events = kept
@@ -449,7 +584,7 @@ def inject_translations(project: dict, workdir: Path,
                         log=None) -> dict:
     """手动应用：用模板自带的 trans 模板重渲染翻译并追加到 main.ass。"""
     log = log or (lambda _line: None)
-    params = {**DEFAULT_PARAMS, **(params or {})}
+    params = effective_params(params)
     main_path = Path(workdir) / main_name
     if not main_path.is_file():
         raise TemplateError("还没有 main.ass：请先点击「应用模板」")
@@ -458,8 +593,9 @@ def inject_translations(project: dict, workdir: Path,
         cfg = {}
     k_cs = _translation_k_cs(cfg.get("speed", 3))
     source = translation_source_events(project, params)
+    trans_set = all_translation_styles(project)
     if not source:
-        removed = remove_translations(workdir, main_name)
+        removed = remove_translations(workdir, main_name, trans_set)
         return {"applied": False, "rows": 0, "events": 0,
                 "removed": removed, "speed": k_cs,
                 "k_cs": k_cs, "k_ms": k_cs * 10,
@@ -476,9 +612,9 @@ def inject_translations(project: dict, workdir: Path,
     # 旧 main.ass 里的翻译样式可能仍带 Encoding=134 / 缺字体名；
     # 先归一，保证这次重渲染出的逐字坐标与 libass 实际字宽一致。
     _normalize_fonts(doc, log)
-    _normalize_translation_metrics(doc, log)
+    _normalize_translation_metrics(doc, log, trans_set)
     doc.events = [event for event in doc.events
-                  if (event.style not in TRANSLATION_STYLES
+                  if (event.style not in trans_set
                       and event.effect != "kara_translation")]
     comments = [event for event in doc.events if event.comment]
     dialogues = [event for event in doc.events if not event.comment]
@@ -516,11 +652,130 @@ def _ensure_styles(doc: assfile.AssFile, log) -> list[str]:
     return added
 
 
-def _check_required_styles(doc: assfile.AssFile) -> None:
+def _check_required_styles(doc: assfile.AssFile,
+                           extra_required: set[str] | None = None) -> None:
     names = {st.name for st in doc.styles}
-    missing = [n for n in ("Default", "Intro", "K1", "K2") if n not in names]
+    required = ["Default", "Intro"] + sorted(extra_required or set())
+    if not extra_required:
+        required.extend(["K1", "K2"])
+    missing = [n for n in dict.fromkeys(required) if n not in names]
     if missing:
         raise TemplateError("模板缺少基础样式：" + "、".join(missing))
+
+
+def _ensure_bound_styles(doc: assfile.AssFile,
+                         main_styles: set[str],
+                         trans_styles: set[str],
+                         log) -> list[str]:
+    added: list[str] = []
+    existing = {st.name for st in doc.styles}
+    main_base = doc.style("K1") or doc.style("Default")
+    trans_base = doc.style("K1翻译") or doc.style("Default")
+    for name in sorted(main_styles):
+        if not name or name in existing:
+            continue
+        if main_base is not None:
+            doc.styles.append(main_base.clone(name))
+            existing.add(name)
+            added.append(name)
+    for name in sorted(trans_styles):
+        if not name or name in existing:
+            continue
+        if trans_base is not None:
+            doc.styles.append(trans_base.clone(name))
+            existing.add(name)
+            added.append(name)
+    if added and log:
+        log("自动补齐绑定样式：" + "、".join(added))
+    return added
+
+
+_STYLE_TABLE_RE = re.compile(r'remember\("style_table"\s*,\s*\{')
+
+
+def _lua_table_span(text: str, marker_re: re.Pattern[str]) -> tuple[int, int] | None:
+    match = marker_re.search(text)
+    if not match:
+        return None
+    start = match.end()
+    depth, i = 1, start
+    while i < len(text):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return start, i
+        i += 1
+    return None
+
+
+def _ensure_template_style_hooks(doc: assfile.AssFile,
+                                 main_styles: set[str],
+                                 trans_styles: set[str],
+                                 log=None) -> list[str]:
+    """把自定义绑定样式同步注册进模板的 style_table 和 fxgroup.trans。"""
+    added: list[str] = []
+    clean_main = sorted({str(s).strip() for s in main_styles if str(s).strip()})
+    clean_trans = sorted({str(s).strip() for s in trans_styles if str(s).strip()})
+    for event in doc.events:
+        if not event.comment:
+            continue
+        if clean_main and "style_table" in event.text:
+            span = _lua_table_span(event.text, _STYLE_TABLE_RE)
+            if span:
+                start, end = span
+                body = event.text[start:end]
+                new_entries: list[str] = []
+                for name in clean_main:
+                    escaped = name.replace("\\", "\\\\").replace('"', '\\"')
+                    if (re.search(rf'(?:^|[,{{\s]){re.escape(name)}\s*=', body)
+                            or f'["{escaped}"]' in body):
+                        continue
+                    if re.fullmatch(r"[^\s,=;{}\[\]\"'()\-+*/]+", name):
+                        new_entries.append(f"{name}=true")
+                    else:
+                        new_entries.append(f'["{escaped}"]=true')
+                    added.append(name)
+                if new_entries:
+                    joiner = "" if not body.strip() else (
+                        "" if body.rstrip().endswith(",") else ",")
+                    event.text = (event.text[:end] + joiner
+                                  + ",".join(new_entries) + event.text[end:])
+        if clean_trans and "fxgroup.trans=" in event.text:
+            m = re.search(r"fxgroup\.trans\s*=\s*\(", event.text)
+            if m:
+                start = m.end()
+                depth, i = 1, start
+                in_str = False
+                while i < len(event.text):
+                    ch = event.text[i]
+                    if ch == '"' and (i == 0 or event.text[i - 1] != "\\"):
+                        in_str = not in_str
+                    elif not in_str:
+                        if ch == "(":
+                            depth += 1
+                        elif ch == ")":
+                            depth -= 1
+                            if depth == 0:
+                                break
+                    i += 1
+                if depth == 0:
+                    expr = event.text[start:i]
+                    extra_clauses: list[str] = []
+                    for name in clean_trans:
+                        escaped = name.replace("\\", "\\\\").replace('"', '\\"')
+                        if f'"{escaped}"' in expr or f'"{name}"' in expr:
+                            continue
+                        extra_clauses.append(f' or line.styleref.name=="{escaped}"')
+                        added.append(name)
+                    if extra_clauses:
+                        event.text = (event.text[:i]
+                                      + "".join(extra_clauses)
+                                      + event.text[i:])
+    if added and log:
+        log("模板脚本已注册自定义样式：" + "、".join(dict.fromkeys(added)))
+    return added
 
 
 def _event(layer: int, start: int, end: int, style: str, effect: str,
@@ -657,7 +912,8 @@ def _normalize_fonts(doc: assfile.AssFile, log) -> list[str]:
     return changes
 
 
-def _normalize_translation_metrics(doc: assfile.AssFile, log) -> list[str]:
+def _normalize_translation_metrics(doc: assfile.AssFile, log,
+                                   extra_styles: set[str] | None = None) -> list[str]:
     """翻译样式必须紧凑：Spacing=0、ScaleX=100、Encoding=1。
 
     Encoding 134(GB2312) 会让 Aegisub 的 GDI 测量回退到全角字宽
@@ -666,9 +922,10 @@ def _normalize_translation_metrics(doc: assfile.AssFile, log) -> list[str]:
     使用同一套字体度量，逐字位置自然紧凑。
     """
     changed: list[str] = []
+    trans_set = TRANSLATION_STYLES | all_translation_styles() | (extra_styles or set())
     for st in doc.styles:
         base = st.name[:-9] if st.name.endswith("-furigana") else st.name
-        if base not in TRANSLATION_STYLES:
+        if base not in trans_set:
             continue
         dirty = False
         if str(st.values.get("Spacing", "0")).strip() not in ("", "0", "0.0"):
@@ -936,11 +1193,11 @@ def apply_project_styles(doc: assfile.AssFile, project: dict | None,
 
 
 def _merge(project: dict, params: dict, log) -> tuple[assfile.AssFile, dict]:
+    params = effective_params(params)
     template_path = Path(params.get("template") or builtin_template())
     if not template_path.is_file():
         raise TemplateError(f"模板文件不存在：{template_path}")
     doc = assfile.load(template_path)
-    _check_required_styles(doc)
     added = _ensure_styles(doc, log)
     own_colors = _template_own_colors(doc)
     if own_colors:
@@ -955,9 +1212,6 @@ def _merge(project: dict, params: dict, log) -> tuple[assfile.AssFile, dict]:
     # 样式管理器保存的“当前脚本”样式优先，再做字体归一，
     # 保证 Aegisub 测量与 libass 渲染使用同一个真实字体。
     project_style_changes = apply_project_styles(doc, project, log)
-    font_changes = _normalize_fonts(doc, log)
-    translation_metrics = _normalize_translation_metrics(doc, log)
-    furi_added = _ensure_furigana_styles(doc, log)
 
     # PlayRes 必须与目标视频分辨率一致，避免 aegisub-cli 的坐标/宽度测量漂移
     target_w, target_h = _target_play_res(project, params, log)
@@ -972,6 +1226,8 @@ def _merge(project: dict, params: dict, log) -> tuple[assfile.AssFile, dict]:
     if not rows:
         raise TemplateError("④ 时轴里没有可用的歌词行")
     converted, intros = interleave_rows(rows, params)
+    used_main_styles = {str(ev.get("style") or "").strip()
+                        for ev in converted if str(ev.get("style") or "").strip()}
     dialogues = []
     for ev in converted:
         dialogues.append(_event(0, ev["start"], ev["end"], ev.get("style", "K1"),
@@ -986,17 +1242,32 @@ def _merge(project: dict, params: dict, log) -> tuple[assfile.AssFile, dict]:
         trans_cfg = {}
     trans_rows = 0
     trans_events: list[assfile.Event] = []
+    used_trans_styles: set[str] = set()
     k_cs = _translation_k_cs(trans_cfg.get("speed", 3))
     if trans_cfg.get("enabled") and trans_cfg.get("auto"):
-        if not _translation_template_ok(doc):
-            log("模板缺少翻译样式/trans 模板，已跳过自动翻译")
-        else:
-            trans_events = _translation_source_from_rows(converted, k_cs)
-            trans_rows = len(trans_events)
-            if trans_rows:
+        trans_events = _translation_source_from_rows(converted, k_cs)
+        trans_rows = len(trans_events)
+        used_trans_styles = {e.style for e in trans_events if e.style}
+        extra_trans = all_translation_styles(project) | used_trans_styles
+        if trans_rows:
+            _ensure_bound_styles(doc, used_main_styles, used_trans_styles, log)
+            if not _translation_template_ok(doc, extra_trans):
+                log("模板缺少翻译样式/trans 模板，已跳过自动翻译")
+                trans_events = []
+                trans_rows = 0
+                used_trans_styles = set()
+            else:
                 dialogues.extend(trans_events)
                 log(f"翻译源行：{trans_rows} 行 · 每字 k{k_cs}"
                     "（由模板 trans 分组渲染）")
+    else:
+        _ensure_bound_styles(doc, used_main_styles, set(), log)
+    _check_required_styles(doc, used_main_styles)
+    _ensure_template_style_hooks(doc, used_main_styles, used_trans_styles, log)
+    extra_trans_all = all_translation_styles(project) | used_trans_styles
+    font_changes = _normalize_fonts(doc, log)
+    translation_metrics = _normalize_translation_metrics(doc, log, extra_trans_all)
+    furi_added = _ensure_furigana_styles(doc, log)
     dialogues.sort(key=lambda e: (e.start, e.end))
 
     comments = [e for e in doc.events if e.comment]
@@ -1139,7 +1410,7 @@ def _validate(main_path: Path, log) -> dict:
 def apply_project(project: dict, workdir: Path, params: dict | None = None,
                   progress=None, log=None, cancelled=None) -> dict:
     """跑 ⑤ 全流程，返回 {"meta": ..., "ass": "main.ass"}。"""
-    params = {**DEFAULT_PARAMS, **(params or {})}
+    params = effective_params(params)
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     progress = progress or (lambda pct, msg: None)
@@ -1192,14 +1463,16 @@ def apply_project(project: dict, workdir: Path, params: dict | None = None,
         "applied": False, "rows": 0, "speed": 3,
         "k_cs": 3, "k_ms": 30, "styles": [],
         "fallback_styles": []}
+    extra_trans_all = all_translation_styles(project) | set(
+        translation_meta.get("styles") or [])
     if translation_meta.get("applied"):
-        clean_translation_source_comments(workdir, main_path.name)
+        clean_translation_source_comments(workdir, main_path.name, extra_trans_all)
 
     # 模板展开/歌手卡上色后样式可能被重写，最后再归一一次翻译样式，
     # 保证 Aegisub 预览测量与 libass 成片渲染使用相同字体/编码。
     final_doc = assfile.load(main_path)
     _normalize_fonts(final_doc, log)
-    _normalize_translation_metrics(final_doc, log)
+    _normalize_translation_metrics(final_doc, log, extra_trans_all)
     assfile.save(final_doc, main_path)
 
     progress(90, "校验产物")
@@ -1256,15 +1529,18 @@ def preview_frame(project: dict, workdir: Path, at_ms: int | None = None,
         at_ms = preview_time_ms(None, project)
     out = workdir / PREVIEW_NAME
     sec = max(0.0, (int(at_ms) + 200) / 1000.0)
+    play_res = assfile.read_play_res(ass)
+    sub_vf = (f"subtitles={ass_name}:original_size={play_res[0]}x{play_res[1]}"
+              if play_res is not None else f"subtitles={ass_name}")
     media = audio.project_media(project)
     if media:
         cmd = [ffmpeg, "-v", "error", "-y", "-i", str(media), "-ss", f"{sec:.3f}",
-               "-vf", f"subtitles={ass_name}", "-frames:v", "1",
+               "-vf", sub_vf, "-frames:v", "1",
                "-s", "1280x720", "-q:v", "3", str(out)]
     else:
         cmd = [ffmpeg, "-v", "error", "-y", "-f", "lavfi",
                "-i", f"color=c=0x202020:s=1920x1080:d={sec + 2:.3f}",
-               "-ss", f"{sec:.3f}", "-vf", f"subtitles={ass_name}",
+               "-ss", f"{sec:.3f}", "-vf", sub_vf,
                "-frames:v", "1", "-s", "1280x720", "-q:v", "3", str(out)]
     proc = subprocess.run(cmd, cwd=str(workdir), capture_output=True,
                           timeout=600, creationflags=CREATE_NO_WINDOW)

@@ -4,12 +4,13 @@ from __future__ import annotations
 from PySide6.QtCore import QMimeData, QPoint, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QDrag, QPixmap
 from PySide6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QScrollArea,
+    QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QScrollArea,
     QVBoxLayout, QWidget,
 )
 
 from core import colors
-from .desktop_style import apply_desktop_style
+from . import dialogs
+from .widgets import button
 
 MIME = "application/x-kara-singer"
 
@@ -108,11 +109,16 @@ class _SingerChip(QFrame):
         event.acceptProposedAction()
 
 
-class SingerOrderDialog(QDialog):
+class SingerOrderDialog(dialogs.MiuixDialog):
     def __init__(self, records: list[dict], current: list[str], parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("更改演唱者")
-        self.resize(560, 214)
+        super().__init__(
+            parent,
+            title="更改演唱者",
+            subtitle="拖动色块左右调整先后顺序；× 移除，+ 追加。多人合唱会按此顺序写入 ASS。",
+            surface="card",
+            resizable=False,
+        )
+        self.resize(580, 260)
         self._records = {str(r.get("name") or ""): r for r in records
                          if str(r.get("name") or "").strip()}
         order: list[str] = []
@@ -123,54 +129,42 @@ class SingerOrderDialog(QDialog):
         self._order = order
         self.result_names: list[str] | None = None
         self._build()
-        apply_desktop_style(self)
         self._rebuild()
 
     def _build(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(10, 10, 10, 10)
-        root.setSpacing(7)
-        title = QLabel("当前已分配的演唱者")
-        title.setStyleSheet("font-weight:600; font-size:12.5px; color:#111827;")
-        root.addWidget(title)
-        hint = QLabel("拖动色块左右调整先后顺序；× 移除，+ 追加。多人合唱会按此顺序写入 ASS。")
-        hint.setStyleSheet("color:#6B7280; font-size:11px;")
-        hint.setWordWrap(True)
-        root.addWidget(hint)
-
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll.setFixedHeight(64)
+        self.scroll.setFixedHeight(68)
         self.scroll.setStyleSheet(
-            "QScrollArea { background:#F7F8FA; border:1px solid #E3E6EC;"
-            " border-radius:7px; }")
+            "QScrollArea { background:#F5F6F8; border:1px solid #EAEDF3;"
+            " border-radius:12px; }")
         self.chip_host = QWidget()
         self.chip_host.setAcceptDrops(True)
         self.chip_lay = QHBoxLayout(self.chip_host)
-        self.chip_lay.setContentsMargins(7, 7, 7, 7)
+        self.chip_lay.setContentsMargins(8, 8, 8, 8)
         self.chip_lay.setSpacing(6)
         self.scroll.setWidget(self.chip_host)
-        root.addWidget(self.scroll)
+        self.body.addWidget(self.scroll)
 
         actions = QHBoxLayout()
-        actions.setSpacing(6)
-        self.btn_add = QPushButton("+ 追加演唱者")
+        actions.setSpacing(8)
+        self.btn_add = button("＋ 追加演唱者", "Secondary")
         self.btn_add.clicked.connect(self._show_add_menu)
         actions.addWidget(self.btn_add)
         actions.addStretch(1)
-        self.btn_cancel = QPushButton("取消")
-        self.btn_apply = QPushButton("应用")
+        self.btn_cancel = button("取消", "Secondary")
+        self.btn_apply = button("应用", "Primary")
         self.btn_apply.setDefault(True)
         actions.addWidget(self.btn_cancel)
         actions.addWidget(self.btn_apply)
-        root.addLayout(actions)
+        self.body.addLayout(actions)
 
         self.status = QLabel("")
-        self.status.setStyleSheet("color:#8A909C; font-size:10.5px;")
-        root.addWidget(self.status)
+        self.status.setStyleSheet("color:#8A909C; font-size:11px;")
+        self.body.addWidget(self.status)
 
         self.btn_cancel.clicked.connect(self.reject)
         self.btn_apply.clicked.connect(self._apply)

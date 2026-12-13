@@ -1,17 +1,19 @@
 """演唱者管理器：左全局 / 中编辑 / 右当前工程。"""
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QDialog, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout,
-    QWidget,
+    QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QPushButton, QVBoxLayout,
 )
 
-from core import colors, projects, singers
+from core import colors, projects, singers, template
+from . import dialogs
 from .color_picker import ColorPickerDialog
-from .desktop_style import apply_desktop_style, compact_list
+from .widgets import Card, button
 
 
 def _swatch_icon(color: QColor) -> QIcon:
@@ -26,11 +28,16 @@ def _swatch_icon(color: QColor) -> QIcon:
     return QIcon(pm)
 
 
-class SingerManagerDialog(QDialog):
+class SingerManagerDialog(dialogs.MiuixDialog):
     def __init__(self, project: dict | None = None, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("演唱者管理器")
-        self.resize(820, 390)
+        super().__init__(
+            parent,
+            title="演唱者管理器",
+            subtitle="管理全局演唱者配色与当前工程说话人列表",
+            surface="root",
+            resizable=True,
+        )
+        self.resize(880, 480)
         self.project = project
         self.global_records = singers.load()
         self.local_records = singers.project_singers(project)
@@ -40,51 +47,50 @@ class SingerManagerDialog(QDialog):
         self._color = QColor("#E57C36")
         self._updating = False
         self._build()
-        apply_desktop_style(self)
         self._refresh_lists()
         if self.global_records:
             self.left.setCurrentRow(0)
 
     # ------------------------------------------------------------ UI
     def _build(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
-        root.setSpacing(6)
-
         body = QHBoxLayout()
-        body.setSpacing(8)
+        body.setSpacing(10)
         # 左全局
-        left_box = QGroupBox("全局演唱者库")
-        lv = QVBoxLayout(left_box)
+        left_card = Card("全局演唱者库")
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("搜索演唱者 / 别名...")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.textChanged.connect(self._refresh_lists)
+        left_card.v.addWidget(self.search_edit)
         self.left = QListWidget()
         self.left.currentRowChanged.connect(lambda r: self._select("global", r))
-        lv.addWidget(self.left, 1)
+        left_card.v.addWidget(self.left, 1)
         lr = QHBoxLayout()
-        self.btn_new = QPushButton("新建")
-        self.btn_del = QPushButton("删除")
+        lr.setSpacing(6)
+        self.btn_new = button("新建", "Secondary")
+        self.btn_del = button("删除", "Ghost")
         lr.addWidget(self.btn_new); lr.addWidget(self.btn_del)
-        lv.addLayout(lr)
-        self.btn_to_local = QPushButton("复制到本地 ->")
-        lv.addWidget(self.btn_to_local)
-        compact_list(self.left)
-        body.addWidget(left_box, 3)
+        left_card.v.addLayout(lr)
+        self.btn_import_ass = button("从 ASS 模板导入", "Secondary")
+        left_card.v.addWidget(self.btn_import_ass)
+        self.btn_to_local = button("复制到当前工程 →", "Secondary")
+        left_card.v.addWidget(self.btn_to_local)
+        body.addWidget(left_card, 3)
 
         # 中编辑
-        mid_box = QGroupBox("演唱者数据")
-        mv = QVBoxLayout(mid_box)
-        mv.setSpacing(8)
-        mv.addWidget(QLabel("名字"))
+        mid_card = Card("演唱者数据")
+        mid_card.v.addWidget(QLabel("名字"))
         self.name_edit = QLineEdit()
-        mv.addWidget(self.name_edit)
-        mv.addWidget(QLabel("别名 / 匹配关键词（逗号分隔）"))
+        mid_card.v.addWidget(self.name_edit)
+        mid_card.v.addWidget(QLabel("别名 / 匹配关键词（逗号分隔）"))
         self.alias_edit = QLineEdit()
-        mv.addWidget(self.alias_edit)
-        mv.addWidget(QLabel("代表色"))
+        mid_card.v.addWidget(self.alias_edit)
+        mid_card.v.addWidget(QLabel("代表色"))
         self.color_btn = QPushButton()
-        self.color_btn.setFixedHeight(34)
+        self.color_btn.setFixedHeight(36)
         self.color_btn.setCursor(Qt.PointingHandCursor)
         self.color_btn.clicked.connect(self._pick_color)
-        mv.addWidget(self.color_btn)
+        mid_card.v.addWidget(self.color_btn)
         vals = QGridLayout()
         self.hex_edit = QLineEdit(); self.hex_edit.setReadOnly(True)
         self.ass_edit = QLineEdit(); self.ass_edit.setReadOnly(True)
@@ -92,39 +98,36 @@ class SingerManagerDialog(QDialog):
         self.ass_edit.setStyleSheet("font-family:Consolas;")
         vals.addWidget(QLabel("HEX"), 0, 0); vals.addWidget(self.hex_edit, 0, 1)
         vals.addWidget(QLabel("ASS"), 1, 0); vals.addWidget(self.ass_edit, 1, 1)
-        mv.addLayout(vals)
-        self.btn_save_changes = QPushButton("保存修改")
-        self.btn_save_changes.setMinimumHeight(34)
-        mv.addWidget(self.btn_save_changes)
-        mv.addStretch(1)
-        body.addWidget(mid_box, 4)
+        mid_card.v.addLayout(vals)
+        self.btn_save_changes = button("保存修改", "Secondary")
+        mid_card.v.addWidget(self.btn_save_changes)
+        mid_card.v.addStretch(1)
+        body.addWidget(mid_card, 4)
 
         # 右本地
-        right_box = QGroupBox("当前工程演唱者")
-        rv = QVBoxLayout(right_box)
+        right_card = Card("当前工程演唱者")
         self.right = QListWidget()
         self.right.currentRowChanged.connect(lambda r: self._select("local", r))
-        rv.addWidget(self.right, 1)
-        self.btn_to_global = QPushButton("<- 保存到全局")
-        self.btn_remove_local = QPushButton("移出当前工程")
-        self.btn_apply = QPushButton("应用颜色到当前工程")
-        self.btn_apply.setMinimumHeight(26)
+        right_card.v.addWidget(self.right, 1)
+        self.btn_to_global = button("← 保存到全局", "Secondary")
+        self.btn_remove_local = button("移出当前工程", "Ghost")
+        self.btn_apply = button("应用颜色到当前工程", "Primary")
         for btn in (self.btn_to_global, self.btn_remove_local, self.btn_apply):
-            rv.addWidget(btn)
-        compact_list(self.right)
-        body.addWidget(right_box, 3)
-        root.addLayout(body, 1)
+            right_card.v.addWidget(btn)
+        body.addWidget(right_card, 3)
+        self.body.addLayout(body, 1)
 
         bottom = QHBoxLayout()
         self.status = QLabel("全局数据保存在 data/singers.json")
-        self.status.setStyleSheet("color:#6B7280; font-size:11px;")
+        self.status.setStyleSheet("color:#7E8594; font-size:11.5px;")
         bottom.addWidget(self.status, 1)
-        self.btn_close = QPushButton("关闭")
+        self.btn_close = button("关闭", "Secondary")
         bottom.addWidget(self.btn_close)
-        root.addLayout(bottom)
+        self.body.addLayout(bottom)
 
         self.btn_new.clicked.connect(self._new_global)
         self.btn_del.clicked.connect(self._delete_global)
+        self.btn_import_ass.clicked.connect(self._import_from_ass)
         self.btn_to_local.clicked.connect(self._copy_to_local)
         self.btn_save_changes.clicked.connect(self._save_changes)
         self.btn_to_global.clicked.connect(self._copy_to_global)
@@ -139,13 +142,19 @@ class SingerManagerDialog(QDialog):
 
     # ------------------------------------------------------------ 列表
     def _refresh_lists(self) -> None:
+        query = self.search_edit.text().strip().lower() if hasattr(self, "search_edit") else ""
         self.left.blockSignals(True)
         self.left.clear()
         for i, rec in enumerate(self.global_records):
+            name = rec.get("name") or "未命名"
+            aliases = rec.get("aliases") or []
+            if query:
+                haystack = " ".join([name, *(str(a) for a in aliases)]).lower()
+                if query not in haystack:
+                    continue
             item = QListWidgetItem(_swatch_icon(colors.ass_to_qcolor(
-                rec.get("primary") or "")),
-                rec.get("name") or "未命名")
-            item.setToolTip("、".join(rec.get("aliases") or []))
+                rec.get("primary") or "")), name)
+            item.setToolTip("、".join(aliases))
             item.setData(Qt.UserRole, i)
             item.setSizeHint(QSize(0, 23))
             self.left.addItem(item)
@@ -176,11 +185,15 @@ class SingerManagerDialog(QDialog):
         self._updating = True
         if side == "global":
             self.right.clearSelection()
+            item = self.left.item(row)
+            real_index = item.data(Qt.UserRole) if item is not None else row
         else:
             self.left.clearSelection()
+            item = self.right.item(row)
+            real_index = item.data(Qt.UserRole) if item is not None else row
         self._updating = False
         self._side = side
-        self._index = row
+        self._index = int(real_index) if isinstance(real_index, int) else row
         rec = self._record()
         if rec is None:
             return
@@ -257,6 +270,13 @@ class SingerManagerDialog(QDialog):
 
     def _select_row(self, side: str, row: int) -> None:
         target = self.left if side == "global" else self.right
+        if target.count() == 0:
+            return
+        for r in range(target.count()):
+            item = target.item(r)
+            if item is not None and item.data(Qt.UserRole) == row:
+                target.setCurrentRow(r)
+                return
         target.setCurrentRow(max(0, min(row, target.count() - 1)))
 
     def _new_global(self) -> None:
@@ -269,8 +289,12 @@ class SingerManagerDialog(QDialog):
         base["name"] = name
         self.global_records.append(base)
         self._save_global()
+        if self.search_edit.text():
+            self.search_edit.blockSignals(True)
+            self.search_edit.clear()
+            self.search_edit.blockSignals(False)
         self._refresh_lists()
-        self.left.setCurrentRow(len(self.global_records) - 1)
+        self._select_row("global", len(self.global_records) - 1)
         self.name_edit.setFocus()
         self.name_edit.selectAll()
 
@@ -278,12 +302,49 @@ class SingerManagerDialog(QDialog):
         if not (0 <= self._index < len(self.global_records)) or self._side != "global":
             return
         if len(self.global_records) <= 1:
-            QMessageBox.warning(self, "演唱者管理器", "至少保留一条全局记录")
+            dialogs.show_warning(self, "演唱者管理器", "至少保留一条全局记录")
             return
         self.global_records.pop(self._index)
         self._save_global()
         self._refresh_lists()
-        self.left.setCurrentRow(min(self._index, len(self.global_records) - 1))
+        self._select_row("global", min(self._index, len(self.global_records) - 1))
+
+    def _import_from_ass(self) -> None:
+        choices = ["内置模板（template_k1k2.ass）", "选择其他 ASS 模板文件..."]
+        picked = dialogs.ask_choice(
+            self, "从 ASS 模板导入演唱者",
+            "选择要解析 color_table 的模板来源：", choices,
+        )
+        if not picked:
+            return
+        if picked == choices[0]:
+            ass_path = template.builtin_template()
+        else:
+            file_path, _ = QFileDialog.getOpenFileName(
+                self, "选择 ASS 模板", str(template.builtin_template().parent),
+                "ASS 字幕 (*.ass);;所有文件 (*.*)",
+            )
+            if not file_path:
+                return
+            ass_path = Path(file_path)
+        merged, stats = singers.merge_from_ass(
+            ass_path, self.global_records, update_existing=False,
+        )
+        if stats["total"] == 0:
+            dialogs.show_warning(
+                self, "从 ASS 模板导入",
+                "未在所选 ASS 文件中找到 color_table 演唱者配色表。",
+            )
+            return
+        self.global_records = merged
+        self._save_global()
+        self._refresh_lists()
+        summary = (
+            f"共解析 {stats['total']} 位：新增 {stats['added']} 位，"
+            f"已存在保留 {stats['skipped']} 位"
+        )
+        self.status.setText(summary)
+        dialogs.show_info(self, "从 ASS 模板导入", summary)
 
     def _copy_to_local(self) -> None:
         if self.project is None or self._side != "global":

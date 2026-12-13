@@ -115,12 +115,71 @@ def line_to_karaoke(line: str) -> str:
 
 
 # ---------------------------------------------------------------- 双层交错
+def _interleave_single(rows: list[dict], style: str,
+                       advance: int, extend: int, sep: int,
+                       countdown: bool, countdown_text: str,
+                       countdown_style: str) -> tuple[list[dict], list[dict]]:
+    last: dict | None = None
+    first_advances: list[int] = []
+    section_starts: list[int] = []
+
+    for index, line in enumerate(rows):
+        if last is None or line["start"] >= last["end"] + sep:
+            if last is not None:
+                extra = min(max(0, extend - 200), max(0, line["start"] - last["end"]))
+                if extra > 0:
+                    last["end"] += extra
+                    last["text"] += f"{{\\k{extra // 10}}}"
+            min_start = last["end"] if last is not None else 0
+            new_start = max(min_start, line["start"] - advance)
+            first_advances.append(max(0, line["start"] - new_start))
+            section_starts.append(index)
+        else:
+            new_start = min(line["start"], last["end"])
+
+        lead = max(0, line["start"] - new_start) // 10
+        line["text"] = f"{{\\k{lead}}}" + line["text"] + "{\\k20}"
+        line["start"] = new_start
+        line["end"] = line["end"] + 200
+        line["style"] = style
+        last = line
+
+    if rows:
+        last_row = rows[-1]
+        tail_ext = max(0, extend - 200)
+        if tail_ext > 0:
+            last_row["end"] += tail_ext
+            last_row["text"] += f"{{\\k{tail_ext // 10}}}"
+
+    intros: list[dict] = []
+    if countdown:
+        for i, idx in enumerate(section_starts):
+            if idx >= len(rows):
+                continue
+            first = rows[idx]
+            intros.append({
+                "start": first["start"],
+                "end": first["start"] + first_advances[i],
+                "style": countdown_style,
+                "text": countdown_text,
+                "actor": str(first.get("actor") or ""),
+                "effect": "",
+                "comment": False,
+            })
+    return rows, intros
+
+
 def interleave(lines: list[dict], styles_pair: list[str],
                advance: int = 2000, extend: int = 1000, sep: int = 4000,
                countdown: bool = True, countdown_text: str = "●●●",
                countdown_style: str = "Intro") -> tuple[list[dict], list[dict]]:
     """按 karaoke-helper 的 set_style 逻辑转换。lines 会被复制并返回。"""
     rows = [dict(line) for line in lines]
+    styles = [str(s).strip() for s in (styles_pair or []) if str(s).strip()] or ["K1", "K2"]
+    if len(styles) == 1:
+        return _interleave_single(
+            rows, styles[0], advance, extend, sep,
+            countdown, countdown_text, countdown_style)
     layers: list[dict | None] = [None, None]
     layer_i = 0
     first_advances: list[int] = []
@@ -151,7 +210,7 @@ def interleave(lines: list[dict], styles_pair: list[str],
         line["text"] = f"{{\\k{lead}}}" + line["text"] + "{\\k20}"
         line["start"] = new_start
         line["end"] = line["end"] + 200
-        line["style"] = styles_pair[layer_i]
+        line["style"] = styles[layer_i]
         layers[layer_i] = line
         layer_i = 1 - layer_i
 
