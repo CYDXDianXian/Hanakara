@@ -1,4 +1,4 @@
-# 打包成 Windows 可执行程序（运行时全部内嵌）
+﻿# 打包成 Windows 可执行程序（运行时全部内嵌）
 #
 #   .\build.ps1              目录版：dist\Hanakara\Hanakara.exe（启动快）
 #   .\build.ps1 -OneFile    单文件：dist\Hanakara.exe（启动慢 3–8 秒）
