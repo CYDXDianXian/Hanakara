@@ -24,6 +24,8 @@ from .widgets import Card, EditorFrame, Segmented, button
 
 JMDICT_URL = "https://www.edrdg.org/pub/Nihongo/JMdict_e.gz"
 TS_RE = re.compile(r"^\[\d{1,3}:\d{2}(?:[.:]\d{2,3})?\]")
+# 预渲染整段对齐方式：(设置值, 界面文字)
+PREVIEW_ALIGNS = (("left", "靠左"), ("center", "居中"), ("right", "靠右"))
 
 
 class DictDownloadJob(QThread):
@@ -174,6 +176,7 @@ class RubyPreview(QWidget):
         self._edit_ruby = -1
         self._edit_base = ""
         self._content_height = 240
+        self._align = "left"
         self.body_font = QFont(self.font())
         self.body_font.setPointSizeF(12.5)
         self.ruby_font = QFont(self.font())
@@ -215,6 +218,16 @@ class RubyPreview(QWidget):
         self._layout()
         self.update()
 
+    # ---------------------------------------------------------------- 对齐
+    def set_alignment(self, mode: str) -> None:
+        """设置整段对齐：left / center / right。"""
+        mode = mode if mode in ("left", "center", "right") else "left"
+        if mode == self._align:
+            return
+        self._align = mode
+        self._layout()
+        self.update()
+
     # ---------------------------------------------------------------- 布局
     def _layout(self) -> None:
         self._placements = []
@@ -232,52 +245,87 @@ class RubyPreview(QWidget):
         line_gap = 14
         left = 14.0
         right = max(left + 120, self.width() - 18.0)
-        x = left
-        y = 14.0
+        avail = right - left
         row_h = ruby_h + gap + body_h
 
-        def newline():
-            nonlocal x, y
-            y += row_h + line_gap
-            x = left
+        # 第一遍：按宽度折行，把每个可视行收集成一组排版单元
+        rows: list[list[dict]] = []
+        items: list[dict] = []
+        used = 0.0
+
+        def flush() -> None:
+            nonlocal items, used
+            if items:
+                rows.append(items)
+            items = []
+            used = 0.0
 
         for line_index, line in enumerate(self._lines):
             if not line["tokens"]:
-                y += body_h + line_gap
+                flush()
+                rows.append([])
                 continue
             for token in line["tokens"]:
                 if token["kind"] == "text":
                     for ch in token["text"]:
                         w = body_fm.horizontalAdvance(ch)
-                        if x + w > right and x > left:
-                            newline()
-                        baseline = y + ruby_h + gap + body_fm.ascent()
-                        self._draws.append({"kind": "text", "text": ch,
-                                            "x": x, "baseline": baseline})
-                        x += w
+                        if used + w > avail and items:
+                            flush()
+                        items.append({"kind": "text", "text": ch, "w": w})
+                        used += w
                 else:
                     base = token["base"]
                     reading = token["reading"]
                     base_w = body_fm.horizontalAdvance(base)
                     ruby_w = ruby_fm.horizontalAdvance(reading)
                     block_w = max(base_w, ruby_w) + 4.0
-                    if x + block_w > right and x > left:
-                        newline()
-                    rect = QRectF(x - 2.0, y - 2.0, block_w + 4.0, row_h + 4.0)
-                    placement = {
-                        "line": line_index, "ruby": token["index"],
-                        "base": base, "reading": reading,
-                        "rect": rect,
-                    }
-                    self._placements.append(placement)
-                    self._draws.append({
-                        "kind": "ruby", "x": x, "y": y,
-                        "block_w": block_w, "base": base, "reading": reading,
+                    if used + block_w > avail and items:
+                        flush()
+                    items.append({
+                        "kind": "ruby", "line": line_index, "ruby": token["index"],
+                        "base": base, "reading": reading, "w": block_w,
                         "ruby_w": ruby_w, "base_w": base_w,
-                        "placement": placement,
                     })
-                    x += block_w
-            newline()
+                    used += block_w
+            flush()
+
+        # 第二遍：按对齐方式把每个可视行放到对应水平位置
+        y = 14.0
+        for row in rows:
+            if not row:
+                y += body_h + line_gap
+                continue
+            total = sum(item["w"] for item in row)
+            if self._align == "center":
+                x = left + max(0.0, (avail - total) / 2.0)
+            elif self._align == "right":
+                x = left + max(0.0, avail - total)
+            else:
+                x = left
+            for item in row:
+                if item["kind"] == "text":
+                    baseline = y + ruby_h + gap + body_fm.ascent()
+                    self._draws.append({"kind": "text", "text": item["text"],
+                                        "x": x, "baseline": baseline})
+                    x += item["w"]
+                    continue
+                block_w = item["w"]
+                rect = QRectF(x - 2.0, y - 2.0, block_w + 4.0, row_h + 4.0)
+                placement = {
+                    "line": item["line"], "ruby": item["ruby"],
+                    "base": item["base"], "reading": item["reading"],
+                    "rect": rect,
+                }
+                self._placements.append(placement)
+                self._draws.append({
+                    "kind": "ruby", "x": x, "y": y,
+                    "block_w": block_w, "base": item["base"],
+                    "reading": item["reading"],
+                    "ruby_w": item["ruby_w"], "base_w": item["base_w"],
+                    "placement": placement,
+                })
+                x += block_w
+            y += row_h + line_gap
         self._content_height = int(y + 8)
         if self.minimumHeight() != self._content_height:
             self.setMinimumHeight(self._content_height)
@@ -421,6 +469,9 @@ class ReadingPage(QWidget):
         self.result_mode = "detail"
         self._status = "pending"
         self._config = settings.load()
+        self._preview_align = self._config.get("reading_preview_align", "left")
+        if self._preview_align not in ("left", "center", "right"):
+            self._preview_align = "left"
         self._dict_job: DictDownloadJob | None = None
         self._online_job: OnlineJob | None = None
         self._loading = False
@@ -586,6 +637,12 @@ class ReadingPage(QWidget):
         self.view_seg = Segmented(["详细", "友好", "预渲染"], "详细")
         self.view_seg.changed.connect(self._on_view_mode_changed)
         card.head.addWidget(self.view_seg)
+        self.align_seg = Segmented(
+            [label for _, label in PREVIEW_ALIGNS],
+            dict(PREVIEW_ALIGNS)[self._preview_align])
+        self.align_seg.changed.connect(self._on_preview_align_changed)
+        self.align_seg.hide()
+        card.head.addWidget(self.align_seg)
         self.result_frame = EditorFrame("注音结果会出现在这里。")
         self.result_frame.setMinimumHeight(240)
         self.result_view = self.result_frame.editor
@@ -593,6 +650,7 @@ class ReadingPage(QWidget):
         self._highlighter = AnnotationHighlighter(self.result_view.document())
         card.v.addWidget(self.result_frame, 1)
         self.preview_view = RubyPreview()
+        self.preview_view.set_alignment(self._preview_align)
         self.preview_view.rubyEdited.connect(self._on_ruby_edited)
         self.preview_scroll = QScrollArea()
         self.preview_scroll.setWidgetResizable(True)
@@ -734,8 +792,18 @@ class ReadingPage(QWidget):
             self.result_mode = "friendly"
         else:
             self.result_mode = "detail"
+        self.align_seg.setVisible(self.result_mode == "preview")
         self._load_current()
         self._schedule_autosave()
+
+    def _on_preview_align_changed(self, label: str) -> None:
+        mode = {text: key for key, text in PREVIEW_ALIGNS}.get(label, "left")
+        if mode == self._preview_align:
+            return
+        self._preview_align = mode
+        self.preview_view.set_alignment(mode)
+        self._config["reading_preview_align"] = mode
+        settings.save(self._config)
 
     def _on_ruby_edited(self, line: int, ruby: int, base: str,
                         reading: str) -> None:

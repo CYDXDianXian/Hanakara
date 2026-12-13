@@ -8,6 +8,7 @@ from . import storage
 SETTINGS_PATH = storage.DATA / "settings.json"
 _DEFAULTS = {
     "reading_mode": "local",
+    "reading_preview_align": "left",
     "api_base": "https://api.deepseek.com/v1",
     "api_model": "deepseek-chat",
     "api_key": "",
