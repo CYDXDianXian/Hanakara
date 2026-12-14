@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (
     QAbstractButton, QScrollArea, QSizePolicy, QWidget,
 )
 
+from core import settings
+
 from . import icons
 from .fonts import ass_font_base
 from .theme import C
@@ -807,6 +809,11 @@ class RealPreview(QWidget):
         self._block_h = 0.0
         self._layout_dirty = True
         self._font_key: tuple[str, bool, bool] | None = None
+        try:
+            self._furigana_offset = int(
+                settings.load_template_defaults().get("furigana_offset", 18))
+        except Exception:  # noqa: BLE001
+            self._furigana_offset = 18
         self.body_font = QFont("Microsoft YaHei UI")
         self.body_font.setPointSize(20)
         self.body_font.setWeight(QFont.Medium)
@@ -885,6 +892,20 @@ class RealPreview(QWidget):
         self._update_scroll_target()
         self.update()
 
+    def set_furigana_offset(self, offset: int) -> None:
+        offset = max(-30, min(40, int(offset)))
+        if offset == self._furigana_offset:
+            return
+        self._furigana_offset = offset
+        self._layout_dirty = True
+        self._layout()
+        self.update()
+
+    def _ruby_gap(self) -> float:
+        body_h = max(16, QFontMetrics(self.body_font).height())
+        ruby_h = max(11, QFontMetrics(self.ruby_font).height())
+        return settings.furigana_gap_px(body_h, ruby_h, self._furigana_offset)
+
     def _layout(self) -> None:
         body_fm = QFontMetrics(self.body_font)
         ruby_fm = QFontMetrics(self.ruby_font)
@@ -892,7 +913,8 @@ class RealPreview(QWidget):
         self._ruby_fm = ruby_fm
         self._body_h = max(16, body_fm.height())
         self._ruby_h = max(11, ruby_fm.height())
-        self._block_h = self._ruby_h + 5 + self._body_h
+        gap = self._ruby_gap()
+        self._block_h = max(float(self._body_h), self._ruby_h + gap + self._body_h)
         x = 8.0
         for group in self._groups:
             if group["kind"] == "plain":
@@ -997,7 +1019,7 @@ class RealPreview(QWidget):
         start_x = (rect.left() + (view - content_w) / 2
                    if content_w <= view else rect.left() + 4 - self._scroll)
         top = rect.center().y() - self._block_h / 2
-        body_baseline = top + self._ruby_h + 5 + body_fm.ascent()
+        body_baseline = top + self._ruby_h + self._ruby_gap() + body_fm.ascent()
         ruby_baseline = top + ruby_fm.ascent()
         unsung = QColor("#9CA3AF")
         sung = self._sung_color()

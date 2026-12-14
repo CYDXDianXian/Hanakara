@@ -424,9 +424,6 @@ class TemplatePage(QWidget):
         self.mode_card = self._build_mode_card()
         right.addWidget(self._build_template_card(), 0)
         right.addWidget(self.mode_card, 1)
-        self.params_card = self._build_params_card()
-        self.params_card.hide()
-        right.addWidget(self.params_card)
         top.addLayout(right, 37)
         root.addLayout(top, 3)
         lower = QHBoxLayout()
@@ -550,6 +547,10 @@ class TemplatePage(QWidget):
             btn.setFixedHeight(28)
             managers.addWidget(btn)
         managers.addStretch(1)
+        self.chk_sweep = MiuixCheckBox("入场渐变")
+        self.chk_sweep.setChecked(True)
+        self.chk_sweep.setToolTip("开启或关闭模板的逐字入场扫光渐变特效（关闭后将自动裁剪相关 Lua 函数与模板行）")
+        managers.addWidget(self.chk_sweep)
         card.v.addLayout(managers)
 
         self.btn_styles.clicked.connect(self._open_style_manager)
@@ -954,51 +955,6 @@ class TemplatePage(QWidget):
         lay.addWidget(note)
         return page
 
-    def _build_params_card(self) -> Card:
-        """参数栏暂时隐藏，字段留着给设置页复用。"""
-        card = Card("参数")
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(8)
-        rows = [("首句提前", "advance", 3000, 0, 15000, "ms"),
-                ("末句延后", "extend", 1000, 0, 15000, "ms"),
-                ("分段阈值", "sep", 4000, 0, 60000, "ms")]
-        self.spins: dict[str, QSpinBox] = {}
-        for row, (name, key, value, low, high, unit) in enumerate(rows):
-            label = QLabel(name)
-            label.setObjectName("FieldLabel")
-            spin = MiuixSpinBox()
-            spin.setRange(low, high)
-            spin.setSingleStep(100)
-            spin.setValue(value)
-            spin.setSuffix(f" {unit}")
-            spin.setFixedWidth(122)
-            grid.addWidget(label, row, 0)
-            grid.addWidget(spin, row, 1)
-            self.spins[key] = spin
-
-        self.chk_countdown = MiuixCheckBox("每小节加 Intro 倒计时")
-        self.chk_countdown.setChecked(True)
-        self.countdown_edit = QLineEdit("●●●")
-        self.countdown_edit.setFixedWidth(90)
-        cd_row = QHBoxLayout()
-        cd_row.setSpacing(8)
-        cd_row.addWidget(self.chk_countdown)
-        cd_row.addWidget(self.countdown_edit)
-        cd_row.addStretch(1)
-        grid.addLayout(cd_row, 3, 0, 1, 2)
-
-        self.play_res = MiuixComboBox()
-        self.play_res.addItems(["1920 × 1080", "2560 × 1440"])
-        grid.addWidget(QLabel("分辨率"), 4, 0)
-        grid.addWidget(self.play_res, 4, 1)
-
-        self.chk_singer = MiuixCheckBox("模板展开后跑「演唱者卡上色.lua」")
-        self.chk_singer.setChecked(True)
-        grid.addWidget(self.chk_singer, 5, 0, 1, 2)
-        card.v.addLayout(grid)
-        return card
-
     # ------------------------------------------------------------------ 模板库
     def _current_template_entry(self) -> dict | None:
         try:
@@ -1357,17 +1313,8 @@ class TemplatePage(QWidget):
         self._on_extras_changed()
 
     def _restore_params(self, params: dict) -> None:
-        for key in ("advance", "extend", "sep"):
-            if key in params:
-                self.spins[key].setValue(int(params[key]))
-        if "countdown" in params:
-            self.chk_countdown.setChecked(bool(params["countdown"]))
-        if "countdown_text" in params:
-            self.countdown_edit.setText(str(params["countdown_text"]))
-        res = params.get("play_res") or [1920, 1080]
-        self.play_res.setCurrentIndex(0 if int(res[0]) <= 1920 else 1)
-        if "singer_color" in params:
-            self.chk_singer.setChecked(bool(params["singer_color"]))
+        if "sweep" in params:
+            self.chk_sweep.setChecked(bool(params.get("sweep", True)))
 
     def _params(self) -> dict:
         defaults = settings.load_template_defaults()
@@ -1379,6 +1326,7 @@ class TemplatePage(QWidget):
             "countdown_text": str(defaults.get("countdown_text") or "●●●"),
             "play_res": list(defaults.get("play_res") or [1920, 1080]),
             "singer_color": bool(defaults.get("singer_color", True)),
+            "sweep": bool(self.chk_sweep.isChecked()),
             "template": str(self.template_path),
             "translation": self._translation_config(),
             "extras": self._extras_config(),

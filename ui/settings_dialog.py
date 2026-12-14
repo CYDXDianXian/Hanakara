@@ -141,16 +141,27 @@ class SettingsDialog(dialogs.MiuixDialog):
         self._rule_rows: list[dict] = []
         self.library_name = ""
         self.library: list[dict] = []
+        self._lib_domain = "歌词样式"
         self._lib_category = "全部"
 
         self._tab_map = {
-            "general": 0, "bindings": 1, "params": 2,
-            "render": 3, "lyric_search": 4, "styles": 5,
+            "general": 0,
+            "lyric_search": 1,
+            "styles": 2, "bindings": 2, "functional": 2, "params": 2,
+            "render": 3,
         }
         self._build_content()
         self._load_from_settings()
         self._reload_libraries()
         self.set_section(self._tab_map.get(initial_tab, 0))
+        if initial_tab in ("styles", "bindings", "functional", "params"):
+            sub_map = {
+                "styles": "歌词样式组",
+                "bindings": "歌词样式组",
+                "functional": "功能性样式",
+                "params": "模板参数",
+            }
+            self.set_style_subtab(sub_map[initial_tab])
 
     # ------------------------------------------------------------------ UI
     def _build_content(self) -> None:
@@ -158,7 +169,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         main_row.setContentsMargins(0, 0, 0, 0)
         main_row.setSpacing(12)
 
-        # 左侧边栏
+        # 左侧边栏（按工作流进度编排）
         sidebar = QWidget()
         sidebar.setFixedWidth(196)
         side_lay = QVBoxLayout(sidebar)
@@ -167,12 +178,10 @@ class SettingsDialog(dialogs.MiuixDialog):
 
         self.nav_items: list[_NavItem] = []
         items = [
-            ("常规与硬件", "自动剥离人声、GPU 与引擎"),
-            ("轨道与样式绑定", "多页歌词默认样式对"),
-            ("模板默认参数", "交错、倒计时与分辨率"),
-            ("压制与标签", "默认编码器与快捷标签管理"),
-            ("歌词搜索", "LDDC 引擎、搜索源与导入"),
-            ("样式库管理", "全局样式库与分类管理"),
+            ("常规与硬件", "人声分离、GPU、注音与打轴"),
+            ("① 歌词搜索", "LDDC 引擎、搜索源与导入"),
+            ("⑤ 样式与模板", "样式库、轨道绑定与模板参数"),
+            ("⑥ 压制与导出", "默认编码器与快捷标签管理"),
         ]
         for idx, (title, desc) in enumerate(items):
             nav = _NavItem(idx, title, desc)
@@ -190,18 +199,16 @@ class SettingsDialog(dialogs.MiuixDialog):
         # 右侧内容区
         self.stack = QStackedWidget()
         self.stack.addWidget(self._build_general_page())
-        self.stack.addWidget(self._build_bindings_page())
-        self.stack.addWidget(self._build_params_page())
-        self.stack.addWidget(self._build_render_page())
         self.stack.addWidget(self._build_lyric_search_page())
-        self.stack.addWidget(self._build_library_page())
+        self.stack.addWidget(self._build_styles_and_template_page())
+        self.stack.addWidget(self._build_render_page())
         main_row.addWidget(self.stack, 1)
         self.body.addLayout(main_row, 1)
 
         # 底部操作栏
         bottom = QHBoxLayout()
         bottom.setSpacing(10)
-        hint = QLabel("除样式库管理即时保存外，其余设置点击「保存设置」生效。")
+        hint = QLabel("除样式库即时保存外，其余设置点击「保存设置」生效。")
         hint.setStyleSheet("color:#7E8594; font-size:12px;")
         bottom.addWidget(hint)
         bottom.addStretch(1)
@@ -219,6 +226,34 @@ class SettingsDialog(dialogs.MiuixDialog):
         self.stack.setCurrentIndex(idx)
         for i, item in enumerate(self.nav_items):
             item.set_active(i == idx)
+
+    def set_style_subtab(self, name: str) -> None:
+        if hasattr(self, "style_tpl_seg"):
+            self.style_tpl_seg.set_current(name, emit=True)
+
+    def _build_styles_and_template_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        self.style_tpl_seg = Segmented(["歌词样式组", "功能性样式", "模板参数"], "歌词样式组")
+        self.style_tpl_stack = QStackedWidget()
+        self.style_tpl_stack.addWidget(self._build_groups_page())
+        self.style_tpl_stack.addWidget(self._build_functional_styles_page())
+        self.style_tpl_stack.addWidget(self._build_params_page())
+        self.style_tpl_seg.changed.connect(
+            lambda v: self.style_tpl_stack.setCurrentIndex(
+                0 if v == "歌词样式组" else (1 if v == "功能性样式" else 2)
+            )
+        )
+        top.addWidget(self.style_tpl_seg)
+        top.addStretch(1)
+        lay.addLayout(top)
+        lay.addWidget(self.style_tpl_stack, 1)
+        return page
 
     # -------------------------------------------------------- Page 0: 常规与硬件
     @staticmethod
@@ -347,73 +382,54 @@ class SettingsDialog(dialogs.MiuixDialog):
     def _refresh_gpu_devices(self) -> None:
         self._populate_gpu_combo(force=True)
 
-    # -------------------------------------------------------- Page 1: 轨道绑定
-    def _build_bindings_page(self) -> QWidget:
+    # -------------------------------------------------------- ⑤-1: 歌词样式组
+    def _build_groups_page(self) -> QWidget:
         page = QWidget()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
 
-        card = Card("多页歌词默认样式绑定")
-        desc = QLabel(
-            "按①「导入歌词」的页面名称自动匹配样式。各页在⑤应用模板时独立交错，"
-            "避免主词与和声/对唱互相抢占轨道。")
-        desc.setStyleSheet("color:#7E8594; font-size:12px;")
-        desc.setWordWrap(True)
-        card.v.addWidget(desc)
-
-        bar = QHBoxLayout()
-        bar.setSpacing(8)
-        self.btn_add_rule = button("＋ 新增轨道规则", "Secondary")
-        self.btn_reset_rules = button("恢复默认规则", "Ghost")
-        self.btn_add_rule.clicked.connect(self._add_rule_row)
+        card = Card("歌词样式组（按歌词组统一创建与编辑）")
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        top.addWidget(QLabel("可用样式库"))
+        self.lib_combo = MiuixComboBox()
+        self.lib_combo.setMinimumWidth(180)
+        self.lib_combo.currentTextChanged.connect(self._on_library_changed)
+        top.addWidget(self.lib_combo, 1)
+        self.btn_lib_new = button("新建库", "Secondary")
+        self.btn_lib_del = button("删除库", "Secondary")
+        self.btn_add_group = button("＋ 新建样式组", "Primary")
+        self.btn_reset_rules = button("恢复默认", "Ghost")
+        self.btn_lib_new.clicked.connect(self._new_library)
+        self.btn_lib_del.clicked.connect(self._delete_library)
+        self.btn_add_group.clicked.connect(self._add_group_card_via_creator)
         self.btn_reset_rules.clicked.connect(self._reset_bindings)
-        bar.addWidget(self.btn_add_rule)
-        bar.addWidget(self.btn_reset_rules)
-        bar.addStretch(1)
-        card.v.addLayout(bar)
+        top.addWidget(self.btn_lib_new)
+        top.addWidget(self.btn_lib_del)
+        top.addWidget(self.btn_add_group)
+        top.addWidget(self.btn_reset_rules)
+        card.v.addLayout(top)
 
-        self.rules_scroll = QScrollArea()
-        self.rules_scroll.setWidgetResizable(True)
-        self.rules_scroll.setFrameShape(QFrame.NoFrame)
-        self.rules_host = QWidget()
-        self.rules_lay = QVBoxLayout(self.rules_host)
-        self.rules_lay.setContentsMargins(0, 2, 4, 2)
-        self.rules_lay.setSpacing(10)
-        self.rules_lay.addStretch(1)
-        self.rules_scroll.setWidget(self.rules_host)
-        card.v.addWidget(self.rules_scroll, 1)
+        self.groups_scroll = QScrollArea()
+        self.groups_scroll.setWidgetResizable(True)
+        self.groups_scroll.setFrameShape(QFrame.NoFrame)
+        self.groups_host = QWidget()
+        self.groups_lay = QVBoxLayout(self.groups_host)
+        self.groups_lay.setContentsMargins(0, 2, 4, 2)
+        self.groups_lay.setSpacing(10)
+        self.groups_lay.addStretch(1)
+        self.groups_scroll.setWidget(self.groups_host)
+        card.v.addWidget(self.groups_scroll, 1)
 
         lay.addWidget(card, 1)
         return page
-
-    def _make_style_combo(self, value: str, allow_none: bool = False) -> MiuixComboBox:
-        combo = MiuixComboBox()
-        combo.setEditable(True)
-        combo.setInsertPolicy(QComboBox.NoInsert)
-        combo.setMinimumWidth(0)
-        combo.setFixedHeight(32)
-        combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        if allow_none:
-            combo.addItem(_NONE_TRANS)
-        for name in self._style_names:
-            combo.addItem(name)
-        target = str(value or "").strip()
-        if allow_none and not target:
-            combo.setCurrentIndex(0)
-        elif target:
-            idx = combo.findText(target)
-            if idx >= 0:
-                combo.setCurrentIndex(idx)
-            else:
-                combo.setEditText(target)
-        return combo
 
     def _populate_bindings_cards(self, rules: dict[str, dict]) -> None:
         while self._rule_rows:
             row = self._rule_rows.pop()
             w = row["card"]
-            self.rules_lay.removeWidget(w)
+            self.groups_lay.removeWidget(w)
             w.setParent(None)
             w.deleteLater()
 
@@ -427,9 +443,29 @@ class SettingsDialog(dialogs.MiuixDialog):
         if "__default__" in rules:
             ordered_keys.append("__default__")
         for key in ordered_keys:
-            self._append_rule_card(key, rules[key])
+            self._append_group_card(key, rules[key])
 
-    def _append_rule_card(self, key: str, rule: dict) -> dict:
+    def _format_group_summary(self, rule: dict) -> str:
+        by_name = {str(s.get("Name") or "").strip(): s for s in self.library}
+        styles = list(rule.get("styles") or ["K1", "K2"])
+        no_trans = list(rule.get("no_trans_styles") or [])
+        trans = [settings.derive_translation_style(s) for s in styles]
+        is_single = rule.get("mode") == "single"
+
+        def _fmt_sizes(names: list[str]) -> str:
+            pts = [str(by_name[n].get("Fontsize") or "?") + "pt" for n in names if n in by_name]
+            suffix = f"（{pts[0]}）" if pts else ""
+            return " / ".join(names) + suffix
+
+        parts = [f"有翻译：{_fmt_sizes(styles[:1 if is_single else 2])}"]
+        parts.append(f"译：{' / '.join(trans[:1 if is_single else 2])}")
+        if no_trans:
+            parts.append(f"无翻译：{_fmt_sizes(no_trans[:1 if is_single else 2])}")
+        else:
+            parts.append("无翻译：沿用主样式")
+        return "   ·   ".join(parts)
+
+    def _append_group_card(self, key: str, rule: dict) -> dict:
         is_default = key == "__default__"
         is_locked = key in ("主词", "__default__")
 
@@ -440,14 +476,13 @@ class SettingsDialog(dialogs.MiuixDialog):
             " border-radius:14px; }")
         vl = QVBoxLayout(box)
         vl.setContentsMargins(14, 10, 14, 12)
-        vl.setSpacing(8)
+        vl.setSpacing(6)
 
-        # 第一行：页名称 + 模式 + 倒计时 + 删除
         top_row = QHBoxLayout()
-        top_row.setSpacing(12)
+        top_row.setSpacing(10)
 
         name_edit = QLineEdit(_DEFAULT_LABEL if is_default else key)
-        name_edit.setFixedSize(196, 32)
+        name_edit.setFixedSize(176, 30)
         name_edit.setProperty("rule_key", key)
         if is_locked:
             name_edit.setReadOnly(True)
@@ -455,27 +490,29 @@ class SettingsDialog(dialogs.MiuixDialog):
                 "QLineEdit { background:#EAECEF; border:none; border-radius:9px;"
                 " padding:0 10px; color:#3A4250; font-weight:600; font-size:12.5px; }")
         else:
-            name_edit.setPlaceholderText("输入歌词页名称")
+            name_edit.setPlaceholderText("输入歌词组名称")
             name_edit.setStyleSheet(
                 "QLineEdit { background:#FFFFFF; border:1px solid #E2E6EE; border-radius:9px;"
                 " padding:0 10px; color:#1E2430; font-size:12.5px; }")
         top_row.addWidget(name_edit)
 
-        mode_lbl = QLabel("模式")
-        mode_lbl.setStyleSheet("color:#6E7480; font-size:12px;")
-        mode_combo = MiuixComboBox()
-        mode_combo.addItems(["双层交错", "单层"])
-        mode_combo.setFixedSize(118, 32)
         is_single = rule.get("mode") == "single"
-        mode_combo.setCurrentIndex(1 if is_single else 0)
-        top_row.addWidget(mode_lbl)
-        top_row.addWidget(mode_combo)
+        mode_badge = QLabel("单行" if is_single else "双行交错 1+3")
+        mode_badge.setStyleSheet(
+            "background:#EEF4FF; color:#2B63D9; border-radius:7px;"
+            " padding:3px 9px; font-size:11.5px; font-weight:600;")
+        top_row.addWidget(mode_badge)
 
         chk_cd = MiuixCheckBox("生成 Intro 倒计时")
         chk_cd.setChecked(bool(rule.get("countdown", False)))
         top_row.addWidget(chk_cd)
         top_row.addStretch(1)
 
+        btn_edit = button("编辑整组", "Secondary")
+        btn_edit.setFixedHeight(28)
+        top_row.addWidget(btn_edit)
+
+        btn_del = None
         if not is_locked:
             btn_del = QPushButton("删除")
             btn_del.setCursor(Qt.PointingHandCursor)
@@ -485,126 +522,146 @@ class SettingsDialog(dialogs.MiuixDialog):
                 " border-radius:8px; font-size:11.5px; font-weight:600; }"
                 "QPushButton:hover { background:#FFE0E0; }")
             top_row.addWidget(btn_del)
-        else:
-            btn_del = None
 
         vl.addLayout(top_row)
 
-        # 第二行：4 列等宽网格（主样式 1 / 主样式 2 / 翻译样式 1 / 翻译样式 2）
-        styles = list(rule.get("styles") or ["K1", "K2"])
-        trans = list(rule.get("trans_styles") or [])
-        s1_val = styles[0] if len(styles) >= 1 else "K1"
-        s2_val = styles[1] if len(styles) >= 2 else (
-            "K2" if s1_val == "K1" else ("K4" if s1_val == "K3" else s1_val))
-        t1_val = trans[0] if len(trans) >= 1 else settings.derive_translation_style(s1_val)
-        t2_val = trans[1] if len(trans) >= 2 else settings.derive_translation_style(s2_val)
-
-        c_s1 = self._make_style_combo(s1_val, allow_none=False)
-        c_s2 = self._make_style_combo(s2_val, allow_none=False)
-        c_t1 = self._make_style_combo(t1_val, allow_none=True)
-        c_t2 = self._make_style_combo(t2_val, allow_none=True)
-        c_s1.setProperty("_prev_style", s1_val)
-        c_s2.setProperty("_prev_style", s2_val)
-
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(4)
-        headers = ("主样式 1", "主样式 2", "翻译样式 1", "翻译样式 2")
-        combos = (c_s1, c_s2, c_t1, c_t2)
-        for col, (cap, cb) in enumerate(zip(headers, combos)):
-            lbl = QLabel(cap)
-            lbl.setStyleSheet("color:#7E8594; font-size:11.5px;")
-            grid.addWidget(lbl, 0, col)
-            grid.addWidget(cb, 1, col)
-            grid.setColumnStretch(col, 1)
-        vl.addLayout(grid)
+        summary_lbl = QLabel(self._format_group_summary(rule))
+        summary_lbl.setWordWrap(True)
+        summary_lbl.setStyleSheet("color:#667085; font-size:12px; padding-left:2px;")
+        vl.addWidget(summary_lbl)
 
         rec = {
             "card": box, "rule_key": key, "name_edit": name_edit,
-            "mode_combo": mode_combo, "s1": c_s1, "s2": c_s2,
-            "t1": c_t1, "t2": c_t2, "chk_cd": chk_cd,
+            "mode_badge": mode_badge, "chk_cd": chk_cd,
+            "summary_lbl": summary_lbl, "rule": copy.deepcopy(rule),
         }
         self._rule_rows.append(rec)
-        # 插入在最后的 stretch 之前
-        self.rules_lay.insertWidget(max(0, self.rules_lay.count() - 1), box)
+        self.groups_lay.insertWidget(max(0, self.groups_lay.count() - 1), box)
 
-        def sync_mode(_idx=0) -> None:
-            single = mode_combo.currentIndex() == 1
-            c_s2.setEnabled(not single)
-            c_t2.setEnabled(not single)
-
-        def sync_trans(style_combo: MiuixComboBox, trans_combo: MiuixComboBox) -> None:
-            new_style = style_combo.currentText().strip()
-            old_style = str(style_combo.property("_prev_style") or "")
-            old_auto = settings.derive_translation_style(old_style)
-            cur_trans = trans_combo.currentText().strip()
-            if cur_trans in ("", old_auto) and new_style:
-                derived = settings.derive_translation_style(new_style)
-                idx = trans_combo.findText(derived)
-                if idx >= 0:
-                    trans_combo.setCurrentIndex(idx)
-                else:
-                    trans_combo.setEditText(derived)
-            style_combo.setProperty("_prev_style", new_style)
-
-        mode_combo.currentIndexChanged.connect(sync_mode)
-        c_s1.currentTextChanged.connect(lambda _t: sync_trans(c_s1, c_t1))
-        c_s2.currentTextChanged.connect(lambda _t: sync_trans(c_s2, c_t2))
+        btn_edit.clicked.connect(lambda _=False, r=rec: self._edit_group_card(r))
         if btn_del is not None:
             btn_del.clicked.connect(lambda _=False, r=rec: self._remove_rule_row(r))
-        sync_mode()
         return rec
+
+    def _refresh_group_summaries(self) -> None:
+        for rec in self._rule_rows:
+            rule = rec["rule"]
+            rec["mode_badge"].setText("单行" if rule.get("mode") == "single" else "双行交错 1+3")
+            rec["summary_lbl"].setText(self._format_group_summary(rule))
+
+    def _upsert_styles_into_library(self, styles_list: list[dict]) -> None:
+        pos = {str(s.get("Name") or "").strip(): i for i, s in enumerate(self.library)}
+        for vals in styles_list:
+            nm = str(vals.get("Name") or "").strip()
+            if not nm:
+                continue
+            cleaned = {k: str(vals.get(k, "0")) for k in assfile.STYLE_FIELDS}
+            cleaned["Name"] = nm
+            if nm in pos:
+                self.library[pos[nm]] = cleaned
+            else:
+                self.library.append(cleaned)
+                pos[nm] = len(self.library) - 1
+        self._save_library()
+
+    def _edit_group_card(self, rec: dict) -> None:
+        from .style_creator import StyleCreatorDialog  # noqa: PLC0415
+
+        by_name = {str(s.get("Name") or "").strip(): s for s in self.library if str(s.get("Name") or "").strip()}
+        rule = rec["rule"]
+        track_label = _DEFAULT_LABEL if rec["rule_key"] == "__default__" else (rec["name_edit"].text().strip() or rec["rule_key"])
+        dlg = StyleCreatorDialog(
+            existing_names=set(by_name.keys()),
+            base_main=by_name.get("K1"),
+            base_trans=by_name.get("K1翻译"),
+            edit_group={
+                "track_name": track_label,
+                "mode": rule.get("mode", "dual"),
+                "styles": list(rule.get("styles") or []),
+                "no_trans_styles": list(rule.get("no_trans_styles") or []),
+                "style_map": by_name,
+            },
+            parent=self,
+        )
+        if not dlg.exec():
+            return
+        created = dlg.result_styles()
+        if not created:
+            return
+        self._upsert_styles_into_library(created)
+        no_trans_names = [v["Name"] for v in created if v["Name"].endswith("无翻译")]
+        main_names = [
+            v["Name"] for v in created
+            if not v["Name"].endswith("翻译") and not v["Name"].endswith("无翻译")
+        ]
+        rule["mode"] = "dual" if len(main_names) >= 2 else "single"
+        rule["styles"] = main_names
+        rule["trans_styles"] = [settings.derive_translation_style(s) for s in main_names]
+        rule["no_trans_styles"] = no_trans_names if no_trans_names else main_names
+        self._refresh_group_summaries()
+
+    def _add_group_card_via_creator(self) -> None:
+        from .style_creator import StyleCreatorDialog  # noqa: PLC0415
+
+        by_name = {str(s.get("Name") or "").strip(): s for s in self.library if str(s.get("Name") or "").strip()}
+        dlg = StyleCreatorDialog(
+            existing_names=set(by_name.keys()),
+            base_main=by_name.get("K1"),
+            base_trans=by_name.get("K1翻译"),
+            parent=self,
+        )
+        if not dlg.exec():
+            return
+        created = dlg.result_styles()
+        if not created:
+            return
+        self._upsert_styles_into_library(created)
+        no_trans_names = [v["Name"] for v in created if v["Name"].endswith("无翻译")]
+        main_names = [
+            v["Name"] for v in created
+            if not v["Name"].endswith("翻译") and not v["Name"].endswith("无翻译")
+        ]
+        new_rule = {
+            "mode": "dual" if len(main_names) >= 2 else "single",
+            "styles": main_names,
+            "trans_styles": [settings.derive_translation_style(s) for s in main_names],
+            "no_trans_styles": no_trans_names if no_trans_names else main_names,
+            "countdown": False,
+        }
+        target = dlg.binding_track()
+        if target:
+            for rec in self._rule_rows:
+                if rec["rule_key"] == target or rec["name_edit"].text().strip() == target:
+                    new_rule["countdown"] = bool(rec["chk_cd"].isChecked())
+                    rec["rule"] = new_rule
+                    self._refresh_group_summaries()
+                    return
+        existing_keys = {rec["name_edit"].text().strip() for rec in self._rule_rows}
+        idx = 1
+        gname = "自定义"
+        while gname in existing_keys:
+            idx += 1
+            gname = f"自定义{idx}"
+        rules = self._collect_bindings(validate=False) or copy.deepcopy(settings.DEFAULT_TRACK_BINDINGS)
+        ordered: dict[str, dict] = {k: v for k, v in rules.items() if k != "__default__"}
+        ordered[gname] = new_rule
+        if "__default__" in rules:
+            ordered["__default__"] = rules["__default__"]
+        self._populate_bindings_cards(ordered)
 
     def _remove_rule_row(self, rec: dict) -> None:
         if rec in self._rule_rows:
             self._rule_rows.remove(rec)
             w = rec["card"]
-            self.rules_lay.removeWidget(w)
+            self.groups_lay.removeWidget(w)
             w.setParent(None)
             w.deleteLater()
-
-    def _add_rule_row(self) -> None:
-        existing = {rec["name_edit"].text().strip() for rec in self._rule_rows}
-        idx = 1
-        name = "自定义"
-        while name in existing:
-            idx += 1
-            name = f"自定义{idx}"
-        rules = self._collect_bindings(validate=False) or copy.deepcopy(
-            settings.DEFAULT_TRACK_BINDINGS)
-        default_rule = copy.deepcopy(rules.get("__default__", settings.DEFAULT_TRACK_BINDINGS["__default__"]))
-        ordered: dict[str, dict] = {}
-        for k, v in rules.items():
-            if k != "__default__":
-                ordered[k] = v
-        ordered[name] = default_rule
-        if "__default__" in rules:
-            ordered["__default__"] = rules["__default__"]
-        self._populate_bindings_cards(ordered)
 
     def _reset_bindings(self) -> None:
         self._populate_bindings_cards(copy.deepcopy(settings.DEFAULT_TRACK_BINDINGS))
 
     def _refresh_rule_combo_options(self) -> None:
-        self._style_names = _collect_style_names(self._extra_styles)
-        for rec in self._rule_rows:
-            for key, allow_none in (("s1", False), ("s2", False),
-                                    ("t1", True), ("t2", True)):
-                combo: MiuixComboBox = rec[key]
-                cur = combo.currentText().strip()
-                combo.blockSignals(True)
-                combo.clear()
-                if allow_none:
-                    combo.addItem(_NONE_TRANS)
-                for name in self._style_names:
-                    combo.addItem(name)
-                if cur:
-                    idx = combo.findText(cur)
-                    if idx >= 0:
-                        combo.setCurrentIndex(idx)
-                    else:
-                        combo.setEditText(cur)
-                combo.blockSignals(False)
+        self._refresh_group_summaries()
 
     # -------------------------------------------------------- Page 1: 模板参数
     def _build_params_page(self) -> QWidget:
@@ -1080,87 +1137,115 @@ class SettingsDialog(dialogs.MiuixDialog):
             self.lbl_lddc_status.setStyleSheet("color:#7E8594; font-size:12px;")
             self.lbl_lddc_status.setText("○ 未检测到 LDDC，使用内置多源")
 
-    # -------------------------------------------------------- Page 5: 样式库管理
-    def _build_library_page(self) -> QWidget:
+    # -------------------------------------------------------- ⑤-2: 功能性样式（单独独立一框）
+    def _build_functional_styles_page(self) -> QWidget:
         page = QWidget()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
 
-        card = Card("全局样式库管理")
-        top = QHBoxLayout()
-        top.setSpacing(8)
-        top.addWidget(QLabel("可用样式库"))
-        self.lib_combo = MiuixComboBox()
-        self.lib_combo.setMinimumWidth(220)
-        self.lib_combo.currentTextChanged.connect(self._on_library_changed)
-        top.addWidget(self.lib_combo, 1)
-        self.btn_lib_new = button("新建库", "Secondary")
-        self.btn_lib_del = button("删除库", "Secondary")
-        self.btn_lib_import = button("从 ASS 导入…", "Secondary")
-        self.btn_lib_new.clicked.connect(self._new_library)
-        self.btn_lib_del.clicked.connect(self._delete_library)
-        self.btn_lib_import.clicked.connect(self._import_into_library)
-        top.addWidget(self.btn_lib_new)
-        top.addWidget(self.btn_lib_del)
-        top.addWidget(self.btn_lib_import)
-        card.v.addLayout(top)
-
-        cat_row = QHBoxLayout()
-        cat_row.setSpacing(8)
-        self.cat_seg = Segmented(["全部", *style_lib.STYLE_CATEGORIES], "全部")
-        self.cat_seg.changed.connect(self._on_category_changed)
-        cat_row.addWidget(self.cat_seg)
-        cat_row.addStretch(1)
-        self.lib_count_lbl = QLabel("")
-        self.lib_count_lbl.setStyleSheet("color:#8A909C; font-size:11.5px;")
-        cat_row.addWidget(self.lib_count_lbl)
-        card.v.addLayout(cat_row)
-
-        list_row = QHBoxLayout()
-        list_row.setSpacing(8)
-        self.lib_list = QListWidget()
-        self.lib_list.setIconSize(QSize(14, 14))
-        self.lib_list.doubleClicked.connect(lambda _i: self._edit_lib_style())
-        list_row.addWidget(self.lib_list, 1)
-
-        move_col = QVBoxLayout()
-        move_col.setSpacing(4)
-        self.btn_lib_up = QToolButton(); self.btn_lib_up.setText("▲")
-        self.btn_lib_down = QToolButton(); self.btn_lib_down.setText("▼")
-        self.btn_lib_top = QToolButton(); self.btn_lib_top.setText("⤒")
-        self.btn_lib_bottom = QToolButton(); self.btn_lib_bottom.setText("⤓")
-        self.btn_lib_sort = QToolButton(); self.btn_lib_sort.setText("A↕")
-        for btn, act in ((self.btn_lib_up, "up"), (self.btn_lib_down, "down"),
-                         (self.btn_lib_top, "top"), (self.btn_lib_bottom, "bottom")):
-            btn.setFixedSize(30, 30)
-            btn.clicked.connect(lambda _=False, a=act: self._move_lib_style(a))
-            move_col.addWidget(btn)
-        self.btn_lib_sort.setFixedSize(30, 30)
-        self.btn_lib_sort.clicked.connect(self._sort_lib_styles)
-        move_col.addWidget(self.btn_lib_sort)
-        move_col.addStretch(1)
-        list_row.addLayout(move_col)
-        card.v.addLayout(list_row, 1)
-
-        ops = QHBoxLayout()
-        ops.setSpacing(8)
-        self.btn_style_new = button("新建样式", "Secondary")
-        self.btn_style_edit = button("编辑样式", "Secondary")
-        self.btn_style_copy = button("复制样式", "Secondary")
-        self.btn_style_del = button("删除样式", "Ghost")
-        self.btn_style_new.clicked.connect(self._new_lib_style)
-        self.btn_style_edit.clicked.connect(self._edit_lib_style)
-        self.btn_style_copy.clicked.connect(self._copy_lib_style)
-        self.btn_style_del.clicked.connect(self._delete_lib_style)
-        for btn in (self.btn_style_new, self.btn_style_edit,
-                    self.btn_style_copy, self.btn_style_del):
-            ops.addWidget(btn)
-        ops.addStretch(1)
-        card.v.addLayout(ops)
-
+        card = Card("功能性样式（独立保护区 · 名称锁定且禁止删除）")
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        host = QWidget()
+        host.setStyleSheet("background:transparent;")
+        self.func_lay = QVBoxLayout(host)
+        self.func_lay.setContentsMargins(0, 2, 4, 2)
+        self.func_lay.setSpacing(10)
+        self.func_lay.addStretch(1)
+        scroll.setWidget(host)
+        card.v.addWidget(scroll, 1)
         lay.addWidget(card, 1)
         return page
+
+    def _refresh_functional_styles_page(self) -> None:
+        if not hasattr(self, "func_lay"):
+            return
+        while self.func_lay.count() > 1:
+            item = self.func_lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        by_name = {str(s.get("Name") or "").strip(): s for s in self.library if str(s.get("Name") or "").strip()}
+        for grp_name, names in style_lib.FUNCTIONAL_STYLE_GROUPS:
+            box = QFrame()
+            box.setObjectName("FuncSubCard")
+            box.setStyleSheet(
+                "QFrame#FuncSubCard { background:#F6F7FA; border:1px solid #ECEEF3;"
+                " border-radius:14px; }")
+            vl = QVBoxLayout(box)
+            vl.setContentsMargins(14, 10, 14, 10)
+            vl.setSpacing(6)
+            hdr = QLabel(grp_name)
+            hdr.setStyleSheet("color:#1E2430; font-size:13px; font-weight:700;")
+            vl.addWidget(hdr)
+            for sname in names:
+                entry = by_name.get(sname)
+                row = QHBoxLayout()
+                row.setSpacing(10)
+                lbl_name = QLabel(sname)
+                lbl_name.setFixedWidth(92)
+                lbl_name.setStyleSheet("color:#2A313D; font-size:12.5px; font-weight:600;")
+                row.addWidget(lbl_name)
+                if entry:
+                    info = QLabel(
+                        f"{entry.get('Fontname', '')} · {entry.get('Fontsize', '')}pt · "
+                        f"位置 {entry.get('Alignment', '2')} · "
+                        f"L{entry.get('MarginL', '0')}/R{entry.get('MarginR', '0')}/V{entry.get('MarginV', '0')}"
+                    )
+                    info.setStyleSheet("color:#667085; font-size:12px;")
+                else:
+                    info = QLabel("未定义（点击恢复默认）")
+                    info.setStyleSheet("color:#B4761B; font-size:12px;")
+                row.addWidget(info, 1)
+                btn_edit = button("编辑", "Secondary")
+                btn_edit.setFixedHeight(26)
+                btn_edit.clicked.connect(lambda _=False, n=sname: self._edit_functional_style(n))
+                btn_rst = button("恢复默认", "Ghost")
+                btn_rst.setFixedHeight(26)
+                btn_rst.clicked.connect(lambda _=False, n=sname: self._restore_functional_style_by_name(n))
+                row.addWidget(btn_edit)
+                row.addWidget(btn_rst)
+                vl.addLayout(row)
+            self.func_lay.insertWidget(max(0, self.func_lay.count() - 1), box)
+
+    def _edit_functional_style(self, name: str) -> None:
+        from .style_editor import StyleEditorDialog  # noqa: PLC0415
+
+        idx = next((i for i, s in enumerate(self.library) if str(s.get("Name") or "").strip() == name), -1)
+        if idx < 0:
+            defaults = style_lib.builtin_style_map()
+            src = defaults.get(name) or _default_style(name)
+            self.library.append({k: str(src.get(k, "0")) for k in assfile.STYLE_FIELDS})
+            idx = len(self.library) - 1
+        values = dict(self.library[idx])
+
+        def apply(new_vals: dict) -> bool:
+            cleaned = {k: str(new_vals.get(k, "0")) for k in assfile.STYLE_FIELDS}
+            cleaned["Name"] = name
+            self.library[idx] = cleaned
+            self._save_library()
+            self._refresh_functional_styles_page()
+            return True
+
+        StyleEditorDialog(values, self, apply, scope=f"功能性样式 · {name}").exec()
+
+    def _restore_functional_style_by_name(self, name: str) -> None:
+        defaults = style_lib.builtin_style_map()
+        src = defaults.get(name)
+        if not src:
+            return
+        cleaned = {k: str(src.get(k, "0")) for k in assfile.STYLE_FIELDS}
+        cleaned["Name"] = name
+        idx = next((i for i, s in enumerate(self.library) if str(s.get("Name") or "").strip() == name), -1)
+        if idx >= 0:
+            self.library[idx] = cleaned
+        else:
+            self.library.append(cleaned)
+        self._save_library()
+        self._refresh_functional_styles_page()
 
     def _reload_libraries(self, select: str | None = None) -> None:
         names = style_lib.list_libraries()
@@ -1180,54 +1265,15 @@ class SettingsDialog(dialogs.MiuixDialog):
     def _load_library(self, name: str) -> None:
         self.library_name = name
         self.library = style_lib.load_library(name)
-        self._refresh_lib_list(0)
+        self._refresh_group_summaries()
+        self._refresh_functional_styles_page()
 
     def _save_library(self) -> None:
         if self.library_name:
             style_lib.save_library(self.library_name, self.library)
             self.styles_changed = True
-            self._refresh_rule_combo_options()
-
-    def _on_category_changed(self, cat: str) -> None:
-        self._lib_category = cat or "全部"
-        self._refresh_lib_list(self._selected_lib_index())
-
-    def _selected_lib_index(self) -> int:
-        item = self.lib_list.currentItem()
-        if item is not None:
-            idx = item.data(Qt.UserRole)
-            if idx is not None:
-                return int(idx)
-        return -1
-
-    def _refresh_lib_list(self, select_real: int = 0) -> None:
-        bindings = self._collect_bindings(validate=False) or settings.load_track_bindings()
-        self.lib_list.blockSignals(True)
-        self.lib_list.clear()
-        visible_row = -1
-        for real_idx, entry in enumerate(self.library):
-            name = str(entry.get("Name") or "未命名")
-            cat = style_lib.classify_style(name, bindings)
-            if self._lib_category != "全部" and cat != self._lib_category:
-                continue
-            font = str(entry.get("Fontname") or "")
-            size = str(entry.get("Fontsize") or "")
-            label = f"{name}   [{cat}]   ·   {font} {size}pt"
-            item = QListWidgetItem(_swatch_icon(entry.get("PrimaryColour") or ""), label)
-            item.setData(Qt.UserRole, real_idx)
-            item.setSizeHint(QSize(0, 32))
-            self.lib_list.addItem(item)
-            if real_idx == select_real:
-                visible_row = self.lib_list.count() - 1
-        self.lib_list.blockSignals(False)
-        if self.lib_list.count():
-            self.lib_list.setCurrentRow(visible_row if visible_row >= 0 else 0)
-        self.lib_count_lbl.setText(
-            f"显示 {self.lib_list.count()} / 共 {len(self.library)} 个样式")
-        can_reorder = self._lib_category == "全部"
-        for btn in (self.btn_lib_up, self.btn_lib_down,
-                    self.btn_lib_top, self.btn_lib_bottom, self.btn_lib_sort):
-            btn.setEnabled(can_reorder)
+            self._refresh_group_summaries()
+            self._refresh_functional_styles_page()
 
     def _new_library(self) -> None:
         name, ok = dialogs.ask_text(
@@ -1248,160 +1294,6 @@ class SettingsDialog(dialogs.MiuixDialog):
         style_lib.delete_library(self.library_name)
         self.library_name = ""
         self._reload_libraries()
-
-    def _import_into_library(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self, "从 ASS 脚本导入样式到样式库", "", "ASS 脚本 (*.ass *.ASS);;所有文件 (*)")
-        if not path:
-            return
-        try:
-            other = assfile.load(Path(path))
-        except Exception as exc:  # noqa: BLE001
-            dialogs.show_warning(self, "导入样式", f"读取脚本失败：{exc}")
-            return
-        if not other.styles:
-            dialogs.show_warning(self, "导入样式", "脚本中没有可导入的样式")
-            return
-        incoming: dict[str, dict] = {}
-        order: list[str] = []
-        for st in other.styles:
-            name = str(st.name or "").strip()
-            if not name:
-                continue
-            vals = {k: str(st.values.get(k, "0")) for k in assfile.STYLE_FIELDS}
-            vals["Name"] = name
-            if name not in incoming:
-                order.append(name)
-            incoming[name] = vals
-        existing_pos = {str(s.get("Name") or ""): i for i, s in enumerate(self.library)}
-        for name in order:
-            if name in existing_pos:
-                self.library[existing_pos[name]] = incoming[name]
-            else:
-                self.library.append(incoming[name])
-                existing_pos[name] = len(self.library) - 1
-        self._save_library()
-        self._refresh_lib_list(0)
-        dialogs.show_info(self, "导入样式", f"已导入并合并 {len(order)} 个样式到「{self.library_name}」。")
-
-    def _unique_lib_style_name(self, base: str) -> str:
-        name = base
-        n = 2
-        existing = {str(s.get("Name") or "") for s in self.library}
-        while name in existing:
-            name = f"{base} {n}"
-            n += 1
-        return name
-
-    def _validate_lib_style_name(self, name: str, skip_idx: int = -1) -> str | None:
-        name = str(name or "").strip()
-        if not name:
-            dialogs.show_warning(self, "样式库", "样式名称不能为空")
-            return None
-        if "," in name or "\n" in name or "\r" in name:
-            dialogs.show_warning(self, "样式库", "样式名称不能包含英文逗号或换行符")
-            return None
-        for i, entry in enumerate(self.library):
-            if i == skip_idx:
-                continue
-            if str(entry.get("Name") or "") == name:
-                dialogs.show_warning(self, "样式库", f"样式名已存在：{name}")
-                return None
-        return name
-
-    def _new_lib_style(self) -> None:
-        from .style_editor import StyleEditorDialog  # noqa: PLC0415
-
-        values = _default_style(self._unique_lib_style_name("新样式"))
-        inserted = -1
-
-        def apply(new_vals: dict) -> bool:
-            nonlocal inserted
-            name = self._validate_lib_style_name(new_vals.get("Name") or "", inserted)
-            if name is None:
-                return False
-            cleaned = {k: str(new_vals.get(k, "0")) for k in assfile.STYLE_FIELDS}
-            cleaned["Name"] = name
-            if inserted < 0:
-                self.library.append(cleaned)
-                inserted = len(self.library) - 1
-            else:
-                self.library[inserted] = cleaned
-            self._save_library()
-            self._refresh_lib_list(inserted)
-            return True
-
-        StyleEditorDialog(values, self, apply, scope=f"样式库 · {self.library_name}").exec()
-
-    def _edit_lib_style(self) -> None:
-        from .style_editor import StyleEditorDialog  # noqa: PLC0415
-
-        idx = self._selected_lib_index()
-        if not (0 <= idx < len(self.library)):
-            return
-        values = dict(self.library[idx])
-
-        def apply(new_vals: dict) -> bool:
-            name = self._validate_lib_style_name(new_vals.get("Name") or "", idx)
-            if name is None:
-                return False
-            cleaned = {k: str(new_vals.get(k, "0")) for k in assfile.STYLE_FIELDS}
-            cleaned["Name"] = name
-            self.library[idx] = cleaned
-            self._save_library()
-            self._refresh_lib_list(idx)
-            return True
-
-        StyleEditorDialog(values, self, apply, scope=f"样式库 · {self.library_name}").exec()
-
-    def _copy_lib_style(self) -> None:
-        idx = self._selected_lib_index()
-        if not (0 <= idx < len(self.library)):
-            return
-        src = dict(self.library[idx])
-        src["Name"] = self._unique_lib_style_name(str(src.get("Name") or "样式"))
-        self.library.append(src)
-        self._save_library()
-        self._refresh_lib_list(len(self.library) - 1)
-
-    def _delete_lib_style(self) -> None:
-        idx = self._selected_lib_index()
-        if not (0 <= idx < len(self.library)):
-            return
-        name = str(self.library[idx].get("Name") or "")
-        if not dialogs.ask_confirm(
-                self, "删除样式", f"确定从样式库删除「{name}」？",
-                ok_text="删除", danger=True):
-            return
-        self.library.pop(idx)
-        self._save_library()
-        self._refresh_lib_list(min(idx, len(self.library) - 1))
-
-    def _move_lib_style(self, action: str) -> None:
-        idx = self._selected_lib_index()
-        if not (0 <= idx < len(self.library)):
-            return
-        if action == "up" and idx > 0:
-            self.library[idx - 1], self.library[idx] = self.library[idx], self.library[idx - 1]
-            new_idx = idx - 1
-        elif action == "down" and idx < len(self.library) - 1:
-            self.library[idx + 1], self.library[idx] = self.library[idx], self.library[idx + 1]
-            new_idx = idx + 1
-        elif action == "top" and idx > 0:
-            self.library.insert(0, self.library.pop(idx))
-            new_idx = 0
-        elif action == "bottom" and idx < len(self.library) - 1:
-            self.library.append(self.library.pop(idx))
-            new_idx = len(self.library) - 1
-        else:
-            return
-        self._save_library()
-        self._refresh_lib_list(new_idx)
-
-    def _sort_lib_styles(self) -> None:
-        self.library.sort(key=lambda s: str(s.get("Name") or "").casefold())
-        self._save_library()
-        self._refresh_lib_list(0)
 
     # -------------------------------------------------------- 读写与保存
     def _apply_general_to_ui(self, data: dict) -> None:
@@ -1483,26 +1375,20 @@ class SettingsDialog(dialogs.MiuixDialog):
             raw_key = rec["rule_key"]
             key = "__default__" if raw_key == "__default__" else rec["name_edit"].text().strip()
             if validate and not key:
-                dialogs.show_warning(self, "设置", f"第 {idx + 1} 行的歌词页名称不能为空")
+                dialogs.show_warning(self, "设置", f"第 {idx + 1} 行的歌词组名称不能为空")
                 return None
             if validate and key in rules:
-                dialogs.show_warning(self, "设置", f"歌词页名称重复：{key}")
+                dialogs.show_warning(self, "设置", f"歌词组名称重复：{key}")
                 return None
-            single = rec["mode_combo"].currentIndex() == 1
-            s1 = rec["s1"].currentText().strip()
-            s2 = rec["s2"].currentText().strip()
-            if validate and (not s1 or (not single and not s2)):
-                label = _DEFAULT_LABEL if key == "__default__" else key
-                dialogs.show_warning(self, "设置", f"「{label}」的主样式不能为空")
-                return None
-            styles = [s1 or "K1"] if single else [s1 or "K1", s2 or "K2"]
-            trans_styles = ([self._trans_value(rec["t1"])] if single
-                            else [self._trans_value(rec["t1"]),
-                                  self._trans_value(rec["t2"])])
+            base_rule = rec["rule"]
+            styles = list(base_rule.get("styles") or ["K1", "K2"])
+            mode = "single" if base_rule.get("mode") == "single" else "dual"
+            no_trans = list(base_rule.get("no_trans_styles") or [])
             rules[key or f"__row_{idx}"] = {
-                "mode": "single" if single else "dual",
+                "mode": mode,
                 "styles": styles,
-                "trans_styles": trans_styles,
+                "no_trans_styles": no_trans,
+                "trans_styles": [settings.derive_translation_style(s) for s in styles],
                 "countdown": bool(rec["chk_cd"].isChecked()),
             }
         return rules

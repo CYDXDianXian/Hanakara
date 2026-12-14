@@ -471,7 +471,7 @@ class StyleAndColorUITests(unittest.TestCase):
                     mock.patch.object(settings, "detect_gpus", return_value=[{"id": "0", "name": "Test GPU"}]):
                 dlg = SettingsDialog()
                 self.assertTrue(bool(dlg.windowFlags() & Qt.FramelessWindowHint))
-                self.assertEqual(len(dlg.nav_items), 6)
+                self.assertEqual(len(dlg.nav_items), 4)
 
                 # Page 0: 常规与硬件（验证容器不泄漏透明样式，且 Combo 使用 Miuix 悬浮弹窗）
                 for sb in dlg.findChildren(QWidget, "SettingsScrollBody"):
@@ -485,23 +485,38 @@ class StyleAndColorUITests(unittest.TestCase):
                 dlg._set_combo_data(dlg.cmb_gpu_device, "cpu")
                 dlg._set_combo_data(dlg.cmb_decode, "sw")
 
-                # Page 1: 轨道与样式绑定
+                # Page 1: ① 歌词搜索
                 dlg.set_section(1)
                 self.assertEqual(dlg.stack.currentIndex(), 1)
-                dlg._add_rule_row()
-                rec = dlg._rule_rows[-2]  # 插入在 __default__ 之前
-                rec["name_edit"].setText("伴唱")
-                rec["mode_combo"].setCurrentIndex(1)  # 单层
-                rec["s1"].setEditText("和声")
-                self.assertFalse(rec["s2"].isEnabled())
-                self.assertFalse(rec["t2"].isEnabled())
+                dlg._set_combo_data(dlg.cmb_ls_engine, "builtin")
+                dlg.chk_ls_sources["kg"].setChecked(False)
+                dlg._set_combo_data(dlg.cmb_ls_default_src, "ne")
+                dlg.spin_ls_limit.setValue(15)
+                dlg.chk_ls_to_simp.setChecked(True)
 
-                # Page 2: 模板默认参数
+                # Page 2: ⑤ 样式与模板（歌词样式组 / 功能性样式 / 模板参数）
                 dlg.set_section(2)
                 self.assertEqual(dlg.stack.currentIndex(), 2)
+                dlg.set_style_subtab("歌词样式组")
+                self.assertTrue(len(dlg._rule_rows) >= 3)
+                # 模拟新增一条自定义单层组“伴唱”并保存
+                rules_now = dlg._collect_bindings(validate=False)
+                rules_now["伴唱"] = {
+                    "mode": "single",
+                    "styles": ["和声"],
+                    "no_trans_styles": ["和声"],
+                    "countdown": False,
+                }
+                dlg._populate_bindings_cards(rules_now)
+
+                dlg.set_style_subtab("功能性样式")
+                self.assertEqual(dlg.style_tpl_stack.currentIndex(), 1)
+                self.assertGreater(dlg.func_lay.count(), 1)
+
+                dlg.set_style_subtab("模板参数")
                 dlg.spins["advance"].setValue(2500)
 
-                # Page 3: 压制与标签
+                # Page 3: ⑥ 压制与导出
                 dlg.set_section(3)
                 self.assertEqual(dlg.stack.currentIndex(), 3)
                 dlg._set_combo_data(dlg.cmb_def_encoder, "cpu")
@@ -509,25 +524,6 @@ class StyleAndColorUITests(unittest.TestCase):
                 dlg._add_export_tag()
                 last_item = dlg.tag_list.item(dlg.tag_list.count() - 1)
                 last_item.setCheckState(Qt.Checked)
-
-                # Page 4: 歌词搜索
-                dlg.set_section(4)
-                self.assertEqual(dlg.stack.currentIndex(), 4)
-                dlg._set_combo_data(dlg.cmb_ls_engine, "builtin")
-                dlg.chk_ls_sources["kg"].setChecked(False)
-                dlg._set_combo_data(dlg.cmb_ls_default_src, "ne")
-                dlg.spin_ls_limit.setValue(15)
-                dlg.chk_ls_to_simp.setChecked(True)
-
-                # Page 5: 样式库管理
-                dlg.set_section(5)
-                self.assertEqual(dlg.stack.currentIndex(), 5)
-                dlg._on_category_changed("主歌词")
-                shown_main = [dlg.lib_list.item(i).text()
-                              for i in range(dlg.lib_list.count())]
-                self.assertTrue(any(t.startswith("K1") for t in shown_main))
-                self.assertFalse(any(t.startswith("K3") for t in shown_main))
-                self.assertFalse(any(t.startswith("Default") for t in shown_main))
 
                 dlg._save_and_close()
                 self.assertTrue(dlg.saved)
@@ -619,8 +615,15 @@ class StyleAndColorUITests(unittest.TestCase):
                     mock.patch.object(
                         singers, "_KNOWN_ALIASES_CACHE",
                         {"大神澪": ["大神ミオ", "Ookami Mio"]}):
+                sample = Path(tmp) / "singers.ass"
+                sample.write_text(
+                    '[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n'
+                    'Comment: 0,0:00:00.00,0:00:00.00,Default,,0,0,0,code once,remember("color_table", {大神澪="&H3F23C2&"});\n',
+                    encoding="utf-8",
+                )
+                singers.import_from_ass(sample)
                 dlg = SingerManagerDialog(project=None)
-                self.assertEqual(len(dlg.global_records), 89)
+                self.assertEqual(len(dlg.global_records), len(singers.DEFAULT_SINGERS) + 1)
                 self.assertTrue(hasattr(dlg, "search_edit"))
                 self.assertTrue(hasattr(dlg, "btn_import_ass"))
                 dlg.search_edit.setText("大神ミオ")
@@ -628,6 +631,65 @@ class StyleAndColorUITests(unittest.TestCase):
                 dlg.left.setCurrentRow(0)
                 self.assertEqual(dlg.name_edit.text(), "大神澪")
                 dlg.close()
+
+    def test_miuix_wheel_guard_and_style_creator_and_functional_isolation(self) -> None:
+        from PySide6.QtCore import QPoint, QPointF
+        from PySide6.QtGui import QWheelEvent
+        from ui.miuix import MiuixComboBox
+        from ui.style_creator import StyleCreatorDialog
+
+        combo = MiuixComboBox()
+        combo.addItems(["A", "B", "C"])
+        combo.setCurrentIndex(0)
+        ev = QWheelEvent(
+            QPointF(5, 5), QPointF(5, 5), QPoint(0, -120), QPoint(0, -120),
+            Qt.NoButton, Qt.NoModifier, Qt.ScrollUpdate, False,
+        )
+        combo.wheelEvent(ev)
+        self.assertEqual(combo.currentIndex(), 0)
+        self.assertFalse(ev.isAccepted())
+
+        creator = StyleCreatorDialog(existing_names={"K1", "K2"})
+        creator._preview_timer.stop()
+        self.assertFalse(creator.chk_with_trans.isChecked())
+        creator._on_accept()
+        created_default = creator.result_styles()
+        self.assertEqual([s["Name"] for s in created_default], ["K5", "K6"])
+        self.assertEqual(created_default[0]["Alignment"], "1")
+        self.assertEqual(created_default[1]["Alignment"], "3")
+        self.assertEqual((created_default[0]["MarginL"], created_default[0]["MarginR"]), ("340", "30"))
+        self.assertEqual((created_default[1]["MarginL"], created_default[1]["MarginR"]), ("30", "340"))
+
+        creator.chk_with_trans.setChecked(True)
+        creator._preview_timer.stop()
+        creator._on_accept()
+        created_six = creator.result_styles()
+        self.assertEqual(
+            [s["Name"] for s in created_six],
+            ["K5无翻译", "K6无翻译", "K5", "K5翻译", "K6", "K6翻译"],
+        )
+        creator.close()
+
+        # 编辑整组模式回填
+        smap = {s["Name"]: s for s in created_six}
+        editor = StyleCreatorDialog(
+            existing_names=set(smap.keys()),
+            edit_group={
+                "track_name": "主词",
+                "mode": "dual",
+                "styles": ["K5", "K6"],
+                "no_trans_styles": ["K5无翻译", "K6无翻译"],
+                "style_map": smap,
+            },
+        )
+        editor._preview_timer.stop()
+        self.assertEqual(editor.name1_edit.text(), "K5")
+        self.assertEqual(editor.name2_edit.text(), "K6")
+        self.assertTrue(editor.chk_with_trans.isChecked())
+        self.assertFalse(editor.binding_combo.isVisible())
+        editor._on_accept()
+        self.assertEqual(len(editor.result_styles()), 6)
+        editor.close()
 
     def test_render_page_cpu_encoder_tags_and_auto_sep_setting(self) -> None:
         from core import projects, render, separate, settings
@@ -830,6 +892,7 @@ class StyleAndColorUITests(unittest.TestCase):
                             "words": [{"text": "萌黄の山", "start": 3000, "dur": 1500}],
                         },
                     ],
+                    raw_original='{"t":0,"c":[{"tx":"作詞"}]}\n[1000,1000](1000,1000,0)薄紅が降った跡\n[3000,1500](3000,1500,0)萌黄の山',
                 )
                 panel = editor.online_panel
                 panel._on_search_done(panel._search_token, [fake_item], "builtin")
@@ -839,10 +902,12 @@ class StyleAndColorUITests(unittest.TestCase):
                 self.assertEqual(panel.result_table.item(0, 4).text(), "网易云音乐")
                 panel._on_fetch_done(panel._fetch_token, fake_payload)
                 self.assertIn("逐字", panel.preview_hint.text())
+                self.assertIn("(1000,1000,0)薄紅が降った跡", panel.orig_preview.toPlainText())
+                self.assertNotIn('"t":0', panel.orig_preview.toPlainText())
                 self.assertTrue(panel.btn_import_cur.isEnabled())
                 self.assertTrue(panel.btn_import_new.isEnabled())
 
-                # 写入当前页 → 自动写回本地原词/翻译文本框并切回「本地」
+                # 写入当前页 → 自动写回本地原词/翻译文本框并切回「本地」，并高亮逐字句
                 panel._accept_import("current")
                 orig, trans, suggested = panel.result_payload
                 self.assertEqual(editor.source_switch.current(), "本地")
@@ -850,6 +915,8 @@ class StyleAndColorUITests(unittest.TestCase):
                 self.assertEqual(editor.original_editor.toPlainText(), orig)
                 self.assertEqual(editor.translation_editor.toPlainText(), trans)
                 self.assertEqual(len(editor.pages_data()[0]["verbatim"]), 2)
+                self.assertEqual(editor.verbatim_chip.text(), "逐字 2 行")
+                self.assertEqual(len(editor.original_editor.extraSelections()), 2)
                 self.assertIn("淡红飘落的痕迹", editor.combined_editor.toPlainText())
 
                 # 也支持新建页写入
@@ -859,6 +926,45 @@ class StyleAndColorUITests(unittest.TestCase):
                 self.assertEqual(editor.pages[1]["original"], orig)
                 self.assertEqual(editor.pages[1]["translation"], trans)
                 self.assertEqual(len(editor.pages_data()[1]["verbatim"]), 2)
+
+                # 原词框粘贴混合逐字歌词弹出转换确认；翻译框不触发逐字转换
+                from ui import dialogs
+                with mock.patch.object(dialogs, "ask_confirm", return_value=True) as m_ask:
+                    editor.translation_editor.setPlainText("[00:01.00]<00:01.00>译<00:01.50>文")
+                    m_ask.assert_not_called()
+
+                    editor.original_editor.setPlainText(
+                        "[3000,1000](3000,400,0)薄(3400,600,0)紅\n[00:05.00]普通句"
+                    )
+                    m_ask.assert_called_once()
+                self.assertEqual(
+                    editor.original_editor.toPlainText(),
+                    "[00:03.00]薄紅\n[00:05.00]普通句",
+                )
+                self.assertEqual(len(editor.pages_data()[1]["verbatim"]), 1)
+                self.assertEqual(len(editor.original_editor.extraSelections()), 1)
+
+                # ③ 自动打轴页面检测逐字轴并可一键采用跳过声学打轴
+                from ui.auto_align_page import AutoAlignPage
+                auto_page = AutoAlignPage()
+                v_project = {
+                    "id": "v_ui",
+                    "meta": {"title": "夏宿り", "artist": "大神ミオ"},
+                    "lyrics": {"pages": [{
+                        "name": "主词",
+                        "original": "[00:03.00]薄紅",
+                        "verbatim": [{"plain": "薄紅", "start": 3000, "end": 4000, "words": [{"text": "薄", "start": 3000, "dur": 400}, {"text": "紅", "start": 3400, "dur": 600}]}],
+                    }]},
+                    "artifacts": {"reading": {"pages": [{"name": "主词", "text": "[00:03.00]{薄|うす}{紅|べに}"}]}},
+                    "stages": {},
+                }
+                auto_page.set_project(v_project)
+                self.assertFalse(auto_page.btn_use_verbatim.isHidden())
+                self.assertTrue(auto_page.btn_use_verbatim.isEnabled())
+                auto_page._use_verbatim_timing()
+                self.assertEqual(v_project["stages"]["align"]["status"], "done")
+                self.assertEqual(v_project["artifacts"]["align"]["pages"][0]["lines"][0]["start"], 3000)
+                auto_page.close()
 
                 dlg = LyricSearchDialog(initial_query="")
                 self.assertTrue(bool(dlg.windowFlags() & Qt.FramelessWindowHint))
@@ -1269,25 +1375,27 @@ class StyleAndColorUITests(unittest.TestCase):
                 self.assertTrue(extras["singer_card"]["enabled"])
                 self.assertTrue(extras["music_player"]["enabled"])
 
-                # 验证 furigana_offset 对预渲染假名间距的明显影响（包括 18 -> 40 正向收紧）
-                tp.ruby_view.set_furigana_offset(18)
-                gap_def = tp.ruby_view._ruby_gap_px()
-                tp.ruby_view.set_furigana_offset(40)
-                gap_tight = tp.ruby_view._ruby_gap_px()
-                tp.ruby_view.set_furigana_offset(0)
-                gap_far = tp.ruby_view._ruby_gap_px()
-                self.assertGreater(gap_far - gap_def, 10.0)
-                self.assertGreater(gap_def - gap_tight, 8.0)
+                # 验证所有预渲染视图（RubyLyricsView / RubyPreview / RealPreview）按 ASS K1 比例统一换算 furigana_offset
+                from ui.timing_widgets import RealPreview
 
-                rp = RubyPreview()
-                rp.set_furigana_offset(18)
-                rp_gap_def = rp._ruby_gap()
-                rp.set_furigana_offset(40)
-                rp_gap_tight = rp._ruby_gap()
-                rp.set_furigana_offset(0)
-                rp_gap_far = rp._ruby_gap()
-                self.assertGreater(rp_gap_far - rp_gap_def, 10.0)
-                self.assertGreater(rp_gap_def - rp_gap_tight, 6.0)
+                for widget, getter in (
+                    (tp.ruby_view, tp.ruby_view._ruby_gap_px),
+                    (RubyPreview(), None),
+                    (RealPreview(), None),
+                ):
+                    get_gap = getter or widget._ruby_gap
+                    widget.set_furigana_offset(-20)
+                    g_neg = get_gap()
+                    widget.set_furigana_offset(0)
+                    g_zero = get_gap()
+                    widget.set_furigana_offset(18)
+                    g_def = get_gap()
+                    widget.set_furigana_offset(40)
+                    g_tight = get_gap()
+                    self.assertGreater(g_neg, 0.0)
+                    self.assertAlmostEqual(g_zero, 0.0, places=4)
+                    self.assertLess(g_def, 0.0)
+                    self.assertLess(g_tight, g_def)
 
                 # 验证 SettingsDialog 默认保留此音轨 与 RenderPage 联动、统一圆角 5、无 OverlayBox 与播放器缓存优化
                 from PySide6.QtGui import QImage

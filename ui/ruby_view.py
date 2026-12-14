@@ -213,10 +213,8 @@ class RubyLyricsView(QWidget):
     def _ruby_gap_px(self) -> float:
         if not self._show_furigana:
             return 0.0
-        furi_h = self._furi_fm.height()
-        base_gap = 2.0 * (self._font_px / 18.0)
-        shift = (self._furigana_offset - 18) * (self._font_px / 22.0)
-        return max(-furi_h * 0.65, base_gap - shift)
+        return settings.furigana_gap_px(
+            self._font_px, self._furi_fm.height(), self._furigana_offset)
 
     # ------------------------------------------------------------ 模型
     def set_model(self, rows: list[dict], colors: dict[str, QColor],
@@ -317,7 +315,7 @@ class RubyLyricsView(QWidget):
         furi_h = self._furi_fm.height() if self._show_furigana else 0.0
         base_h = self._base_fm.height()
         ruby_gap = self._ruby_gap_px()
-        furi_span = max(furi_h * 0.35, furi_h + ruby_gap) if self._show_furigana else 0.0
+        furi_span = max(furi_h * 0.25, furi_h + ruby_gap) if self._show_furigana else 0.0
         line_h = furi_span + base_h + 6.0
         y = float(self.PAD_Y)
         self._line_rects = {}

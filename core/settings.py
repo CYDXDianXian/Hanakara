@@ -66,24 +66,28 @@ DEFAULT_TRACK_BINDINGS = {
     "主词": {
         "mode": "dual",
         "styles": ["K1", "K2"],
+        "no_trans_styles": [],
         "trans_styles": ["K1翻译", "K2翻译"],
         "countdown": True,
     },
     "和声": {
         "mode": "dual",
         "styles": ["K3", "K4"],
+        "no_trans_styles": [],
         "trans_styles": ["K3翻译", "K4翻译"],
         "countdown": False,
     },
     "对唱": {
         "mode": "dual",
         "styles": ["K3", "K4"],
+        "no_trans_styles": [],
         "trans_styles": ["K3翻译", "K4翻译"],
         "countdown": False,
     },
     "__default__": {
         "mode": "dual",
         "styles": ["K3", "K4"],
+        "no_trans_styles": [],
         "trans_styles": ["K3翻译", "K4翻译"],
         "countdown": False,
     },
@@ -164,25 +168,28 @@ def normalize_track_binding(raw: dict | None,
         s1 = cleaned[1] if len(cleaned) >= 2 else (fb_styles[1] if fb_styles[1] != s0 else ("K2" if s0 == "K1" else s0))
         styles = [s0, s1]
 
-    has_explicit_trans = isinstance(src.get("trans_styles"), list)
-    raw_trans = list(src.get("trans_styles") or []) if has_explicit_trans else []
-    trans_styles: list[str] = []
-    for idx, style_name in enumerate(styles):
-        if has_explicit_trans:
-            val = str(raw_trans[idx] if idx < len(raw_trans) else "" or "").strip()
-            trans_styles.append(val)
-        else:
-            fb_trans = base.get("trans_styles") or []
-            if idx < len(fb_trans) and str(fb_trans[idx] or "").strip() and (
-                    idx < len(fb_styles) and fb_styles[idx] == style_name):
-                trans_styles.append(str(fb_trans[idx]).strip())
-            else:
-                trans_styles.append(derive_translation_style(style_name))
+    # 翻译样式名锁定为 <主样式名>翻译
+    trans_styles = [derive_translation_style(style_name) for style_name in styles]
+
+    raw_no_trans = src.get("no_trans_styles")
+    if isinstance(raw_no_trans, list):
+        cleaned_nt = [str(s or "").strip() for s in raw_no_trans if str(s or "").strip()]
+    else:
+        cleaned_nt = []
+    if not cleaned_nt:
+        no_trans_styles: list[str] = []
+    elif need == 1:
+        no_trans_styles = [cleaned_nt[0]]
+    else:
+        nt0 = cleaned_nt[0]
+        nt1 = cleaned_nt[1] if len(cleaned_nt) >= 2 else nt0
+        no_trans_styles = [nt0, nt1]
 
     countdown = bool(src["countdown"]) if "countdown" in src else bool(base.get("countdown", False))
     return {
         "mode": mode,
         "styles": styles,
+        "no_trans_styles": no_trans_styles,
         "trans_styles": trans_styles,
         "countdown": countdown,
     }
@@ -210,7 +217,8 @@ def load_track_bindings(data: dict | None = None) -> dict[str, dict]:
 
 
 def resolve_track_binding(page_name: str, page_index: int = 0,
-                          bindings: dict | None = None) -> dict:
+                          bindings: dict | None = None,
+                          *, with_translation: bool = True) -> dict:
     rules = (load_track_bindings({"track_bindings": bindings})
              if bindings is not None else load_track_bindings())
     name = str(page_name or "").strip() or ("主词" if int(page_index) == 0 else "")
@@ -224,6 +232,9 @@ def resolve_track_binding(page_name: str, page_index: int = 0,
     fb = DEFAULT_TRACK_BINDINGS.get(rule_key, DEFAULT_TRACK_BINDINGS["__default__"])
     resolved = normalize_track_binding(rules.get(rule_key), fb)
     resolved["rule_key"] = rule_key
+    if not with_translation and resolved.get("no_trans_styles"):
+        resolved["styles"] = list(resolved["no_trans_styles"])
+        resolved["trans_styles"] = []
     return resolved
 
 
@@ -259,6 +270,15 @@ def load_template_defaults(data: dict | None = None) -> dict:
         except (TypeError, ValueError):
             pass
     return out
+
+
+ASS_BASE_FONTSIZE = 100.0
+
+
+def furigana_gap_px(base_px: float, furi_h: float, offset: int) -> float:
+    """按 ASS K1 基准字号(100)把 furigana_offset 换算为预渲染假名与正文间的像素间距。"""
+    gap = -(float(offset) / ASS_BASE_FONTSIZE) * max(1.0, float(base_px))
+    return max(-float(furi_h) * 0.75, gap)
 
 
 def parse_gpu_device(value: str | None) -> tuple[str, str]:

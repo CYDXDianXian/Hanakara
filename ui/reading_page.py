@@ -234,9 +234,9 @@ class RubyPreview(QWidget):
         self.update()
 
     def _ruby_gap(self) -> float:
+        body_h = max(16, QFontMetrics(self.body_font).height())
         ruby_h = max(11, QFontMetrics(self.ruby_font).height())
-        shift = (self._furigana_offset - 18) * 0.7
-        return max(-ruby_h * 0.55, 3.0 - shift)
+        return settings.furigana_gap_px(body_h, ruby_h, self._furigana_offset)
 
     def set_furigana_offset(self, offset: int) -> None:
         offset = max(-30, min(40, int(offset)))
@@ -1055,6 +1055,12 @@ class ReadingPage(QWidget):
         warnings = (self.pages[self.current].get("warnings") or []) if self.pages else []
         info = (f"{self.pages[self.current]['name']} · {lines} 行 · "
                 f"注音 {rubies} 处") if self.pages else "—"
+        if self.project and self.pages:
+            raw_pages = (self.project.get("lyrics") or {}).get("pages") or []
+            if 0 <= self.current < len(raw_pages):
+                v_cnt = len(raw_pages[self.current].get("verbatim") or [])
+                if v_cnt > 0:
+                    info += f" · 含逐字轴 {v_cnt} 行"
         if warnings:
             info += f" · {len(warnings)} 行已回退本地，请人工核对（黄色）"
             self.result_info.setStyleSheet(

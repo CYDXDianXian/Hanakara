@@ -14,8 +14,8 @@ from PySide6.QtWidgets import (
     QScrollArea, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from core import (assfile, colors, fa_kara, mili, projects, separate, settings,
-                  singers, template)
+from core import (alignment, assfile, colors, fa_kara, mili, projects,
+                  separate, settings, singers, template)
 from . import dialogs
 from .ruby_view import RubyLyricsView
 from .theme import C
@@ -269,6 +269,11 @@ class AutoAlignPage(QWidget):
         self.btn_manual = button("手动补时轴", "Secondary")
         self.btn_manual.setEnabled(False)
         self.btn_manual.clicked.connect(self._manual_timing)
+        self.btn_use_verbatim = button("直接采用逐字时轴", "Secondary")
+        self.btn_use_verbatim.setToolTip(
+            "当前页已携带逐字歌词时轴，直接结合 ② 注音生成 ④ 逐音 \\k 并跳过声学打轴")
+        self.btn_use_verbatim.hide()
+        self.btn_use_verbatim.clicked.connect(self._use_verbatim_timing)
 
         sep_row = QHBoxLayout()
         sep_row.setSpacing(8)
@@ -309,6 +314,7 @@ class AutoAlignPage(QWidget):
         self.btn_cancel.hide()
         row.addStretch(1)
         row.addWidget(self.btn_import_vocals)
+        row.addWidget(self.btn_use_verbatim)
         row.addWidget(self.btn_manual)
         row.addWidget(self.btn_run)
         row.addWidget(self.btn_cancel)
@@ -653,8 +659,41 @@ class AutoAlignPage(QWidget):
         self.page_bar.set_current(name)
         self._update_page_hint()
 
+    def _current_page_verbatim_count(self) -> int:
+        if not self.project:
+            return 0
+        raw_pages = (self.project.get("lyrics") or {}).get("pages") or []
+        if 0 <= self._page_index < len(raw_pages):
+            return len(raw_pages[self._page_index].get("verbatim") or [])
+        return 0
+
+    def _use_verbatim_timing(self) -> None:
+        if not self.project:
+            return
+        v_cnt = self._current_page_verbatim_count()
+        if v_cnt <= 0:
+            self.notified.emit("当前页没有可用的逐字歌词时轴")
+            return
+        art = alignment.build_page_from_verbatim(self.project, self._page_index)
+        if not art:
+            self.notified.emit("无法从逐字歌词构建时轴")
+            return
+        stages = self.project.setdefault("stages", {})
+        stages["align"] = {
+            "status": "done",
+            "engine": "verbatim",
+            "at": time.time(),
+        }
+        self.notified.emit(f"已采用逐字歌词时轴（{v_cnt} 行），跳过声学打轴")
+        self.nextRequested.emit()
+
     def _update_page_hint(self) -> None:
         pages = self._plan.get("pages") or []
+        v_cnt = self._current_page_verbatim_count()
+        if hasattr(self, "btn_use_verbatim"):
+            self.btn_use_verbatim.setVisible(v_cnt > 0)
+            self.btn_use_verbatim.setEnabled(
+                bool(self.project) and v_cnt > 0 and not self._running)
         if not pages:
             self.page_hint.setText("")
             self.btn_manual.setEnabled(False)
@@ -762,6 +801,10 @@ class AutoAlignPage(QWidget):
             text = "没有可对齐歌词"
         if page_name and page_name not in text and not self._running:
             detail = f"当前页：{page_name} · {detail}" if detail else f"当前页：{page_name}"
+        v_cnt = self._current_page_verbatim_count()
+        if v_cnt > 0 and not self._running:
+            text = f"已携带逐字歌词（{v_cnt} 行）· {text}"
+            detail = f"可直接点下方「直接采用逐字时轴」跳过声学打轴；{detail}"
         self.values["mode"].setText(text)
         self.values["mode"].setToolTip(detail)
 

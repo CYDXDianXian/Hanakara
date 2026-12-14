@@ -222,6 +222,12 @@ class TimingPage(QWidget):
         self.btn_back_auto.hide()
         self.btn_back_auto.clicked.connect(self._on_return_auto)
         tabs_row.addWidget(self.btn_back_auto)
+        self.btn_apply_verbatim = button("套用逐字轴", "Secondary")
+        self.btn_apply_verbatim.setFixedHeight(30)
+        self.btn_apply_verbatim.setToolTip("用 ① 导入的逐字歌词时间重建当前页音节时轴")
+        self.btn_apply_verbatim.hide()
+        self.btn_apply_verbatim.clicked.connect(self._apply_verbatim_to_current_page)
+        tabs_row.addWidget(self.btn_apply_verbatim)
         tabs_row.addStretch(1)
         self.mode_seg = Segmented(["行模式", "Karaoke"], "Karaoke")
         tabs_row.addWidget(self.status_label)
@@ -847,9 +853,28 @@ class TimingPage(QWidget):
 
     def on_settings_updated(self) -> None:
         self._sync_preview_font()
+        self.preview.set_furigana_offset(
+            int(settings.load_template_defaults().get("furigana_offset", 18)))
+
+    def _apply_verbatim_to_current_page(self) -> None:
+        if not self.project:
+            return
+        art = alignment.build_page_from_verbatim(self.project, self.page_index)
+        if not art:
+            self.notified.emit("当前页没有可用的逐字歌词时轴")
+            return
+        self.artifact = art
+        self._load_page(self.page_index)
+        self.edited.emit()
+        self.notified.emit("已套用逐字歌词时轴")
 
     def _load_page(self, index: int) -> None:
         self.page_index = index
+        if hasattr(self, "btn_apply_verbatim"):
+            raw_pages = ((self.project or {}).get("lyrics") or {}).get("pages") or []
+            has_v = (0 <= index < len(raw_pages)
+                     and bool(raw_pages[index].get("verbatim")))
+            self.btn_apply_verbatim.setVisible(has_v)
         self._sync_preview_font()
         self._fill_table()
         if self.table.rowCount():

@@ -49,7 +49,7 @@ DEFAULT_SINGERS = [
 _PUNCT_RE = re.compile(r"[\s\-_·・/\\().,，。!！?？:：;；\[\]【】『』「」]+")
 _COLOR_TABLE_CALL_RE = re.compile(r'remember\("color_table"\s*,\s*\{')
 _COLOR_KV_RE = re.compile(
-    r'(?:\[\s*"([^"]+)"\s*\]|([^,={}"\s]+))\s*=\s*"([^"]+)"'
+    r'(?:\[\s*"((?:\\.|[^"\\])+)"\s*\]|([^,={}"\s]+))\s*=\s*"([^"]*)"'
 )
 _ASS_HEX_RE = re.compile(r"H([0-9A-Fa-f]{6,8})", re.IGNORECASE)
 
@@ -347,6 +347,8 @@ def parse_color_table_from_ass(path: str | Path) -> list[dict]:
     seen_names: set[str] = set()
     for match in _COLOR_KV_RE.finditer(body):
         raw_name = (match.group(1) or match.group(2) or "").strip()
+        if match.group(1):
+            raw_name = raw_name.replace('\\"', '"').replace("\\\\", "\\")
         raw_color = match.group(3) or ""
         norm = _normalize(raw_name)
         if not raw_name or not norm or norm in seen_names:

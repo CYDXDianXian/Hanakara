@@ -8,11 +8,14 @@ from __future__ import annotations
 import re
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QTextFormat
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
     QLabel, QLineEdit, QMenu, QPlainTextEdit, QSizePolicy, QStackedWidget,
-    QTabBar, QVBoxLayout, QWidget,
+    QTabBar, QTextEdit, QVBoxLayout, QWidget,
 )
+
+from core import lyric_search
 
 from . import dialogs
 from .lyric_search_dialog import LyricSearchPanel
@@ -520,6 +523,7 @@ class LyricEditorPage(QWidget):
         self._times: dict[str, list[str]] = {}
         self.language_mode = "bilingual"
         self._default_search_query = ""
+        self._last_declined_verbatim = ""
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -553,6 +557,9 @@ class LyricEditorPage(QWidget):
         tools_lay.setContentsMargins(0, 0, 0, 0)
         tools_lay.setSpacing(8)
         self.import_button = button("导入文件", "Secondary")
+        self.verbatim_import_button = button("导入逐字歌词", "Secondary")
+        self.verbatim_import_button.setToolTip(
+            "导入逐字歌词（增强 LRC / YRC / QRC / KRC / ASS \\k），自动提取逐字轴并保留标准 LRC")
         self.sample_button = button("载入示例", "Secondary")
         self.combine_button = button("合成", "Secondary")
         self.split_button = button("分解", "Secondary")
@@ -560,7 +567,8 @@ class LyricEditorPage(QWidget):
         self.clear_button = button("清除时间轴", "Secondary")
         self.convert_button = button("繁简", "Secondary")
         self.convert_button.setToolTip("只转换当前页的翻译")
-        for b in (self.import_button, self.sample_button, self.combine_button,
+        for b in (self.import_button, self.verbatim_import_button,
+                  self.sample_button, self.combine_button,
                   self.split_button, self.overlay_button, self.clear_button,
                   self.convert_button):
             tools_lay.addWidget(b)
@@ -570,6 +578,7 @@ class LyricEditorPage(QWidget):
         row.addStretch(1)
         card.v.addLayout(row)
         self.import_button.clicked.connect(self._import)
+        self.verbatim_import_button.clicked.connect(self._import_verbatim)
         self.sample_button.clicked.connect(self.sampleRequested.emit)
         self.combine_button.clicked.connect(self._combine)
         self.split_button.clicked.connect(self._split)
@@ -639,7 +648,8 @@ class LyricEditorPage(QWidget):
         self.total_chip = Chip("总行 0")
         self.empty_chip = Chip("空行 0")
         self.timestamp_chip = Chip("带时间 0")
-        for chip in (self.total_chip, self.empty_chip, self.timestamp_chip):
+        self.verbatim_chip = Chip("逐字 0")
+        for chip in (self.total_chip, self.empty_chip, self.timestamp_chip, self.verbatim_chip):
             self.stats_row.addWidget(chip)
         self.stats_row.addStretch(1)
         card.v.addLayout(self.stats_row)
@@ -708,6 +718,7 @@ class LyricEditorPage(QWidget):
         if self.view_mode == "friendly":
             self._apply_friendly()
         self._update_counts()
+        self._refresh_verbatim_highlights()
 
     def _boxes(self):
         return (("original", self.original_editor, self.original_frame),
@@ -827,13 +838,57 @@ class LyricEditorPage(QWidget):
             editor.setPlainText(text)
         editor.blockSignals(False)
         self._update_counts()
+        if key == "original":
+            self._refresh_verbatim_highlights()
         self.pagesChanged.emit()
         if key == "original":
             self.edited.emit(self.text())
 
+    def _refresh_verbatim_highlights(self) -> None:
+        if not (0 <= self.page_index < len(self.pages)):
+            return
+        page = self.pages[self.page_index]
+        vlines = list(page.get("verbatim") or [])
+        if hasattr(self, "verbatim_chip"):
+            self.verbatim_chip.setText(f"逐字 {len(vlines)} 行" if vlines else "逐字 0")
+            self.verbatim_chip.setProperty("variant", "strong" if vlines else "")
+            st = self.verbatim_chip.style()
+            if st is not None:
+                st.unpolish(self.verbatim_chip)
+                st.polish(self.verbatim_chip)
+            self.verbatim_chip.update()
+
+        if not vlines:
+            self.original_editor.setExtraSelections([])
+            return
+
+        v_plains = {
+            re.sub(r"\s+", "", str(v.get("plain") or ""))
+            for v in vlines if v.get("plain")
+        }
+        v_indices = {int(v["line_index"]) for v in vlines if "line_index" in v}
+        selections: list[QTextEdit.ExtraSelection] = []
+        block = self.original_editor.document().begin()
+        idx = 0
+        while block.isValid():
+            clean = TS_RE.sub("", block.text()).strip()
+            norm = re.sub(r"\s+", "", clean)
+            if norm and (norm in v_plains or idx in v_indices):
+                sel = QTextEdit.ExtraSelection()
+                sel.format.setBackground(QColor("#E8F2FF"))
+                sel.format.setProperty(QTextFormat.FullWidthSelection, True)
+                cur = self.original_editor.textCursor()
+                cur.setPosition(block.position())
+                sel.cursor = cur
+                selections.append(sel)
+            block = block.next()
+            idx += 1
+        self.original_editor.setExtraSelections(selections)
+
     def _on_text_changed(self) -> None:
         if self._loading or not (0 <= self.page_index < len(self.pages)):
             return
+        sender = self.sender()
         page = self.pages[self.page_index]
         if self.view_mode == "friendly":
             for key, editor, _frame in self._boxes():
@@ -843,7 +898,35 @@ class LyricEditorPage(QWidget):
             page["original"] = self.original_editor.toPlainText()
             page["translation"] = self.translation_editor.toPlainText()
             page["combined"] = self.combined_editor.toPlainText()
+
+        # 仅在原词框中逐行识别逐字歌词并弹窗询问转换；翻译框保持原样不做逐字识别
+        if sender is self.original_editor:
+            check_text = page["original"] if self.view_mode == "friendly" else self.original_editor.toPlainText()
+            n_verb = lyric_search.count_verbatim_lines(check_text)
+            if n_verb > 0 and check_text != self._last_declined_verbatim:
+                if dialogs.ask_confirm(
+                    self,
+                    "检测到逐字歌词",
+                    f"在原词中检测到 {n_verb} 行逐字歌词（支持混合格式逐行识别）。\n"
+                    "是否自动提取逐字时间轴并转换为标准 LRC 显示？\n"
+                    "（转换后逐字句将以浅蓝底色标出）",
+                    ok_text="转换并保留逐字轴",
+                    cancel_text="保持原样",
+                ):
+                    converted, vlines = lyric_search.parse_mixed_verbatim(
+                        check_text, keep_timestamps=True)
+                    if vlines:
+                        page["verbatim"] = vlines
+                    else:
+                        page.pop("verbatim", None)
+                    self._last_declined_verbatim = ""
+                    self._set_field("original", converted)
+                    self.notified.emit(f"已转换 {len(vlines)} 行逐字歌词并保留逐字轴")
+                    return
+                self._last_declined_verbatim = check_text
+
         self._update_counts()
+        self._refresh_verbatim_highlights()
         self.pagesChanged.emit()
         if self.page_index == 0:
             self.edited.emit(self.text())
@@ -1079,6 +1162,7 @@ class LyricEditorPage(QWidget):
             self.pages[self.page_index]["verbatim"] = v_list
         else:
             self.pages[self.page_index].pop("verbatim", None)
+        self._refresh_verbatim_highlights()
 
         cfg = settings.load_lyric_search()
         if trans.strip():
@@ -1099,6 +1183,34 @@ class LyricEditorPage(QWidget):
     def closeEvent(self, event) -> None:  # noqa: N802
         self.online_panel.shutdown()
         super().closeEvent(event)
+
+    def _import_verbatim(self) -> None:
+        from pathlib import Path
+        path, _ = QFileDialog.getOpenFileName(
+            self, "导入逐字歌词", "",
+            "逐字歌词 (*.lrc *.yrc *.qrc *.krc *.ass *.txt);;所有文件 (*)")
+        if not path:
+            return
+        try:
+            raw_bytes = Path(path).read_bytes()
+        except OSError:
+            return
+        if Path(path).suffix.lower() == ".krc" or raw_bytes.startswith(b"krc1"):
+            text = lyric_search.decode_krc_bytes(raw_bytes)
+        else:
+            text = raw_bytes.decode("utf-8-sig", errors="replace")
+        converted, vlines = lyric_search.parse_mixed_verbatim(text, keep_timestamps=True)
+        page = self.pages[self.page_index]
+        if vlines:
+            page["verbatim"] = vlines
+        else:
+            page.pop("verbatim", None)
+        self._last_declined_verbatim = ""
+        self._set_field("original", converted)
+        self._refresh_verbatim_highlights()
+        self.notified.emit(
+            f"已导入逐字歌词（{len(vlines)} 行）" if vlines
+            else "未检测到逐字标签，已按普通歌词导入")
 
     def _import(self) -> None:
         from pathlib import Path

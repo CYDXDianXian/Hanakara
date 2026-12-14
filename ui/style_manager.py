@@ -6,17 +6,19 @@ from pathlib import Path
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
-    QListWidget, QListWidgetItem, QPushButton, QTableWidget, QVBoxLayout,
-    QWidget,
+    QListWidget, QListWidgetItem, QPushButton, QScrollArea, QStackedWidget,
+    QTableWidget, QVBoxLayout, QWidget,
 )
 
 from core import (
-    assfile, colors, projects, styles as style_lib, template as template_core,
+    assfile, colors, projects, settings as app_settings, styles as style_lib,
+    template as template_core,
 )
 from . import dialogs
 from .miuix import MiuixComboBox
+from .style_creator import StyleCreatorDialog
 from .style_editor import StyleEditorDialog
-from .widgets import Card, button
+from .widgets import Card, Segmented, button
 
 
 def _default_style(name: str = "新样式") -> dict:
@@ -143,38 +145,56 @@ class StyleManagerDialog(dialogs.MiuixDialog):
             self._build_project_ui()
             self._reload_library_combo()
             self._refresh_project_table()
+            self._refresh_functional_panel()
         else:
             self._build_standalone_ui()
             self._refresh_standalone_list(0)
 
     # ------------------------------------------------------------ 项目模式 UI
     def _build_project_ui(self) -> None:
+        seg_row = QHBoxLayout()
+        seg_row.setSpacing(10)
+        self.scope_seg = Segmented(["启用轨道样式", "功能性样式"], "启用轨道样式")
+        self.scope_seg.changed.connect(
+            lambda val: self.project_stack.setCurrentIndex(0 if val == "启用轨道样式" else 1))
+        seg_row.addWidget(self.scope_seg)
+        seg_hint = QLabel("功能性样式（Intro / 演唱者 / 播放器 / Default）已隔离保护，不可删除或改名")
+        seg_hint.setStyleSheet("color:#8A909C; font-size:12px;")
+        seg_row.addWidget(seg_hint, 1)
+        self.body.addLayout(seg_row)
+
+        self.project_stack = QStackedWidget()
+        self.body.addWidget(self.project_stack, 1)
+
+        # Page 0: 启用轨道样式
+        page_active = QWidget()
+        active_lay = QVBoxLayout(page_active)
+        active_lay.setContentsMargins(0, 0, 0, 0)
+        active_lay.setSpacing(10)
+
         bar_card = Card()
         bar_card.v.setContentsMargins(14, 10, 14, 10)
         bar = QHBoxLayout()
         bar.setSpacing(8)
         bar.addWidget(QLabel("从样式库套用"))
         self.lib_combo = MiuixComboBox()
-        self.lib_combo.setMinimumWidth(180)
+        self.lib_combo.setMinimumWidth(160)
         bar.addWidget(self.lib_combo)
 
         self.btn_apply_lib = button("套用匹配样式", "Secondary")
-        self.btn_import_script = button("从脚本导入…", "Secondary")
-        self.btn_fill_missing = button("补齐缺失样式", "Secondary")
-        self.btn_open_settings = button("绑定与样式库…", "Ghost")
+        self.btn_create_style = button("新建样式…", "Secondary")
+        self.btn_open_settings = button("样式组与设置…", "Ghost")
 
         self.btn_apply_lib.clicked.connect(self._apply_library_to_active)
-        self.btn_import_script.clicked.connect(self._import_script)
-        self.btn_fill_missing.clicked.connect(self._fill_missing_active_styles)
+        self.btn_create_style.clicked.connect(self._create_project_style)
         self.btn_open_settings.clicked.connect(self._open_settings_dialog)
 
         bar.addWidget(self.btn_apply_lib)
-        bar.addWidget(self.btn_import_script)
+        bar.addWidget(self.btn_create_style)
         bar.addStretch(1)
-        bar.addWidget(self.btn_fill_missing)
         bar.addWidget(self.btn_open_settings)
         bar_card.v.addLayout(bar)
-        self.body.addWidget(bar_card)
+        active_lay.addWidget(bar_card)
 
         table_card = Card()
         table_card.v.setContentsMargins(14, 12, 14, 12)
@@ -199,7 +219,22 @@ class StyleManagerDialog(dialogs.MiuixDialog):
         hdr.setSectionResizeMode(1, QHeaderView.Stretch)
         hdr.setSectionResizeMode(2, QHeaderView.Stretch)
         table_card.v.addWidget(self.table, 1)
-        self.body.addWidget(table_card, 1)
+        active_lay.addWidget(table_card, 1)
+        self.project_stack.addWidget(page_active)
+
+        # Page 1: 功能性样式（隔离区）
+        func_scroll = QScrollArea()
+        func_scroll.setWidgetResizable(True)
+        func_scroll.setFrameShape(QFrame.NoFrame)
+        func_scroll.setStyleSheet("QScrollArea { background:transparent; border:none; }")
+        func_body = QWidget()
+        func_body.setStyleSheet("background:transparent;")
+        self.func_lay = QVBoxLayout(func_body)
+        self.func_lay.setContentsMargins(0, 0, 4, 0)
+        self.func_lay.setSpacing(10)
+        self.func_lay.addStretch(1)
+        func_scroll.setWidget(func_body)
+        self.project_stack.addWidget(func_scroll)
 
         bottom = QHBoxLayout()
         self.status = QLabel("点击任意样式卡片即可修改；改动即时保存到当前工程。")
@@ -294,7 +329,8 @@ class StyleManagerDialog(dialogs.MiuixDialog):
             rlay.addWidget(sub)
             self.table.setCellWidget(start_row, 0, region)
 
-        self.btn_fill_missing.setVisible(missing_any)
+        if hasattr(self, "btn_fill_missing"):
+            self.btn_fill_missing.setVisible(missing_any)
 
     def _ensure_style_exists(self, name: str, is_translation: bool) -> assfile.Style:
         existing = self.doc.style(name)
@@ -323,8 +359,10 @@ class StyleManagerDialog(dialogs.MiuixDialog):
 
         def apply(new_values: dict) -> bool:
             nonlocal original_name
+            is_func = style_lib.is_functional_style(original_name)
+            requested_name = original_name if is_func else (new_values.get("Name") or "")
             new_name = self._validate_style_name(
-                new_values.get("Name") or "", self.doc.styles,
+                requested_name, self.doc.styles,
                 skip_index=self.doc.styles.index(style))
             if new_name is None:
                 return False
@@ -338,6 +376,7 @@ class StyleManagerDialog(dialogs.MiuixDialog):
                 original_name = new_name
             self._mark_script_changed()
             self._refresh_project_table()
+            self._refresh_functional_panel()
             self.status.setText(f"已保存到当前工程：{new_name}")
             return True
 
@@ -345,6 +384,116 @@ class StyleManagerDialog(dialogs.MiuixDialog):
             values, self, apply,
             scope="当前工程（应用模板后生效）").exec()
         self._refresh_project_table()
+        self._refresh_functional_panel()
+
+    def _refresh_functional_panel(self) -> None:
+        if not hasattr(self, "func_lay"):
+            return
+        while self.func_lay.count() > 1:
+            item = self.func_lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        style_map = self._style_map()
+        for grp_name, names in style_lib.FUNCTIONAL_STYLE_GROUPS:
+            card = Card(grp_name)
+            card.v.setContentsMargins(14, 10, 14, 10)
+            card.v.setSpacing(6)
+            for sname in names:
+                st = style_map.get(sname)
+                row = QHBoxLayout()
+                row.setSpacing(10)
+                lbl_name = QLabel(sname)
+                lbl_name.setFixedWidth(96)
+                lbl_name.setStyleSheet("color:#1E2430; font-size:13px; font-weight:600;")
+                row.addWidget(lbl_name)
+                if st is not None:
+                    v = st.values
+                    info = QLabel(
+                        f"{v.get('Fontname', '')} · {v.get('Fontsize', '')}pt · "
+                        f"位置 {v.get('Alignment', '2')} · "
+                        f"L{v.get('MarginL', '0')}/R{v.get('MarginR', '0')}/V{v.get('MarginV', '0')}"
+                    )
+                    info.setStyleSheet("color:#667085; font-size:12px;")
+                else:
+                    info = QLabel("模板缺失（点击编辑或恢复默认）")
+                    info.setStyleSheet("color:#B4761B; font-size:12px;")
+                row.addWidget(info, 1)
+                btn_edit = button("编辑", "Secondary")
+                btn_edit.setFixedHeight(26)
+                btn_edit.clicked.connect(
+                    lambda _=False, n=sname: self._edit_active_style(n, False))
+                btn_rst = button("恢复默认", "Ghost")
+                btn_rst.setFixedHeight(26)
+                btn_rst.clicked.connect(
+                    lambda _=False, n=sname: self._restore_functional_style(n))
+                row.addWidget(btn_edit)
+                row.addWidget(btn_rst)
+                card.v.addLayout(row)
+            self.func_lay.insertWidget(max(0, self.func_lay.count() - 1), card)
+
+    def _restore_functional_style(self, name: str) -> None:
+        defaults = style_lib.builtin_style_map()
+        src = defaults.get(name)
+        if not src:
+            return
+        vals = {k: str(src.get(k, "0")) for k in assfile.STYLE_FIELDS}
+        vals["Name"] = name
+        existing = self.doc.style(name)
+        if existing is not None:
+            existing.values = vals
+        else:
+            self.doc.styles.append(assfile.Style(vals))
+        self._mark_script_changed()
+        self._refresh_functional_panel()
+        self.status.setText(f"已恢复功能性样式默认配置：{name}")
+
+    def _create_project_style(self) -> None:
+        base_main = (self.doc.style("K1").values if self.doc.style("K1") else None)
+        base_trans = (self.doc.style("K1翻译").values if self.doc.style("K1翻译") else None)
+        existing = {st.name for st in self.doc.styles}
+        dlg = StyleCreatorDialog(
+            existing_names=existing,
+            base_main=base_main,
+            base_trans=base_trans,
+            parent=self,
+        )
+        if not dlg.exec():
+            return
+        created = dlg.result_styles()
+        if not created:
+            return
+        for vals in created:
+            self.doc.styles.append(assfile.Style(vals))
+            style_lib.add_or_replace(vals)
+        target = dlg.binding_track()
+        if target is not None:
+            track_name = target
+            rules = app_settings.load_track_bindings()
+            rule = dict(rules.get(track_name) or app_settings.DEFAULT_TRACK_BINDINGS["__default__"])
+            no_trans_names = [
+                v["Name"] for v in created if v["Name"].endswith("无翻译")
+            ]
+            main_names = [
+                v["Name"] for v in created
+                if not v["Name"].endswith("翻译") and not v["Name"].endswith("无翻译")
+            ]
+            rule["mode"] = "dual" if len(main_names) >= 2 else "single"
+            if no_trans_names:
+                rule["styles"] = main_names
+                rule["trans_styles"] = [app_settings.derive_translation_style(s) for s in main_names]
+                rule["no_trans_styles"] = no_trans_names
+            else:
+                rule["no_trans_styles"] = main_names
+            rules[track_name] = app_settings.normalize_track_binding(rule)
+            data = app_settings.load()
+            data["track_bindings"] = rules
+            app_settings.save(data)
+            self.bindings_changed = True
+        self._mark_script_changed()
+        self._refresh_project_table()
+        self.status.setText("已新建并写入样式：" + "、".join(v["Name"] for v in created))
 
     def _apply_library_to_active(self) -> None:
         lib_name = self.lib_combo.currentText().strip()

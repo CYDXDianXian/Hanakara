@@ -86,28 +86,39 @@ def apply_verbatim_to_units(units: list[dict], vline: dict) -> tuple[int, int]:
 
     word_chars: list[str] = []
     char_durs: list[float] = []
+    char_gaps_before: list[int] = []
+    prev_end: int | None = None
     for w in words:
         w_text = str(w.get("text") or "")
         if not w_text:
             continue
-        w_dur = max(0.0, float(w.get("dur", 0)))
-        per = w_dur / len(w_text)
-        for ch in w_text:
+        w_start = int(w.get("start", start))
+        w_dur = max(0, int(w.get("dur", 0)))
+        gap_ms = 0
+        if prev_end is not None and w_start - prev_end >= 80:
+            gap_ms = w_start - prev_end
+        per = float(w_dur) / len(w_text)
+        for ci, ch in enumerate(w_text):
             word_chars.append(ch)
             char_durs.append(per)
+            char_gaps_before.append(gap_ms if ci == 0 else 0)
+        prev_end = w_start + w_dur
 
     pos = 0
     total_chars = len(word_chars)
+    new_units: list[dict] = []
     i = 0
     while i < len(units):
         u = units[i]
         if u.get("marker"):
             u["dur"] = 0
+            new_units.append(u)
             i += 1
             continue
         base = str(u.get("base") or "")
         if not base or base == "#":
             u["dur"] = 0
+            new_units.append(u)
             i += 1
             continue
 
@@ -118,19 +129,33 @@ def apply_verbatim_to_units(units: list[dict], vline: dict) -> tuple[int, int]:
             j += 1
 
         ms_acc = 0.0
-        for ch in base:
+        gap_before_group = 0
+        for bi, ch in enumerate(base):
             while pos < total_chars and word_chars[pos].isspace() and not ch.isspace():
+                if bi == 0 and gap_before_group == 0:
+                    gap_before_group = max(gap_before_group, char_gaps_before[pos])
                 pos += 1
             if pos < total_chars:
+                if bi == 0:
+                    gap_before_group = max(gap_before_group, char_gaps_before[pos])
                 ms_acc += char_durs[pos]
                 pos += 1
+
+        if gap_before_group >= 80 and new_units:
+            new_units.append({
+                "base": "",
+                "furi": "",
+                "dur": max(8, int(round(gap_before_group / 10.0))),
+            })
 
         group_cs = max(len(group), int(round(ms_acc / 10.0))) if ms_acc > 0 else 0
         q, rem = divmod(group_cs, len(group))
         for rank, gidx in enumerate(group):
             units[gidx]["dur"] = q + (1 if rank < rem else 0)
+            new_units.append(units[gidx])
         i = j
 
+    units[:] = new_units
     total_cs = max(1, int(round((end - start) / 10.0)))
     scale_durations(units, total_cs)
     return start, end
@@ -350,6 +375,32 @@ def build(project: dict) -> dict:
     singers.normalize_pages(pages_out, singers.default_actor(project))
     return {"created": (existing or {}).get("created", time.time()),
             "pages": pages_out}
+
+
+def build_page_from_verbatim(project: dict, page_index: int = 0) -> dict | None:
+    """用最新 ② 注音（或 ① 原词）+ ① verbatim 逐字轴重建指定页 align 数据。"""
+    if not project:
+        return None
+    src_pages = _source_pages(project)
+    if not (0 <= int(page_index) < len(src_pages)):
+        return None
+    artifact = build(project)
+    pages_out = artifact.get("pages") or []
+    rebuilt = _build_source_page(src_pages[int(page_index)])
+    if 0 <= int(page_index) < len(pages_out):
+        old_lines = pages_out[int(page_index)].get("lines") or []
+        new_lines = rebuilt.get("lines") or []
+        if len(old_lines) == len(new_lines):
+            for old_l, new_l in zip(old_lines, new_lines):
+                for key in ("actor", "singer", "translation_actors"):
+                    if old_l.get(key) and not new_l.get(key):
+                        new_l[key] = copy.deepcopy(old_l[key])
+        pages_out[int(page_index)] = rebuilt
+    else:
+        pages_out.append(rebuilt)
+    singers.normalize_pages(pages_out, singers.default_actor(project))
+    project.setdefault("artifacts", {})["align"] = artifact
+    return artifact
 
 
 def reset_page_defaults(project: dict, page_index: int,

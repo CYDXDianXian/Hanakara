@@ -522,6 +522,9 @@ class MiuixComboBox(QComboBox):
             self._popup.hide()
         self._on_popup_closed()
 
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        event.ignore()
+
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.LeftButton:
             if time.monotonic() - self._popup_closed_at < 0.18:
@@ -572,6 +575,12 @@ class MiuixSpinBox(QSpinBox):
         self.setMouseTracking(True)
         self._hover = 0  # -1 up, 1 down
         self.setStyleSheet(_SPIN_QSS)
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        if not self.hasFocus():
+            event.ignore()
+            return
+        super().wheelEvent(event)
 
     def _zone(self, pos) -> int:
         if pos.x() < self.width() - 22:

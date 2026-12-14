@@ -365,7 +365,12 @@ class LyricSearchPanel(QWidget):
         if self._current_payload is None:
             return
         orig, trans = self._processed_texts()
-        self.orig_preview.setPlainText(orig)
+        raw_src = self._current_payload.raw_original or self._current_payload.original
+        raw_display = lyric_search.clean_raw_verbatim_source(
+            raw_src,
+            filter_credits=self.chk_filter_credits.isChecked(),
+        )
+        self.orig_preview.setPlainText(raw_display or orig)
         has_trans = bool(trans.strip())
         self.trans_label.setVisible(has_trans)
         self.trans_preview.setVisible(has_trans)

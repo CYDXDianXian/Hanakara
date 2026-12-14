@@ -204,7 +204,7 @@ class TrackBindingAndTemplateTests(unittest.TestCase):
                 custom = settings.resolve_track_binding("念白", 4)
                 self.assertEqual(custom["mode"], "single")
                 self.assertEqual(custom["styles"], ["和声"])
-                self.assertEqual(custom["trans_styles"], [""])
+                self.assertEqual(custom["trans_styles"], ["和声翻译"])
 
     def test_interleave_single_layer_and_multi_page_rows(self) -> None:
         single_rows = [
@@ -243,15 +243,120 @@ class TrackBindingAndTemplateTests(unittest.TestCase):
 
     def test_ensure_template_style_hooks_registers_custom_styles(self) -> None:
         doc = assfile.load(template.builtin_template())
+        # 内置模板彻底去硬编码：style_table / color_table 为空，无 trans_style_table / fxgroup.trans
+        raw_comments = "\n".join(ev.text for ev in doc.events if ev.comment)
+        self.assertIn('remember("style_table", {})', raw_comments)
+        self.assertIn('remember("color_table", {})', raw_comments)
+        self.assertNotIn("trans_style_table", raw_comments)
+        self.assertNotIn("fxgroup.trans", raw_comments)
+
         added = template._ensure_template_style_hooks(
-            doc, {"K5", "副歌"}, {"K5翻译", "副歌翻译"})
+            doc, {"K5", "副歌", "My-Style 1"}, {"K5翻译", "副歌翻译"})
         self.assertIn("K5", added)
         self.assertIn("K5翻译", added)
+        self.assertIn("My-Style 1", added)
         comments = "\n".join(ev.text for ev in doc.events if ev.comment)
-        self.assertIn("K5=true", comments)
-        self.assertIn("副歌=true", comments)
-        self.assertIn('line.styleref.name=="K5翻译"', comments)
-        self.assertIn('line.styleref.name=="副歌翻译"', comments)
+        self.assertIn('["K5"]=true', comments)
+        self.assertIn('["副歌"]=true', comments)
+        self.assertIn('["My-Style 1"]=true', comments)
+        self.assertIn('["K5翻译"]=true', comments)
+        self.assertIn('["副歌翻译"]=true', comments)
+        self.assertIn('fxgroup.trans=(recall("trans_style_table")[line.styleref.name]==true);', comments)
+        self.assertIn("not fxgroup.trans", comments)
+
+        # 特殊字符演唱者与按需最小现场组合
+        with tempfile.TemporaryDirectory() as tmp:
+            from core import storage, styles as style_lib
+            singers_cfg = Path(tmp) / "singers.json"
+            lib_dir = Path(tmp) / "style_libraries"
+            legacy_styles = Path(tmp) / "style_library.json"
+            settings_cfg = Path(tmp) / "settings.json"
+            singers_cfg.write_text(json.dumps({"singers": [
+                {"name": "Mori Calliope", "aliases": [], "primary": "&H00400DC9&"},
+                {"name": "22/7", "aliases": ["A-B・C"], "primary": "&H00112233&"},
+                {"name": "未出场歌手", "aliases": [], "primary": "&H00ABCDEF&"},
+            ]}, ensure_ascii=False), encoding="utf-8")
+            settings_cfg.write_text("{}", encoding="utf-8")
+            with mock.patch.object(singers, "SINGERS_PATH", singers_cfg), \
+                    mock.patch.object(style_lib, "LIBRARY_DIR", lib_dir), \
+                    mock.patch.object(style_lib, "LEGACY_PATH", legacy_styles), \
+                    mock.patch.object(settings, "SETTINGS_PATH", settings_cfg), \
+                    mock.patch.object(storage, "DATA", Path(tmp)):
+                proj = {
+                    "id": "jit1",
+                    "singers": [
+                        {"name": "Mori Calliope", "aliases": [], "primary": "&H00400DC9&"},
+                        {"name": "22/7", "aliases": ["A-B・C"], "primary": "&H00112233&"},
+                    ],
+                    "lyrics": {"pages": [{"name": "主词", "original": "あい", "translation": "啊"}]},
+                    "artifacts": {
+                        "align": {
+                            "pages": [{
+                                "name": "主词",
+                                "lines": [{
+                                    "start": 1000, "end": 4000, "actor": "Mori Calliope",
+                                    "translation": "啊",
+                                    "units": [
+                                        {"base": "あ", "furi": "", "dur": 100, "actor": "Mori Calliope"},
+                                        {"base": "い", "furi": "", "dur": 200, "actor": "22/7"},
+                                    ],
+                                }],
+                            }],
+                        },
+                    },
+                }
+                merged_doc, _stats = template._merge(
+                    proj,
+                    {
+                        "countdown": False,
+                        "sweep": False,
+                        "translation": {"enabled": False, "auto": False},
+                    },
+                    lambda _m: None,
+                )
+                merged_comments = "\n".join(ev.text for ev in merged_doc.events if ev.comment)
+                self.assertIn('["Mori Calliope"]="&H400DC9&"', merged_comments)
+                self.assertIn('["22/7"]="&H112233&"', merged_comments)
+                self.assertNotIn("未出场歌手", merged_comments)
+                # style_table 只保留实际用到的 K1，不含未用到的 K2/K3/标题/进度
+                self.assertIn('remember("style_table", {["K1"]=true})', merged_comments)
+                # 未开启倒计时/翻译/播放器/入场渐变时，连同辅助函数与 fxgroup 判断一并裁剪
+                self.assertNotIn("trans_style_table", merged_comments)
+                self.assertNotIn("fxgroup.trans", merged_comments)
+                self.assertNotIn("function sweep_char(", merged_comments)
+                self.assertNotIn("function wipe_tag(", merged_comments)
+                self.assertNotIn("function prog_tag(", merged_comments)
+                effects = {ev.effect for ev in merged_doc.events if ev.comment}
+                names = {ev.name for ev in merged_doc.events if ev.comment}
+                self.assertFalse(any("fxgroup intro" in e for e in effects))
+                self.assertFalse(any("fxgroup trans" in e for e in effects))
+                self.assertFalse(any("fxgroup progress" in e for e in effects))
+                self.assertNotIn("sweep", names)
+                self.assertNotIn("sweep_furigana", names)
+                style_names = {st.name for st in merged_doc.styles}
+                self.assertIn("K1", style_names)
+                self.assertNotIn("K3", style_names)
+                self.assertNotIn("标题", style_names)
+
+                # 开启翻译 + 入场渐变时，动态注入 trans_style_table / fxgroup.trans 并保留 sweep
+                trans_doc, _ = template._merge(
+                    proj,
+                    {
+                        "countdown": False,
+                        "sweep": True,
+                        "translation": {"enabled": True, "auto": True, "speed": 3},
+                    },
+                    lambda _m: None,
+                )
+                trans_comments = "\n".join(ev.text for ev in trans_doc.events if ev.comment)
+                self.assertIn('remember("trans_style_table", {["K1翻译"]=true})', trans_comments)
+                self.assertIn("fxgroup.trans=", trans_comments)
+                self.assertIn("not fxgroup.trans", trans_comments)
+                self.assertIn("function sweep_char(", trans_comments)
+                trans_names = {ev.name for ev in trans_doc.events if ev.comment}
+                self.assertIn("shadow_trans", trans_names)
+                self.assertIn("base_trans", trans_names)
+                self.assertIn("sweep", trans_names)
 
     def test_style_category_classification(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -266,6 +371,93 @@ class TrackBindingAndTemplateTests(unittest.TestCase):
                 self.assertEqual(styles.classify_style("Default"), "信息 / 辅助")
                 self.assertEqual(styles.classify_style("Intro"), "信息 / 辅助")
                 self.assertEqual(styles.classify_style("演唱者"), "信息 / 辅助")
+
+    def test_functional_style_isolation_and_mirrored_style_builder(self) -> None:
+        for fname in ("Default", "Intro", "演唱者", "标题", "歌手", "专辑", "进度"):
+            self.assertTrue(styles.is_functional_style(fname))
+        self.assertFalse(styles.is_functional_style("K1"))
+        self.assertFalse(styles.is_functional_style("K1翻译"))
+
+        self.assertEqual(styles.mirror_alignment(7), 9)
+        self.assertEqual(styles.mirror_alignment(9), 7)
+        self.assertEqual(styles.mirror_alignment(8), 8)
+        self.assertEqual(styles.resolve_horizontal_margins(7, 340, 30), (340, 30))
+        self.assertEqual(styles.resolve_horizontal_margins(9, 340, 30), (30, 340))
+        self.assertEqual(styles.resolve_horizontal_margins(8, 340, 30), (30, 30))
+
+        # 默认无翻译：生成 2 个样式（1+3 镜像对调）
+        built_no_trans = styles.build_style_group(
+            mode="pair",
+            name1="K5",
+            name2="K6",
+            near_margin=340,
+            far_margin=30,
+            margin_v1_no_trans=190,
+            margin_v2_no_trans=40,
+        )
+        self.assertEqual([s["Name"] for s in built_no_trans], ["K5", "K6"])
+        self.assertEqual(built_no_trans[0]["Alignment"], "1")
+        self.assertEqual((built_no_trans[0]["MarginL"], built_no_trans[0]["MarginR"]), ("340", "30"))
+        self.assertEqual(built_no_trans[1]["Alignment"], "3")
+        self.assertEqual((built_no_trans[1]["MarginL"], built_no_trans[1]["MarginR"]), ("30", "340"))
+
+        # 开启翻译套组：生成 6 个样式（无翻译原词 + 有翻译原词 + 翻译），无译与有译字号独立、其余环境共用
+        built = styles.build_style_group(
+            mode="pair",
+            name1="K5",
+            name2="K6",
+            font_main="Zen Maru Gothic Black",
+            size_main=98,
+            size_main_no_trans=112,
+            with_trans=True,
+            font_trans="Maruko Gothic CJKsc Medium",
+            size_trans=62,
+            near_margin=340,
+            far_margin=30,
+            margin_v1_no_trans=40,
+            margin_v2_no_trans=160,
+            margin_v1=40,
+            margin_v1_trans=150,
+            margin_v2=285,
+            margin_v2_trans=230,
+        )
+        self.assertEqual(
+            [s["Name"] for s in built],
+            ["K5无翻译", "K6无翻译", "K5", "K5翻译", "K6", "K6翻译"],
+        )
+        by_name = {s["Name"]: s for s in built}
+        self.assertEqual(by_name["K5无翻译"]["Fontsize"], "112")
+        self.assertEqual(by_name["K6无翻译"]["Fontsize"], "112")
+        self.assertEqual(by_name["K5"]["Fontsize"], "98")
+        self.assertEqual(by_name["K6"]["Fontsize"], "98")
+        self.assertEqual(by_name["K5无翻译"]["Fontname"], by_name["K5"]["Fontname"])
+        self.assertEqual(by_name["K5无翻译"]["MarginV"], "40")
+        self.assertEqual(by_name["K6无翻译"]["MarginV"], "160")
+        self.assertEqual(by_name["K5"]["Alignment"], "1")
+        self.assertEqual((by_name["K5"]["MarginL"], by_name["K5"]["MarginR"]), ("340", "30"))
+        self.assertEqual(by_name["K6"]["Alignment"], "3")
+        self.assertEqual((by_name["K6"]["MarginL"], by_name["K6"]["MarginR"]), ("30", "340"))
+        self.assertEqual(by_name["K5"]["Fontname"], by_name["K6"]["Fontname"])
+        self.assertEqual(by_name["K5"]["Fontsize"], by_name["K6"]["Fontsize"])
+        self.assertEqual(by_name["K5翻译"]["Fontname"], by_name["K6翻译"]["Fontname"])
+        self.assertEqual(by_name["K5翻译"]["MarginV"], "150")
+        self.assertEqual(by_name["K6翻译"]["MarginV"], "230")
+
+        # 双套绑定：开启翻译 vs 不开启翻译自动切换
+        custom_bindings = {
+            "主词": {
+                "mode": "dual",
+                "styles": ["K1", "K2"],
+                "no_trans_styles": ["K5", "K6"],
+                "countdown": True,
+            },
+        }
+        with_t = settings.resolve_track_binding("主词", 0, custom_bindings, with_translation=True)
+        no_t = settings.resolve_track_binding("主词", 0, custom_bindings, with_translation=False)
+        self.assertEqual(with_t["styles"], ["K1", "K2"])
+        self.assertEqual(with_t["trans_styles"], ["K1翻译", "K2翻译"])
+        self.assertEqual(no_t["styles"], ["K5", "K6"])
+        self.assertEqual(no_t["trans_styles"], [])
 
 
 class OriginalSizeFilterTests(unittest.TestCase):
@@ -334,27 +526,61 @@ class OriginalSizeFilterTests(unittest.TestCase):
 
 class SingerAssImportTests(unittest.TestCase):
     def test_parse_builtin_template_color_table_and_normalize_colors(self) -> None:
-        entries = singers.parse_color_table_from_ass(template.builtin_template())
-        self.assertEqual(len(entries), 89)
-        by_name = {item["name"]: item for item in entries}
-        self.assertEqual(by_name["大神澪"]["primary"], "&H003F23C2&")
-        self.assertEqual(by_name["花园Serena"]["primary"], "&H003DA2E7&")
-        self.assertEqual(by_name["阿芸达栗丝"]["primary"], "&H00CACFFF&")
+        # 内置模板必须纯净：不含硬编码个人演唱者
+        self.assertEqual(singers.parse_color_table_from_ass(template.builtin_template()), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = Path(tmp) / "custom.ass"
+            sample.write_text(
+                '[V4+ Styles]\n'
+                'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n'
+                'Style: CustomX,Arial,80,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1\n'
+                '[Events]\n'
+                'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n'
+                'Comment: 0,0:00:00.00,0:00:00.00,Default,,0,0,0,code once,remember("color_table", {大神澪="&H3F23C2&", 花园Serena="&H3DA2E7&&", 阿芸达栗丝="&HCAcFFF&", ["Mori Calliope"]="&H400DC9&", ["22/7"]="&H112233&"});\n',
+                encoding="utf-8",
+            )
+            entries = singers.parse_color_table_from_ass(sample)
+            by_name = {item["name"]: item for item in entries}
+            self.assertEqual(by_name["大神澪"]["primary"], "&H003F23C2&")
+            self.assertEqual(by_name["花园Serena"]["primary"], "&H003DA2E7&")
+            self.assertEqual(by_name["阿芸达栗丝"]["primary"], "&H00CACFFF&")
+            self.assertEqual(by_name["Mori Calliope"]["primary"], "&H00400DC9&")
+            self.assertEqual(by_name["22/7"]["primary"], "&H00112233&")
 
     def test_import_from_ass_merges_without_duplicates_and_matches(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
+            from core import storage, styles as style_lib
             cfg = Path(tmp) / "singers.json"
+            lib_dir = Path(tmp) / "style_libraries"
+            legacy_styles = Path(tmp) / "style_library.json"
             cfg.write_text(
                 json.dumps({"singers": singers.DEFAULT_SINGERS}, ensure_ascii=False),
                 encoding="utf-8",
             )
+            sample = Path(tmp) / "pack.ass"
+            sample.write_text(
+                '[V4+ Styles]\n'
+                'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n'
+                'Style: PackStyle,Arial,80,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1\n'
+                '[Events]\n'
+                'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n'
+                'Comment: 0,0:00:00.00,0:00:00.00,Default,,0,0,0,code once,remember("color_table", {大神澪="&H3F23C2&", ["22/7"]="&H112233&"});\n',
+                encoding="utf-8",
+            )
             with mock.patch.object(singers, "SINGERS_PATH", cfg), \
+                    mock.patch.object(style_lib, "LIBRARY_DIR", lib_dir), \
+                    mock.patch.object(style_lib, "LEGACY_PATH", legacy_styles), \
+                    mock.patch.object(storage, "DATA", Path(tmp)), \
                     mock.patch.object(
                         singers, "_KNOWN_ALIASES_CACHE",
                         {"大神澪": ["大神ミオ", "Ookami Mio"]}):
-                merged, stats = singers.import_from_ass(template.builtin_template())
-                self.assertEqual(stats, {"total": 89, "added": 85, "updated": 0, "skipped": 4})
-                self.assertEqual(len(merged), 89)
+                res = template.import_ass_pack(sample)
+                self.assertEqual(res["singers_added"], 2)
+                self.assertEqual(res["styles_added"], 1)
+                self.assertTrue(Path(res["template_path"]).is_file())
+                # 保存到 data/templates/ 的纯净模板不再含有硬编码演唱者
+                self.assertEqual(singers.parse_color_table_from_ass(res["template_path"]), [])
                 matched = singers.match(["夏宿り", "大神ミオ"])
                 self.assertIsNotNone(matched)
                 self.assertEqual(matched["name"], "大神澪")
@@ -720,6 +946,102 @@ class LyricSearchCoreTests(unittest.TestCase):
         durs = [u["dur"] for u in line["units"]]
         self.assertEqual(sum(durs), 200)
         self.assertEqual(durs, [20, 20, 15, 15, 20, 50, 15, 15, 15, 15])
+
+    def test_mixed_verbatim_qrc_krc_ass_gap_and_rebuild(self) -> None:
+        import zlib
+        from core import alignment, lyric_search
+
+        # QRC 解析
+        qrc_lines = lyric_search.parse_qrc("[3000,2000]薄(3000,400)紅(3400,300)")
+        self.assertEqual(len(qrc_lines), 1)
+        self.assertEqual(qrc_lines[0]["plain"], "薄紅")
+        self.assertEqual(qrc_lines[0]["words"][1], {"text": "紅", "start": 3400, "dur": 300})
+
+        # KRC 二进制解密与解析
+        krc_raw_txt = "[3000,2000]<0,400,0>薄<400,300,0>紅\n"
+        comp = zlib.compress(krc_raw_txt.encode("utf-8"))
+        krc_bytes = b"krc1" + bytes(b ^ lyric_search._KRC_KEY[i & 15] for i, b in enumerate(comp))
+        decoded = lyric_search.decode_krc_bytes(krc_bytes)
+        krc_lines = lyric_search.parse_krc(decoded)
+        self.assertEqual(len(krc_lines), 1)
+        self.assertEqual(krc_lines[0]["words"][1], {"text": "紅", "start": 3400, "dur": 300})
+
+        # ASS \k 解析
+        ass_lines = lyric_search.parse_ass_karaoke(
+            "Dialogue: 0,0:00:03.00,0:00:05.00,Default,,0,0,0,,{\\k40}薄{\\k30}紅"
+        )
+        self.assertEqual(len(ass_lines), 1)
+        self.assertEqual(ass_lines[0]["words"][0]["dur"], 400)
+
+        # 逐行混合格式识别：YRC + 普通 LRC + QRC + 增强 LRC
+        mixed = "\n".join([
+            "[3000,1000](3000,400,0)薄(3400,600,0)紅",
+            "[00:04.50]普通的句子",
+            "[6000,1500]萌(6000,500)黄(6500,1000)",
+            "[00:08.00]<00:08.00>山<00:08.50>色",
+        ])
+        converted, vlines = lyric_search.parse_mixed_verbatim(mixed, keep_timestamps=True)
+        conv_lines = converted.split("\n")
+        self.assertEqual(len(conv_lines), 4)
+        self.assertEqual(conv_lines[0], "[00:03.00]薄紅")
+        self.assertEqual(conv_lines[1], "[00:04.50]普通的句子")
+        self.assertEqual(conv_lines[2], "[00:06.00]萌黄")
+        self.assertEqual(conv_lines[3], "[00:08.00]山色")
+        self.assertEqual([v["line_index"] for v in vlines], [0, 2, 3])
+
+        # 词间静音停顿（>=80ms）插入空单元 + build_page_from_verbatim 覆盖旧时轴
+        gap_units = [{"base": "薄", "furi": "", "dur": 0}, {"base": "紅", "furi": "", "dur": 0}]
+        alignment.apply_verbatim_to_units(
+            gap_units,
+            {
+                "plain": "薄紅", "start": 3000, "end": 4000,
+                "words": [
+                    {"text": "薄", "start": 3000, "dur": 300},
+                    {"text": "紅", "start": 3600, "dur": 400},
+                ],
+            },
+        )
+        self.assertEqual(len(gap_units), 3)
+        self.assertEqual(gap_units[1]["base"], "")
+        self.assertGreaterEqual(gap_units[1]["dur"], 25)
+
+        project = {
+            "id": "v1",
+            "lyrics": {"pages": [{"name": "主词", "original": "[00:03.00]薄紅", "verbatim": qrc_lines}]},
+            "artifacts": {
+                "reading": {"pages": [{"name": "主词", "text": "[00:03.00]{薄|うす}{紅|べに}"}]},
+                "align": {
+                    "pages": [{
+                        "name": "主词",
+                        "lines": [{"start": 0, "end": 9999, "actor": "大神澪", "units": [{"base": "薄紅", "furi": "", "dur": 999}]}],
+                    }],
+                },
+            },
+        }
+        rebuilt = alignment.build_page_from_verbatim(project, 0)
+        self.assertIsNotNone(rebuilt)
+        r_line = rebuilt["pages"][0]["lines"][0]
+        self.assertEqual(r_line["start"], 3000)
+        self.assertEqual(r_line["actor"], "大神澪")
+        self.assertGreater(len(r_line["units"]), 1)
+
+        # 过滤网易云 JSON 元数据行（{"t":0,"c":[...]}）并保留原始逐字源文本
+        raw_ne = (
+            '{"t":0,"c":[{"tx":"作詞："},{"tx":"おぐらあすか"}]}\n'
+            "[id:$00000000]\n"
+            "[00:01.340]作詞：おぐらあすか\n"
+            "[1340,2000](1340,400,0)薄(1740,600,0)紅\n"
+        )
+        raw_kept = lyric_search.clean_raw_verbatim_source(raw_ne, filter_credits=True)
+        self.assertEqual(raw_kept, "[1340,2000](1340,400,0)薄(1740,600,0)紅")
+        clean_orig, _ = lyric_search.postprocess_lyrics(
+            lyric_search.LyricPayload(original="[00:01.34]薄紅\n" + raw_ne),
+            keep_timestamps=True,
+            filter_credits=True,
+        )
+        self.assertNotIn('"t":0', clean_orig)
+        self.assertNotIn("[id:", clean_orig)
+        self.assertNotIn("作詞", clean_orig)
 
 
 class ReadingDeconjugationAndShiftHistoryTests(unittest.TestCase):

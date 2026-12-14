@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 from . import alignment, assfile, audio, colors, projects, settings, singers, storage, timing
+from . import styles as style_lib
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -31,6 +32,7 @@ DEFAULT_PARAMS = {
     "countdown_text": "●●●",
     "play_res": [1920, 1080],
     "singer_color": True,
+    "sweep": True,
 }
 
 # 模板里被引用、但 1.ASS 没定义的样式：先从同类样式克隆一份（后续交给样式管理器）
@@ -395,10 +397,13 @@ def project_pages(project: dict | None) -> list[dict]:
 
 def project_track_bindings(project: dict | None,
                            bindings: dict | None = None) -> list[dict]:
+    trans_cfg = ((project or {}).get("template_params") or {}).get("translation")
+    with_trans = bool(trans_cfg.get("enabled", True)) if isinstance(trans_cfg, dict) else True
     out: list[dict] = []
     for pg in project_pages(project):
         resolved = settings.resolve_track_binding(
-            pg["page_name"], pg["page_index"], bindings)
+            pg["page_name"], pg["page_index"], bindings,
+            with_translation=with_trans)
         out.append({
             "page_index": pg["page_index"],
             "page_name": pg["page_name"],
@@ -470,9 +475,14 @@ def interleave_rows(rows: list[dict], params: dict,
     converted_all: list[dict] = []
     intros_all: list[dict] = []
     global_countdown = bool(params.get("countdown", True))
+    trans_cfg = params.get("translation")
+    with_trans = bool(params.get("_keep_trans_templates")) or (
+        bool(trans_cfg.get("enabled", True)) if isinstance(trans_cfg, dict) else True
+    )
 
     for pidx, pname in order:
-        binding = settings.resolve_track_binding(pname, pidx, bindings)
+        binding = settings.resolve_track_binding(
+            pname, pidx, bindings, with_translation=with_trans)
         styles = list(binding.get("styles") or ["K1", "K2"])
         trans_styles = list(binding.get("trans_styles") or [])
         style_to_trans = {
@@ -667,8 +677,11 @@ def _translation_template_ok(doc: assfile.AssFile,
 def _translation_only_doc(project: dict, params: dict, log
                           ) -> tuple[assfile.AssFile, list[assfile.Event]]:
     """生成只含翻译源行的临时模板文档（复用 ASS 自带 trans 模板）。"""
-    merge_params = {**params, "translation": {
-        **(params.get("translation") or {}), "enabled": False, "auto": False}}
+    merge_params = {**params,
+                    "_keep_trans_templates": True,
+                    "translation": {
+                        **(params.get("translation") or {}),
+                        "enabled": False, "auto": False}}
     doc, _stats = _merge(project, merge_params, log)
     source = translation_source_events(project, params)
     used_trans = {event.style for event in source if event.style}
@@ -863,6 +876,14 @@ def _ensure_bound_styles(doc: assfile.AssFile,
 
 
 _STYLE_TABLE_RE = re.compile(r'remember\("style_table"\s*,\s*\{')
+_TRANS_TABLE_RE = re.compile(r'remember\("trans_style_table"\s*,\s*\{')
+
+
+def _lua_str(text: str) -> str:
+    """将任意文本安全转义为 Lua 双引号字符串字面量。"""
+    s = str(text or "").replace("\r", "").replace("\n", "")
+    s = s.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{s}"'
 
 
 def _lua_table_span(text: str, marker_re: re.Pattern[str]) -> tuple[int, int] | None:
@@ -882,39 +903,90 @@ def _lua_table_span(text: str, marker_re: re.Pattern[str]) -> tuple[int, int] | 
     return None
 
 
+def _inject_trans_fxgroup_into_code_syl(text: str) -> str:
+    """为不含 fxgroup.trans 的纯净模板在 code syl all 行现场注入翻译分组逻辑。"""
+    if "fxgroup.trans=" in text:
+        return text
+    trans_stmt = ' fxgroup.trans=(recall("trans_style_table")[line.styleref.name]==true);'
+    if "fxgroup.normal=" in text:
+        text = text.replace("fxgroup.normal=", trans_stmt.lstrip() + " fxgroup.normal=", 1)
+    else:
+        text = text.rstrip() + trans_stmt
+    if "not fxgroup.trans" not in text:
+        text = re.sub(r"fxgroup\.normal\s*=\s*\(", "fxgroup.normal=(not fxgroup.trans and ", text, count=1)
+    return text
+
+
 def _ensure_template_style_hooks(doc: assfile.AssFile,
                                  main_styles: set[str],
                                  trans_styles: set[str],
-                                 log=None) -> list[str]:
-    """把自定义绑定样式同步注册进模板的 style_table 和 fxgroup.trans。"""
+                                 log=None,
+                                 replace: bool = False) -> list[str]:
+    """把当前工程用到的样式同步注册进模板的 style_table 和翻译分组。"""
     added: list[str] = []
     clean_main = sorted({str(s).strip() for s in main_styles if str(s).strip()})
     clean_trans = sorted({str(s).strip() for s in trans_styles if str(s).strip()})
+    has_trans_table_hook = any(
+        ev.comment and "trans_style_table" in ev.text for ev in doc.events
+    )
     for event in doc.events:
         if not event.comment:
             continue
-        if clean_main and "style_table" in event.text:
+        if "style_table" in event.text and (replace or clean_main):
             span = _lua_table_span(event.text, _STYLE_TABLE_RE)
             if span:
                 start, end = span
-                body = event.text[start:end]
-                new_entries: list[str] = []
-                for name in clean_main:
-                    escaped = name.replace("\\", "\\\\").replace('"', '\\"')
-                    if (re.search(rf'(?:^|[,{{\s]){re.escape(name)}\s*=', body)
-                            or f'["{escaped}"]' in body):
-                        continue
-                    if re.fullmatch(r"[^\s,=;{}\[\]\"'()\-+*/]+", name):
-                        new_entries.append(f"{name}=true")
-                    else:
-                        new_entries.append(f'["{escaped}"]=true')
-                    added.append(name)
-                if new_entries:
-                    joiner = "" if not body.strip() else (
-                        "" if body.rstrip().endswith(",") else ",")
-                    event.text = (event.text[:end] + joiner
-                                  + ",".join(new_entries) + event.text[end:])
-        if clean_trans and "fxgroup.trans=" in event.text:
+                if replace:
+                    new_body = ",".join(f"[{_lua_str(n)}]=true" for n in clean_main)
+                    event.text = event.text[:start] + new_body + event.text[end:]
+                    added.extend(clean_main)
+                else:
+                    body = event.text[start:end]
+                    new_entries: list[str] = []
+                    for name in clean_main:
+                        qname = _lua_str(name)
+                        if (re.search(rf'(?:^|[,{{\s]){re.escape(name)}\s*=', body)
+                                or f'[{qname}]' in body):
+                            continue
+                        new_entries.append(f"[{qname}]=true")
+                        added.append(name)
+                    if new_entries:
+                        joiner = "" if not body.strip() else (
+                            "" if body.rstrip().endswith(",") else ",")
+                        event.text = (event.text[:end] + joiner
+                                      + ",".join(new_entries) + event.text[end:])
+        if clean_trans and "trans_style_table" in event.text:
+            span = _lua_table_span(event.text, _TRANS_TABLE_RE)
+            if span:
+                start, end = span
+                if replace:
+                    new_body = ",".join(f"[{_lua_str(n)}]=true" for n in clean_trans)
+                    event.text = event.text[:start] + new_body + event.text[end:]
+                    added.extend(clean_trans)
+                else:
+                    body = event.text[start:end]
+                    new_t: list[str] = []
+                    for name in clean_trans:
+                        qname = _lua_str(name)
+                        if (re.search(rf'(?:^|[,{{\s]){re.escape(name)}\s*=', body)
+                                or f'[{qname}]' in body):
+                            continue
+                        new_t.append(f"[{qname}]=true")
+                        added.append(name)
+                    if new_t:
+                        joiner = "" if not body.strip() else (
+                            "" if body.rstrip().endswith(",") else ",")
+                        event.text = (event.text[:end] + joiner
+                                      + ",".join(new_t) + event.text[end:])
+        elif clean_trans and not has_trans_table_hook and "style_table" in event.text:
+            entries = ",".join(f"[{_lua_str(n)}]=true" for n in clean_trans)
+            event.text = event.text.rstrip() + f' remember("trans_style_table", {{{entries}}});'
+            has_trans_table_hook = True
+            added.extend(clean_trans)
+
+        if clean_trans and "fxgroup.kara=" in event.text and "fxgroup.trans=" not in event.text:
+            event.text = _inject_trans_fxgroup_into_code_syl(event.text)
+        elif clean_trans and "fxgroup.trans=" in event.text:
             m = re.search(r"fxgroup\.trans\s*=\s*\(", event.text)
             if m:
                 start = m.end()
@@ -936,17 +1008,17 @@ def _ensure_template_style_hooks(doc: assfile.AssFile,
                     expr = event.text[start:i]
                     extra_clauses: list[str] = []
                     for name in clean_trans:
-                        escaped = name.replace("\\", "\\\\").replace('"', '\\"')
-                        if f'"{escaped}"' in expr or f'"{name}"' in expr:
+                        qname = _lua_str(name)
+                        if qname in expr or f'"{name}"' in expr:
                             continue
-                        extra_clauses.append(f' or line.styleref.name=="{escaped}"')
+                        extra_clauses.append(f" or line.styleref.name=={qname}")
                         added.append(name)
                     if extra_clauses:
                         event.text = (event.text[:i]
                                       + "".join(extra_clauses)
                                       + event.text[i:])
     if added and log:
-        log("模板脚本已注册自定义样式：" + "、".join(dict.fromkeys(added)))
+        log("模板脚本已注册样式：" + "、".join(dict.fromkeys(added)))
     return added
 
 
@@ -1168,12 +1240,14 @@ _THEME_DEFAULT_RE = re.compile(
 
 
 def _template_own_colors(doc: assfile.AssFile) -> bool:
-    """模板自带 color_table/default_color 时，以模板配色为准。"""
+    """模板自带非空 color_table 时，以模板配色为准。"""
     for event in doc.events:
-        if event.comment:
-            text = event.text
-            if ('remember("color_table"' in text
-                    and 'remember("default_color"' in text):
+        if not event.comment:
+            continue
+        text = event.text
+        if 'remember("color_table"' in text and 'remember("default_color"' in text:
+            span = _color_table_span(text)
+            if span and "=" in text[span[0]:span[1]]:
                 return True
     return False
 
@@ -1228,14 +1302,41 @@ def _color_table_span(text: str) -> tuple[int, int] | None:
     return None
 
 
-def _apply_singer_colors(doc: assfile.AssFile, project: dict, log) -> list[str]:
-    """把当前工程演唱者名字/代表色补进模板的 color_table。
+_INLINE_ACTOR_TAG_RE = re.compile(r"\{\\-[^}]*\}")
 
-    ⑤ 的标注写的是演员名（actor）；这个表决定 K1/K2 和演唱者卡的取色。
-    模板自带的表沿用；工程里新增的名字只在缺失时追加，不覆盖手工配置。
-    """
-    records = singers.project_singers(project)
-    if not records:
+
+def _collect_used_actors(events: list[assfile.Event]) -> set[str]:
+    """扫描所有字幕事件，收集实际用到的演唱者名字集合。"""
+    used: set[str] = set()
+    for ev in events:
+        if ev.comment:
+            continue
+        for part in str(ev.name or "").split(";"):
+            clean = part.strip().lstrip("-")
+            if clean:
+                used.add(clean)
+        for tag in _INLINE_ACTOR_TAG_RE.findall(ev.text or ""):
+            for piece in tag[1:-1].split("\\-"):
+                for part in piece.split(";"):
+                    clean = part.strip().lstrip("-")
+                    if clean and not clean.startswith("k"):
+                        used.add(clean)
+    return used
+
+
+def _apply_singer_colors(doc: assfile.AssFile, project: dict, log,
+                         used_actors: set[str] | None = None) -> list[str]:
+    """按需将本次用到的演唱者名字/代表色注入模板 color_table（使用 Lua 安全引号键）。"""
+    proj_records = singers.project_singers(project)
+    global_records = singers.load()
+    merged_records: list[dict] = list(proj_records)
+    seen_names = {str(r.get("name") or "").strip() for r in proj_records}
+    for rec in global_records:
+        nm = str(rec.get("name") or "").strip()
+        if nm and nm not in seen_names:
+            merged_records.append(rec)
+            seen_names.add(nm)
+    if not merged_records:
         return []
     target = None
     for event in doc.events:
@@ -1249,38 +1350,154 @@ def _apply_singer_colors(doc: assfile.AssFile, project: dict, log) -> list[str]:
         return []
     event, (start, end) = target
     body = event.text[start:end]
-    existing = {
-        name.strip() for name in re.findall(r'([^,={}\s]+)\s*=', body)
-    }
+    existing: set[str] = set()
+    for m in re.finditer(r'(?:\[\s*"((?:\\.|[^"\\])+)"\s*\]|([^,={}"\s]+))\s*=', body):
+        k = (m.group(1) or m.group(2) or "").strip()
+        if m.group(1):
+            k = k.replace('\\"', '"').replace("\\\\", "\\")
+        if k:
+            existing.add(k)
+
     additions: list[str] = []
     added_names: list[str] = []
-    for record in records:
+    for record in merged_records:
         name = str(record.get("name") or "").strip()
         if not name:
             continue
         color = colors.qcolor_to_ass_rgb(
             colors.ass_to_qcolor(record.get("primary") or "&H00FFFFFF&"))
-        # 标注用的 actor 可能是工程名，也可能是别名；模板 color_table 缺哪个
-        # 就补哪个，保证多人渐变里每个名字都能取到颜色。
         candidates = [name]
         for alias in record.get("aliases") or []:
             alias = str(alias or "").strip()
             if alias and alias not in candidates:
                 candidates.append(alias)
         for candidate in candidates:
-            safe_name = re.sub(r'[,={}";\s]+', "", candidate)
-            if not safe_name or safe_name in existing:
+            if used_actors is not None and candidate not in used_actors:
                 continue
-            additions.append(f'{safe_name}="{color}"')
+            if candidate in existing:
+                continue
+            additions.append(f'[{_lua_str(candidate)}]="{color}"')
             if candidate not in added_names:
                 added_names.append(candidate)
-            existing.add(safe_name)
+            existing.add(candidate)
     if not additions:
         return added_names
     joiner = "" if not body.strip() else ("," if not body.rstrip().endswith(",") else "")
     event.text = event.text[:end] + joiner + ",".join(additions) + event.text[end:]
-    log("模板 color_table 已补充演唱者配色：" + "、".join(added_names))
+    log("模板 color_table 已按需注入演唱者配色：" + "、".join(added_names))
     return added_names
+
+
+def _remove_lua_stmt(text: str, marker_re: re.Pattern[str]) -> str:
+    """从 code once / code syl 行中移除匹配的 remember(...) 或赋值语句。"""
+    m = marker_re.search(text)
+    if not m:
+        return text
+    start = m.start()
+    i = m.end()
+    depth = 1
+    in_str = False
+    while i < len(text) and depth > 0:
+        ch = text[i]
+        if ch == '"' and (i == 0 or text[i - 1] != "\\"):
+            in_str = not in_str
+        elif not in_str:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+        i += 1
+    while i < len(text) and text[i] in " \t;":
+        i += 1
+    return (text[:start] + text[i:]).strip()
+
+
+def _prune_unused_template_features(
+    doc: assfile.AssFile,
+    *,
+    has_intro: bool,
+    has_trans: bool,
+    has_progress: bool,
+    has_sweep: bool = True,
+    used_styles: set[str],
+) -> None:
+    """现场裁剪未启用的特效模块（模板行、辅助函数与分组判断）与未用到的样式。"""
+    kept_events: list[assfile.Event] = []
+    for ev in doc.events:
+        if ev.comment:
+            eff = ev.effect.lower()
+            if "template" in eff:
+                if not has_intro and "fxgroup intro" in eff:
+                    continue
+                if not has_trans and "fxgroup trans" in eff:
+                    continue
+                if not has_progress and "fxgroup progress" in eff:
+                    continue
+                if not has_sweep and ev.name in ("sweep", "sweep_furigana"):
+                    continue
+            elif "code once" in eff:
+                if not has_sweep and "function sweep_char(" in ev.text:
+                    continue
+                if not has_intro and "function wipe_tag(" in ev.text:
+                    continue
+                if not has_progress and "function prog_tag(" in ev.text:
+                    continue
+                if not has_intro:
+                    ev.text = _remove_lua_stmt(ev.text, re.compile(r'remember\("intro_slices"\s*,'))
+                if not has_trans:
+                    ev.text = _remove_lua_stmt(ev.text, re.compile(r'remember\("trans_style_table"\s*,'))
+            elif "code syl" in eff:
+                if not has_intro:
+                    ev.text = re.sub(r'\s*fxgroup\.intro\s*=[^;]*;?', '', ev.text).strip()
+                if not has_progress:
+                    ev.text = re.sub(r'\s*fxgroup\.progress\s*=[^;]*;?', '', ev.text).strip()
+                    ev.text = re.sub(r'\s*and\s+not\s+fxgroup\.progress', '', ev.text)
+                    ev.text = re.sub(r'not\s+fxgroup\.progress\s+and\s*', '', ev.text)
+                if not has_trans:
+                    ev.text = _remove_lua_stmt(ev.text, re.compile(r'fxgroup\.trans\s*=\s*\('))
+                    ev.text = re.sub(r'\s*fxgroup\.trans\s*=[^;]*;?', '', ev.text).strip()
+                    ev.text = re.sub(r'\s*and\s+not\s+fxgroup\.trans', '', ev.text)
+                    ev.text = re.sub(r'not\s+fxgroup\.trans\s+and\s*', '', ev.text)
+        kept_events.append(ev)
+    doc.events = kept_events
+
+    keep_names = {"Default"} | {str(s).strip() for s in used_styles if str(s).strip()}
+    doc.styles = [st for st in doc.styles if st.name in keep_names]
+
+
+def import_ass_pack(path: str | Path) -> dict:
+    """导入外部 .ass 模板时拆解入库：演唱者 -> singers.json，样式 -> style_libraries，纯净模板 -> data/templates/。"""
+    src = Path(path)
+    if not src.is_file():
+        raise TemplateError(f"模板文件不存在：{src}")
+    _merged_singers, s_stats = singers.import_from_ass(src)
+    doc = assfile.load(src)
+    existing_styles = style_lib.load_library(style_lib.DEFAULT_NAME)
+    known_names = {str(s.get("Name") or "").strip() for s in existing_styles}
+    styles_added = 0
+    for st in doc.styles:
+        if st.name and st.name not in known_names:
+            existing_styles.append(dict(st.values))
+            known_names.add(st.name)
+            styles_added += 1
+    if styles_added:
+        style_lib.save_library(style_lib.DEFAULT_NAME, existing_styles)
+
+    # 剥离模板里的硬编码 color_table，保存纯净模板到用户模板目录
+    for ev in doc.events:
+        if ev.comment and "color_table" in ev.text:
+            span = _color_table_span(ev.text)
+            if span:
+                ev.text = ev.text[:span[0]] + ev.text[span[1]:]
+    dest_dir = storage.DATA / "templates"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / src.name
+    assfile.save(doc, dest)
+    return {
+        "template_path": str(dest),
+        "singers_added": int(s_stats.get("added", 0)),
+        "styles_added": styles_added,
+    }
 
 
 def _style_sidecar(project: dict | None) -> Path | None:
@@ -1401,10 +1618,6 @@ def _merge(project: dict, params: dict, log) -> tuple[assfile.AssFile, dict]:
         log("使用 ASS 模板自带的演唱者色与样式，跳过工程主题覆盖")
     else:
         theme = _apply_project_theme(doc, project, log)
-    # 即使模板有自己的 color_table，也要补齐工程演唱者的名字/别名：
-    # ⑤ 标注里的 actor 是工程名（如「天音かなた」），1.ASS 表里可能只写了
-    # 别名（「天音彼方」）；缺 key 会让多人渐变退化成默认色或单人色。
-    singer_colors = _apply_singer_colors(doc, project, log)
     # 样式管理器保存的“当前脚本”样式优先，再做字体归一，
     # 保证 Aegisub 测量与 libass 渲染使用同一个真实字体。
     project_style_changes = apply_project_styles(doc, project, log)
@@ -1464,7 +1677,22 @@ def _merge(project: dict, params: dict, log) -> tuple[assfile.AssFile, dict]:
     else:
         _ensure_bound_styles(doc, used_main_styles, set(), log)
     _check_required_styles(doc, used_main_styles)
-    _ensure_template_style_hooks(doc, used_main_styles, used_trans_styles, log)
+    used_kara_styles = used_main_styles | {ev.style for ev in overlay_events if ev.style}
+    _ensure_template_style_hooks(doc, used_kara_styles, used_trans_styles, log, replace=True)
+    used_actors = _collect_used_actors(dialogues)
+    singer_colors = _apply_singer_colors(doc, project, log, used_actors=used_actors)
+    all_used_styles = (
+        {"Default"} | used_kara_styles | used_trans_styles
+        | {ev.style for ev in dialogues if ev.style}
+    )
+    _prune_unused_template_features(
+        doc,
+        has_intro=bool(intros),
+        has_trans=bool(trans_events) or bool(params.get("_keep_trans_templates")),
+        has_progress=any(ev.style == "进度" for ev in dialogues),
+        has_sweep=bool(params.get("sweep", True)),
+        used_styles=all_used_styles,
+    )
     extra_trans_all = all_translation_styles(project) | used_trans_styles
     font_changes = _normalize_fonts(doc, log)
     translation_metrics = _normalize_translation_metrics(doc, log, extra_trans_all)
