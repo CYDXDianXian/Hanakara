@@ -21,6 +21,8 @@ from .widgets import Card, Segmented, button
 _BUILTIN_ORDER = ("主词", "和声", "对唱")
 _DEFAULT_LABEL = "其它自定义页（默认）"
 _NONE_TRANS = "（无）"
+_MODE_BADGE_SINGLE = "单行"
+_MODE_BADGE_DUAL = "双号交错"
 
 
 def _collect_style_names(extra: list[str] | None = None) -> list[str]:
@@ -449,26 +451,6 @@ class SettingsDialog(dialogs.MiuixDialog):
         for key in ordered_keys:
             self._append_group_card(key, rules[key])
 
-    def _format_group_summary(self, rule: dict) -> str:
-        by_name = {str(s.get("Name") or "").strip(): s for s in self.library}
-        styles = list(rule.get("styles") or ["K1", "K2"])
-        no_trans = list(rule.get("no_trans_styles") or [])
-        trans = [settings.derive_translation_style(s) for s in styles]
-        is_single = rule.get("mode") == "single"
-
-        def _fmt_sizes(names: list[str]) -> str:
-            pts = [str(by_name[n].get("Fontsize") or "?") + "pt" for n in names if n in by_name]
-            suffix = f"（{pts[0]}）" if pts else ""
-            return " / ".join(names) + suffix
-
-        parts = [f"有翻译：{_fmt_sizes(styles[:1 if is_single else 2])}"]
-        parts.append(f"译：{' / '.join(trans[:1 if is_single else 2])}")
-        if no_trans:
-            parts.append(f"无翻译：{_fmt_sizes(no_trans[:1 if is_single else 2])}")
-        else:
-            parts.append("无翻译：沿用主样式")
-        return "   ·   ".join(parts)
-
     def _append_group_card(self, key: str, rule: dict) -> dict:
         is_default = key == "__default__"
         is_locked = key in ("主词", "__default__")
@@ -501,7 +483,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         top_row.addWidget(name_edit)
 
         is_single = rule.get("mode") == "single"
-        mode_badge = QLabel("单行" if is_single else "双行交错 1+3")
+        mode_badge = QLabel(_MODE_BADGE_SINGLE if is_single else _MODE_BADGE_DUAL)
         mode_badge.setStyleSheet(
             "background:#EEF4FF; color:#2B63D9; border-radius:7px;"
             " padding:3px 9px; font-size:11.5px; font-weight:600;")
@@ -529,15 +511,10 @@ class SettingsDialog(dialogs.MiuixDialog):
 
         vl.addLayout(top_row)
 
-        summary_lbl = QLabel(self._format_group_summary(rule))
-        summary_lbl.setWordWrap(True)
-        summary_lbl.setStyleSheet("color:#667085; font-size:12px; padding-left:2px;")
-        vl.addWidget(summary_lbl)
-
         rec = {
             "card": box, "rule_key": key, "name_edit": name_edit,
             "mode_badge": mode_badge, "chk_cd": chk_cd,
-            "summary_lbl": summary_lbl, "rule": copy.deepcopy(rule),
+            "rule": copy.deepcopy(rule),
         }
         self._rule_rows.append(rec)
         self.groups_lay.insertWidget(max(0, self.groups_lay.count() - 1), box)
@@ -547,11 +524,11 @@ class SettingsDialog(dialogs.MiuixDialog):
             btn_del.clicked.connect(lambda _=False, r=rec: self._remove_rule_row(r))
         return rec
 
-    def _refresh_group_summaries(self) -> None:
+    def _refresh_group_badges(self) -> None:
         for rec in self._rule_rows:
             rule = rec["rule"]
-            rec["mode_badge"].setText("单行" if rule.get("mode") == "single" else "双行交错 1+3")
-            rec["summary_lbl"].setText(self._format_group_summary(rule))
+            rec["mode_badge"].setText(
+                _MODE_BADGE_SINGLE if rule.get("mode") == "single" else _MODE_BADGE_DUAL)
 
     def _upsert_styles_into_library(self, styles_list: list[dict]) -> None:
         pos = {str(s.get("Name") or "").strip(): i for i, s in enumerate(self.library)}
@@ -604,7 +581,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         rule["styles"] = main_names
         rule["trans_styles"] = [settings.derive_translation_style(s) for s in main_names]
         rule["no_trans_styles"] = no_trans_names if no_trans_names else main_names
-        self._refresh_group_summaries()
+        self._refresh_group_badges()
 
     def _add_group_card_via_creator(self) -> None:
         from .style_creator import StyleCreatorDialog  # noqa: PLC0415
@@ -642,7 +619,7 @@ class SettingsDialog(dialogs.MiuixDialog):
                 if rec["rule_key"] == target or rec["name_edit"].text().strip() == target:
                     new_rule["countdown"] = bool(rec["chk_cd"].isChecked())
                     rec["rule"] = new_rule
-                    self._refresh_group_summaries()
+                    self._refresh_group_badges()
                     return
         existing_keys = {rec["name_edit"].text().strip() for rec in self._rule_rows}
         idx = 1
@@ -669,7 +646,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         self._populate_bindings_cards(copy.deepcopy(settings.DEFAULT_TRACK_BINDINGS))
 
     def _refresh_rule_combo_options(self) -> None:
-        self._refresh_group_summaries()
+        self._refresh_group_badges()
 
     # -------------------------------------------------------- Page 1: 模板参数
     def _build_params_page(self) -> QWidget:
@@ -1273,14 +1250,14 @@ class SettingsDialog(dialogs.MiuixDialog):
     def _load_library(self, name: str) -> None:
         self.library_name = name
         self.library = style_lib.load_library(name)
-        self._refresh_group_summaries()
+        self._refresh_group_badges()
         self._refresh_functional_styles_page()
 
     def _save_library(self) -> None:
         if self.library_name:
             style_lib.save_library(self.library_name, self.library)
             self.styles_changed = True
-            self._refresh_group_summaries()
+            self._refresh_group_badges()
             self._refresh_functional_styles_page()
 
     def _new_library(self) -> None:

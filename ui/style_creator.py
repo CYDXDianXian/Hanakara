@@ -42,10 +42,10 @@ _PREVIEW_FPS = 12
 _SWEEP_TARGET_MS = 2000   # 整行均 k 滚完的目标时长
 _PREVIEW_TAIL_MS = 200    # 与真实交错一致的行尾 \k20（渐出用）
 
-DEFAULT_TEST_MAIN_1 = "{歌詞|かし}テスト{Dream|ドリーム}の{世界|せかい}へ2026{年|ねん}の{光|ひかり}"
-DEFAULT_TEST_MAIN_2 = "{字幕|じまく}プレビュー{Star|スター}と{未来|みらい}の123{番目|ばんめ}"
-DEFAULT_TEST_TRANS_1 = "第一行完整测试翻译文本 Sample Text 2026 用于检查边距与排版效果"
-DEFAULT_TEST_TRANS_2 = "第二行完整测试翻译文本 Preview Line 123 用于检查对齐与行距效果"
+DEFAULT_TEST_MAIN_1 = "{君|きみ}の{声|こえ}が{聞|き}こえる"
+DEFAULT_TEST_MAIN_2 = "{明日|あした}へ{歌|うた}を{届|とど}けよう"
+DEFAULT_TEST_TRANS_1 = "听见你的声音"
+DEFAULT_TEST_TRANS_2 = "把歌声送到明天"
 
 _FURI_GROUP_RE = re.compile(r"\{([^{}|]+)\|([^{}|]+)\}")
 
