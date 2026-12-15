@@ -124,7 +124,9 @@ class SettingsDialog(dialogs.MiuixDialog):
     """全局设置：左侧导航栏切换轨道绑定、模板默认参数、全局样式库管理。"""
 
     def __init__(self, parent=None, initial_tab: str = "general",
-                 available_styles: list[str] | None = None):
+                 available_styles: list[str] | None = None,
+                 template_path: str | Path | None = None,
+                 translation_speed: int = 3):
         super().__init__(
             parent,
             title="设置",
@@ -137,6 +139,8 @@ class SettingsDialog(dialogs.MiuixDialog):
         self.saved = False
         self.styles_changed = False
         self._extra_styles = list(available_styles or [])
+        self._preview_template_path = str(template_path) if template_path else ""
+        self._preview_translation_speed = max(1, min(50, int(translation_speed or 3)))
         self._style_names = _collect_style_names(self._extra_styles)
         self._rule_rows: list[dict] = []
         self.library_name = ""
@@ -574,6 +578,8 @@ class SettingsDialog(dialogs.MiuixDialog):
             existing_names=set(by_name.keys()),
             base_main=by_name.get("K1"),
             base_trans=by_name.get("K1翻译"),
+            template_path=self._preview_template_path or None,
+            translation_speed=self._preview_translation_speed,
             edit_group={
                 "track_name": track_label,
                 "mode": rule.get("mode", "dual"),
@@ -608,6 +614,8 @@ class SettingsDialog(dialogs.MiuixDialog):
             existing_names=set(by_name.keys()),
             base_main=by_name.get("K1"),
             base_trans=by_name.get("K1翻译"),
+            template_path=self._preview_template_path or None,
+            translation_speed=self._preview_translation_speed,
             parent=self,
         )
         if not dlg.exec():

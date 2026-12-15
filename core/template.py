@@ -594,6 +594,12 @@ def _translation_k_cs(speed) -> int:
     return max(1, min(50, value))
 
 
+def translation_speed(project: dict | None = None) -> int:
+    """工程翻译设置的逐字 \\k（即「渐变速度」），范围 1–50，默认 3。"""
+    cfg = ((project or {}).get("translation") or {})
+    return _translation_k_cs(cfg.get("speed", 3))
+
+
 def _translation_style(row: dict) -> str:
     if "trans_style" in row:
         return str(row.get("trans_style") or "").strip()

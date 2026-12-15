@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from core import pipeline, projects, singers, storage
+from core import pipeline, projects, singers, storage, template as template_core, template_library
 from core.jobs import Job
 from core.sample import build_sample
 from ui import dialogs, theme
@@ -861,7 +861,11 @@ class MainWindow(QWidget):
     def _open_settings(self, initial_tab: str = "general") -> None:
         from ui.settings_dialog import SettingsDialog  # noqa: PLC0415
 
-        dlg = SettingsDialog(self, initial_tab=initial_tab)
+        dlg = SettingsDialog(
+            self, initial_tab=initial_tab,
+            template_path=str(template_library.active_path(self.project)),
+            translation_speed=template_core.translation_speed(self.project),
+        )
         if dlg.exec():
             self.edit_page.on_settings_updated()
             self.reading_page.on_settings_updated()

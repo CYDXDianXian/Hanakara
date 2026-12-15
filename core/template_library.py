@@ -114,6 +114,18 @@ def default_template() -> dict:
     return builtin_entry()
 
 
+def active_path(project: dict | None = None) -> Path:
+    """当前应使用的模板：工程已选模板优先，其次模板库默认，最后内置模板。"""
+    saved = ((project or {}).get("template") or {}).get("path")
+    if saved:
+        path = Path(str(saved))
+        if path.is_file():
+            return path
+    entry = default_template()
+    path = Path(str(entry.get("path") or builtin_path()))
+    return path if path.is_file() else builtin_path()
+
+
 def find(entry_id: str) -> dict | None:
     wanted = str(entry_id or "")
     if wanted == BUILTIN_ID:

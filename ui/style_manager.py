@@ -457,6 +457,8 @@ class StyleManagerDialog(dialogs.MiuixDialog):
             existing_names=existing,
             base_main=base_main,
             base_trans=base_trans,
+            template_path=self.source_path,
+            translation_speed=template_core.translation_speed(self.project),
             parent=self,
         )
         if not dlg.exec():
@@ -541,7 +543,9 @@ class StyleManagerDialog(dialogs.MiuixDialog):
 
         dlg = SettingsDialog(
             self, initial_tab="bindings",
-            available_styles=[st.name for st in self.doc.styles])
+            available_styles=[st.name for st in self.doc.styles],
+            template_path=self.source_path,
+            translation_speed=template_core.translation_speed(self.project))
         dlg.exec()
         if dlg.saved or dlg.styles_changed:
             self.bindings_changed = True

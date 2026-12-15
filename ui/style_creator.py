@@ -1,6 +1,7 @@
-"""直观可视化新建歌词样式弹窗：共用基础 + 套组分页 + 联动 aegisub-cli 实时渲染预览。"""
+"""直观可视化新建歌词样式弹窗：共用基础 + 套组分页 + 右下可编辑测试文本 + K1/K2 交错与翻译渐变预览。"""
 from __future__ import annotations
 
+import math
 import os
 import re
 import subprocess
@@ -14,7 +15,10 @@ from PySide6.QtWidgets import (
     QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from core import assfile, preview as preview_core, styles as style_lib, template as template_core
+from core import (
+    assfile, preview as preview_core, styles as style_lib,
+    template as template_core, template_library, timing as timing_core,
+)
 from . import dialogs
 from .miuix import MiuixCheckBox, MiuixComboBox, MiuixSpinBox
 from .widgets import Card, Segmented, button
@@ -28,36 +32,255 @@ _ALIGN_ROWS = (
     (1, "1 左下"), (2, "2 中下"), (3, "3 右下"),
 )
 
+# 预览动画参数：按 1920×1080 设计稿等比缩小的逐音滚动画面
+_PREVIEW_W = 640
+_PREVIEW_H = 360
+_PREVIEW_FPS = 12
+_SWEEP_TARGET_MS = 2000   # 整行均 k 滚完的目标时长
+_PREVIEW_TAIL_MS = 200    # 与真实交错一致的行尾 \k20（渐出用）
+
+DEFAULT_TEST_MAIN_1 = "{歌詞|かし}テスト{Dream|ドリーム}の{世界|せかい}へ2026{年|ねん}の{光|ひかり}"
+DEFAULT_TEST_MAIN_2 = "{字幕|じまく}プレビュー{Star|スター}と{未来|みらい}の123{番目|ばんめ}"
+DEFAULT_TEST_TRANS_1 = "第一行完整测试翻译文本 Sample Text 2026 用于检查边距与排版效果"
+DEFAULT_TEST_TRANS_2 = "第二行完整测试翻译文本 Preview Line 123 用于检查对齐与行距效果"
+
+_FURI_GROUP_RE = re.compile(r"\{([^{}|]+)\|([^{}|]+)\}")
+
+
+def _is_kana(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        0x3041 <= code <= 0x309F
+        or 0x30A0 <= code <= 0x30FF
+        or 0x31F0 <= code <= 0x31FF
+        or 0xFF66 <= code <= 0xFF9F
+    )
+
+
+def _sanitize_test_line(text: str, *, plain: bool = False) -> str:
+    """清理测试文本中的换行/制表符；plain 模式把花括号换成全角避免被当成 ASS 标签。"""
+    t = str(text or "").replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    t = t.strip()
+    if plain:
+        t = t.replace("{", "｛").replace("}", "｝")
+    return t[:200]
+
+
+def _parse_test_units(text: str) -> list[str]:
+    """把测试文本拆成均 k 单元。
+
+    - `{汉字|假名}` 或裸写 `汉字|假名` 作为一个单元（带振假名）
+    - 连续 ASCII 字母数字作为一个单元（如 2026）
+    - 其余字符逐字成单元；空格保留到下一个单元前，作为停顿间隙
+    """
+    src = _sanitize_test_line(text)
+    units: list[str] = []
+    pending = ""
+    i, n = 0, len(src)
+    while i < n:
+        ch = src[i]
+        if ch.isspace():
+            pending += " "
+            i += 1
+            continue
+        if ch == "{":
+            m = _FURI_GROUP_RE.match(src, i)
+            if m:
+                units.append(pending + m.group(1) + "|" + m.group(2))
+                pending = ""
+                i = m.end()
+                continue
+            i += 1
+            continue
+        if ch in "}|":
+            i += 1
+            continue
+        if not _is_kana(ch):
+            j = i
+            while (j < n and src[j] not in "{}|" and not src[j].isspace()
+                   and not _is_kana(src[j])):
+                j += 1
+            if j < n and src[j] == "|":
+                k = j + 1
+                while k < n and _is_kana(src[k]):
+                    k += 1
+                if k > j + 1:
+                    units.append(pending + src[i:k])
+                    pending = ""
+                    i = k
+                    continue
+        if ch.isascii() and ch.isalnum():
+            j = i
+            while j < n and src[j].isascii() and src[j].isalnum():
+                j += 1
+            units.append(pending + src[i:j])
+            pending = ""
+            i = j
+            continue
+        units.append(pending + ch)
+        pending = ""
+        i += 1
+    return units
+
+
+def _uniform_k(unit_counts: list[int]) -> int:
+    """给整行所有单元同一个 \\k 值，使高亮均匀滚过（单位：厘秒）。"""
+    top = max([c for c in unit_counts if c > 0] or [1])
+    k = int(round((_SWEEP_TARGET_MS / 10.0) / top))
+    return max(8, min(80, k))
+
+
+def _karaoke_text(units: list[str], k: int) -> str:
+    return "".join(f"{{\\k{k}}}{u}" for u in units)
+
+
+def _preview_line_text(units: list[str], k: int, fill_ms: int) -> str:
+    """均 k 主词文本；比最长行短时末尾补一个空 \\k，把扫字时长补到 fill_ms。"""
+    text = _karaoke_text(units, k)
+    gap = max(0, int(fill_ms) - len(units) * k * 10)
+    if gap >= 10:
+        text += f"{{\\k{gap // 10}}}"
+    return text
+
+
+def _build_preview_events(
+        units1: list[str], units2: list[str],
+        trans1: str, trans2: str,
+        main_styles: list[str], trans_styles: list[str],
+        *, single_mode: bool, k: int, speed: int,
+        with_trans: bool) -> dict:
+    """生成预览源事件（主词 + 翻译）与循环播放窗口。
+
+    双行：按真实交错的节奏合成 5 行（K1/K2 交替），播放窗口取 [2D, 4D]，
+    窗口内 K1 扫完接着 K2 扫，两行及翻译全程同屏。
+    翻译：与真实管线共用 _translation_source_from_rows，每字一个 {\\k速度}，
+    按指定模板的 trans 模板逐字淡入淡出（k 即渐变出入场速度）。
+    返回 events / window_start / window_end / doc_end（毫秒）。
+    """
+    dual = not single_mode and len(main_styles) >= 2
+    s1 = main_styles[0]
+    s2 = main_styles[1] if dual else s1
+    tr1 = trans_styles[0] if (with_trans and trans_styles) else ""
+    tr2 = (trans_styles[1] if len(trans_styles) >= 2 else tr1) if tr1 else ""
+    fill = max(600, len(units1) * k * 10,
+               (len(units2) * k * 10) if dual else 0)
+    events: list[assfile.Event] = []
+    if dual:
+        rows: list[dict] = []
+        for index in range(5):
+            first = index % 2 == 0
+            units = units1 if first else units2
+            rows.append({
+                "start": index * fill,
+                "end": (index + 1) * fill,
+                "text": _preview_line_text(units, k, fill),
+                "style": s1 if first else s2,
+                "trans_style": tr1 if first else tr2,
+                "translation": (trans1 if first else trans2) if with_trans else "",
+                "actor": "",
+                "translation_actors": [],
+                "effect": "karaoke",
+            })
+        converted, _intros = timing_core.interleave(
+            rows, [s1, s2], advance=0, extend=_PREVIEW_TAIL_MS,
+            sep=10 ** 9, countdown=False)
+        used = converted[1:]  # 第 0 行不在播放窗口内
+        for row in used:
+            events.append(assfile.Event(
+                layer=0, start=int(row["start"]), end=int(row["end"]),
+                style=str(row["style"]), name="预览", effect="karaoke",
+                text=str(row["text"]), comment=False))
+        if with_trans and tr1:
+            events.extend(template_core._translation_source_from_rows(used, speed))
+        window_start = 2 * fill
+        window_end = 4 * fill
+        return {"events": events, "window_start": window_start,
+                "window_end": window_end, "doc_end": window_end}
+
+    # 单行：一条主行事件 + 对应翻译；循环里让翻译的逐字淡出也完整走完
+    main_text = _preview_line_text(units1, k, fill) + f"{{\\k{_PREVIEW_TAIL_MS // 10}}}"
+    main_end = fill + _PREVIEW_TAIL_MS
+    events.append(assfile.Event(
+        layer=0, start=0, end=main_end, style=s1, name="预览",
+        effect="karaoke", text=main_text, comment=False))
+    row = {
+        "start": 0, "end": main_end, "text": main_text, "style": s1,
+        "trans_style": tr1, "translation": trans1 if with_trans else "",
+        "actor": "", "translation_actors": [], "effect": "karaoke",
+    }
+    exit_ms = 0
+    if with_trans and tr1 and str(trans1 or "").strip():
+        events.extend(template_core._translation_source_from_rows([row], speed))
+        exit_ms = (len(str(trans1).strip())
+                   * template_core._translation_k_cs(speed) * 10)
+    total = main_end + exit_ms
+    return {"events": events, "window_start": 0, "window_end": total,
+            "doc_end": total}
+
+
+_DETACHED_WORKERS: list["_RealPreviewWorker"] = []
+
+
+def _forget_worker(worker) -> None:
+    try:
+        _DETACHED_WORKERS.remove(worker)
+    except ValueError:
+        pass
+
 
 class _RealPreviewWorker(QThread):
-    """后台运行 aegisub-cli + ffmpeg，在 1920x1080 空白画布上渲染真实样式效果。"""
+    """后台运行 aegisub-cli + ffmpeg，渲染 K1/K2 交错与翻译渐变的真实样式预览帧。"""
 
-    rendered = Signal(int, QPixmap, str)  # seq, pixmap, status_msg
+    rendered = Signal(int, object, str)  # seq, list[QPixmap], status_msg
 
     def __init__(self, seq: int, styles: list[dict], *,
-                 preview_with_trans: bool, single_mode: bool, parent=None):
+                 preview_with_trans: bool, single_mode: bool,
+                 test_texts: dict | None = None,
+                 template_path: str | Path | None = None,
+                 translation_speed: int = 3, parent=None):
         super().__init__(parent)
         self.seq = int(seq)
         self.styles = [dict(s) for s in styles]
         self.preview_with_trans = bool(preview_with_trans)
         self.single_mode = bool(single_mode)
+        self.test_texts = dict(test_texts or {})
+        self.template_path = str(template_path) if template_path else ""
+        self.translation_speed = int(translation_speed or 3)
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
 
     def run(self) -> None:
+        if self._cancelled:
+            return
         info = template_core.toolchain_info()
         ff = preview_core.ffmpeg_path()
         if not info.get("ok") or not ff:
-            self.rendered.emit(self.seq, QPixmap(), "未检测到 aegisub-cli / ffmpeg，已显示排版示意图")
+            self.rendered.emit(self.seq, [], "未检测到 aegisub-cli / ffmpeg，已显示排版示意图")
             return
         cli = Path(info["cli"])
         lua = Path(info["automation"]) / "autoload" / "kara-templater.lua"
         if not cli.is_file() or not lua.is_file():
-            self.rendered.emit(self.seq, QPixmap(), "缺少 kara-templater.lua，已显示排版示意图")
+            self.rendered.emit(self.seq, [], "缺少 kara-templater.lua，已显示排版示意图")
             return
 
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 tmp_dir = Path(tmp)
-                doc = assfile.load(template_core.builtin_template())
+                template_file = (
+                    Path(self.template_path) if self.template_path
+                    else Path(str(template_library.default_template().get("path") or ""))
+                )
+                warnings: list[str] = []
+                if not template_file.is_file():
+                    template_file = template_core.builtin_template()
+                    warnings.append("指定模板不存在，改用内置模板")
+                try:
+                    doc = assfile.load(template_file)
+                except Exception as exc:  # noqa: BLE001
+                    doc = assfile.load(template_core.builtin_template())
+                    warnings.append(f"指定模板读取失败，改用内置模板：{exc}")
                 doc.info["PlayResX"] = "1920"
                 doc.info["PlayResY"] = "1080"
 
@@ -93,22 +316,16 @@ class _RealPreviewWorker(QThread):
                         main_names.append(name)
 
                 if not main_names:
-                    self.rendered.emit(self.seq, QPixmap(), "无可用预览样式")
+                    self.rendered.emit(self.seq, [], "无可用预览样式")
                     return
 
                 template_core._ensure_template_style_hooks(
                     doc, set(main_names), set(trans_names), None, replace=True)
-                for ev in doc.events:
-                    if ev.comment and "color_table" in ev.text:
-                        span = template_core._color_table_span(ev.text)
-                        if span:
-                            ev.text = (
-                                ev.text[:span[0]]
-                                + '["预览"]="&H6D41DD&"'
-                                + ev.text[span[1]:]
-                            )
-                        break
-
+                if trans_names:
+                    # 与真实渲染一致：翻译样式 Spacing=0 / ScaleX=100 / Encoding=1，
+                    # 保证 aegisub-cli 测量与 libass 实际字宽一致。
+                    template_core._normalize_translation_metrics(
+                        doc, None, set(trans_names))
                 template_core._prune_unused_template_features(
                     doc,
                     has_intro=False,
@@ -121,87 +338,128 @@ class _RealPreviewWorker(QThread):
                     ev for ev in doc.events
                     if ev.comment and ev.name != "line_scroll"
                 ]
-                for ev in doc.events:
-                    if ev.comment and "template" in ev.effect.lower():
-                        ev.text = re.sub(r"\\fad\([^)]*\)", "", ev.text)
+                if (self.preview_with_trans and trans_names
+                        and not any(ev.comment and "fxgroup trans" in ev.effect
+                                    for ev in doc.events)):
+                    warnings.append("当前模板没有翻译模板，翻译不会显示")
 
-                s1 = main_names[0]
-                s2 = main_names[1] if len(main_names) >= 2 else main_names[0]
-                # 第 1 行呈 overlay 已唱高亮态（\k1），第 2 行呈 base 未唱底色态（\k400）
-                doc.events.append(assfile.Event(
-                    layer=0, start=0, end=6000, style=s1, name="预览", effect="karaoke",
-                    text=(
-                        r"{\k1}歌詞|かし{\k1}テスト{\k1}Dream|ドリーム{\k1}の"
-                        r"{\k1}世界|せかい{\k1}へ{\k1}2026{\k1}年|ねん{\k1}の{\k1}光|ひかり"
-                    ),
-                    comment=False,
-                ))
-                if not self.single_mode and len(main_names) >= 2:
-                    doc.events.append(assfile.Event(
-                        layer=0, start=0, end=6000, style=s2, name="预览", effect="karaoke",
-                        text=(
-                            r"{\k400}字幕|じまく{\k400}プレビュー{\k400}Star|スター{\k400}と"
-                            r"{\k400}未来|みらい{\k400}の{\k400}123{\k400}番目|ばんめ"
-                        ),
-                        comment=False,
-                    ))
-                if self.preview_with_trans and trans_names:
-                    t1 = trans_names[0]
-                    t2 = trans_names[1] if len(trans_names) >= 2 else trans_names[0]
-                    doc.events.append(assfile.Event(
-                        layer=0, start=0, end=6000, style=t1, name="预览", effect="karaoke",
-                        text="第一行完整测试翻译文本 Sample Text 2026 用于检查边距与排版效果",
-                        comment=False,
-                    ))
-                    if not self.single_mode and len(trans_names) >= 2:
-                        doc.events.append(assfile.Event(
-                            layer=0, start=0, end=6000, style=t2, name="预览", effect="karaoke",
-                            text="第二行完整测试翻译文本 Preview Line 123 用于检查对齐与行距效果",
-                            comment=False,
-                        ))
+                # 测试文本 → 主词均 k 单元 + 翻译纯文本（为空时回退默认示例）
+                texts = self.test_texts
+                m1 = _sanitize_test_line(texts.get("main1", ""))
+                m2 = _sanitize_test_line(texts.get("main2", ""))
+                t1 = _sanitize_test_line(texts.get("trans1", ""), plain=True)
+                t2 = _sanitize_test_line(texts.get("trans2", ""), plain=True)
+                units1 = _parse_test_units(m1)
+                if not units1:
+                    units1 = _parse_test_units(DEFAULT_TEST_MAIN_1)
+                units2 = [] if self.single_mode else _parse_test_units(m2)
+                if not self.single_mode and not units2:
+                    units2 = _parse_test_units(DEFAULT_TEST_MAIN_2)
+                if self.preview_with_trans:
+                    if not t1:
+                        t1 = _sanitize_test_line(DEFAULT_TEST_TRANS_1, plain=True)
+                    if not self.single_mode and not t2:
+                        t2 = _sanitize_test_line(DEFAULT_TEST_TRANS_2, plain=True)
+                counts = [len(u) for u in (units1, units2) if u]
+                k = _uniform_k(counts)
+                dual = (not self.single_mode) and len(main_names) >= 2
+                with_trans = self.preview_with_trans and bool(trans_names)
+                built = _build_preview_events(
+                    units1, units2, t1, t2,
+                    main_names, trans_names,
+                    single_mode=not dual, k=k,
+                    speed=self.translation_speed, with_trans=with_trans)
+                doc.events.extend(built["events"])
+                window_start = int(built["window_start"])
+                window_end = int(built["window_end"])
 
                 src_ass = tmp_dir / "src.ass"
                 out_ass = tmp_dir / "out.ass"
-                out_png = tmp_dir / "preview.png"
+                frames_dir = tmp_dir / "frames"
+                frames_dir.mkdir()
                 assfile.save(doc, src_ass)
 
                 res_cli = subprocess.run(
                     [str(cli), "--loglevel", "1", "--automation", str(lua),
                      str(src_ass), str(out_ass), template_core.TEMPLATE_MACRO],
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    creationflags=_CREATE_NO_WINDOW, timeout=20,
+                    creationflags=_CREATE_NO_WINDOW, timeout=40,
                 )
+                if self._cancelled:
+                    return
                 if res_cli.returncode != 0 or not out_ass.is_file():
-                    self.rendered.emit(self.seq, QPixmap(), "aegisub-cli 渲染失败，显示排版示意图")
+                    self.rendered.emit(self.seq, [], "aegisub-cli 渲染失败，显示排版示意图")
                     return
 
+                fps = _PREVIEW_FPS
+                frame_ms = 1000.0 / fps
+                doc_end = int(built.get("doc_end", window_end))
+                if dual and window_end > window_start:
+                    start_frame = int(math.ceil(window_start / frame_ms - 1e-9))
+                    n_frames = max(2, int(round((window_end - window_start) / frame_ms)))
+                    trim_start = start_frame / fps
+                    trim_end = (start_frame + n_frames) / fps
+                    input_s = trim_end + 0.15
+                    vf = (
+                        "subtitles=out.ass:original_size=1920x1080,"
+                        f"trim=start={trim_start:.6f}:end={trim_end:.6f},"
+                        "setpts=PTS-STARTPTS")
+                else:
+                    total_ms = max(1200, window_end, doc_end)
+                    n_frames = max(2, int(round(total_ms * fps / 1000.0)))
+                    input_s = n_frames / fps + 0.15
+                    vf = "subtitles=out.ass:original_size=1920x1080"
                 res_ff = subprocess.run(
-                    [ff, "-y", "-f", "lavfi", "-i", "color=c=#181C24:s=1920x1080:d=0.8",
-                     "-vf", "subtitles=out.ass:original_size=1920x1080",
-                     "-ss", "0.50", "-frames:v", "1", "preview.png"],
+                    [ff, "-y", "-v", "error", "-f", "lavfi", "-i",
+                     f"color=c=#181C24:s={_PREVIEW_W}x{_PREVIEW_H}:r={fps}:d={input_s:.3f}",
+                     "-vf", vf,
+                     # trim 后不加 passthrough 会被默认 25fps 补帧，49 帧只能播到半段内容
+                     "-fps_mode", "passthrough",
+                     "-frames:v", str(n_frames), "frames/f_%04d.png"],
                     cwd=str(tmp_dir), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    creationflags=_CREATE_NO_WINDOW, timeout=20,
+                    creationflags=_CREATE_NO_WINDOW, timeout=90,
                 )
-                if res_ff.returncode != 0 or not out_png.is_file():
-                    self.rendered.emit(self.seq, QPixmap(), "ffmpeg 渲染失败，显示排版示意图")
+                if self._cancelled:
+                    return
+                if res_ff.returncode != 0:
+                    self.rendered.emit(self.seq, [], "ffmpeg 渲染失败，显示排版示意图")
                     return
 
-                pix = QPixmap(str(out_png))
-                if pix.isNull():
-                    self.rendered.emit(self.seq, QPixmap(), "预览图加载失败")
+                frames: list[QPixmap] = []
+                for frame_path in sorted(frames_dir.glob("f_*.png")):
+                    pix = QPixmap(str(frame_path))
+                    if not pix.isNull():
+                        frames.append(pix)
+                if not frames:
+                    self.rendered.emit(self.seq, [], "预览帧加载失败")
                     return
-                self.rendered.emit(self.seq, pix, "aegisub-cli 实时渲染 (1920 × 1080)")
+                if dual:
+                    mode_text = ("K1/K2 交错 + 翻译逐字 k 渐变" if with_trans
+                                 else "K1/K2 交错逐音滚动")
+                else:
+                    mode_text = ("均 k 逐音滚动 + 翻译逐字 k 渐变" if with_trans
+                                 else "均 k 逐音滚动")
+                status = (f"aegisub-cli 实时渲染 · {mode_text}"
+                          f"（{len(frames)} 帧循环）")
+                if warnings:
+                    status += "；" + "；".join(dict.fromkeys(warnings))
+                self.rendered.emit(self.seq, frames, status)
         except Exception as exc:  # noqa: BLE001
-            self.rendered.emit(self.seq, QPixmap(), f"实时预览异常：{exc}")
+            self.rendered.emit(self.seq, [], f"实时预览异常：{exc}")
 
 
 class _LayoutPreviewCanvas(QWidget):
-    """16:9 实时预览画布：优先展示 aegisub-cli + ffmpeg 渲染图，兜底显示排版示意图。"""
+    """16:9 实时预览画布：循环播放逐音滚动帧；失败时兜底显示排版示意图。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._styles: list[dict] = []
         self._pixmap: QPixmap = QPixmap()
+        self._frames: list[QPixmap] = []
+        self._frame_index = 0
+        self._fps = _PREVIEW_FPS
+        self._anim_timer = QTimer(self)
+        self._anim_timer.timeout.connect(self._advance_frame)
         self.setMinimumSize(400, 240)
         self.setFixedHeight(260)
 
@@ -210,8 +468,52 @@ class _LayoutPreviewCanvas(QWidget):
         self.update()
 
     def set_rendered_pixmap(self, pixmap: QPixmap) -> None:
+        """静态单帧（兼容旧调用 / 兜底）。"""
+        self._anim_timer.stop()
+        self._frames = []
         self._pixmap = pixmap
         self.update()
+
+    def set_frames(self, frames: list[QPixmap], fps: int = _PREVIEW_FPS) -> None:
+        """设置逐音动画帧并循环播放。"""
+        self._frames = [f for f in (frames or []) if not f.isNull()]
+        self._pixmap = QPixmap()
+        self._frame_index = 0
+        self._fps = max(1, int(fps or _PREVIEW_FPS))
+        if self._frames:
+            self._anim_timer.setInterval(max(20, int(1000 / self._fps)))
+            if self.isVisible():
+                self._anim_timer.start()
+            self.update()
+        else:
+            self._anim_timer.stop()
+            self.update()
+
+    def clear_frames(self) -> None:
+        self._anim_timer.stop()
+        self._frames = []
+        self._frame_index = 0
+        self._pixmap = QPixmap()
+        self.update()
+
+    def stop_animation(self) -> None:
+        self._anim_timer.stop()
+
+    def _advance_frame(self) -> None:
+        if not self._frames:
+            self._anim_timer.stop()
+            return
+        self._frame_index = (self._frame_index + 1) % len(self._frames)
+        self.update()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._frames and not self._anim_timer.isActive():
+            self._anim_timer.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._anim_timer.stop()
+        super().hideEvent(event)
 
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
@@ -224,8 +526,13 @@ class _LayoutPreviewCanvas(QWidget):
         oy = (h - ch) / 2.0
         canvas = QRectF(ox, oy, cw, ch)
 
-        if not self._pixmap.isNull():
-            scaled = self._pixmap.scaled(
+        frame: QPixmap | None = None
+        if self._frames:
+            frame = self._frames[self._frame_index % len(self._frames)]
+        elif not self._pixmap.isNull():
+            frame = self._pixmap
+        if frame is not None:
+            scaled = frame.scaled(
                 int(cw), int(ch), Qt.KeepAspectRatio, Qt.SmoothTransformation)
             px = ox + (cw - scaled.width()) / 2.0
             py = oy + (ch - scaled.height()) / 2.0
@@ -292,28 +599,37 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
                  base_main: dict | None = None,
                  base_trans: dict | None = None,
                  edit_group: dict | None = None,
+                 template_path: str | Path | None = None,
+                 translation_speed: int = 3,
                  parent=None):
         track_label = str((edit_group or {}).get("track_name") or "").strip()
         dlg_title = f"编辑样式组 · {track_label}" if edit_group else "新建歌词样式"
         super().__init__(
             parent,
             title=dlg_title,
-            subtitle="左边切换套组调字号与离底高度，右边实时查看渲染效果",
+            subtitle="左侧调字号与离底，右下改测试文本，上方实时查看 K1/K2 交错逐音滚动 + 翻译逐字渐变",
             surface="root",
             resizable=True,
         )
-        self.resize(980, 650)
+        self.resize(1060, 760)
         self._existing = {str(n).strip() for n in (existing_names or set()) if str(n).strip()}
         self._edit_group = dict(edit_group) if edit_group else None
         self._base_main = dict(base_main) if base_main else None
         self._base_trans = dict(base_trans) if base_trans else None
+        self._template_path = (
+            str(template_path) if template_path
+            else str(template_library.default_template().get("path") or "")
+        )
+        self._translation_speed = max(1, min(50, int(translation_speed or 3)))
         self._result_styles: list[dict] = []
         self._single_align = 2
         self._preview_seq = 0
         self._worker: _RealPreviewWorker | None = None
+        self._preview_pending = False
+        self._render_key: tuple | None = None
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
-        self._preview_timer.setInterval(400)
+        self._preview_timer.setInterval(450)
         self._preview_timer.timeout.connect(self._run_real_preview)
 
         self.mode_seg = Segmented(["双行交错（两对）", "单个样式"], "双行交错（两对）")
@@ -512,7 +828,7 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         self.set_stack.addWidget(page_tr)
 
         left_col.addWidget(set_card, 1)
-        split.addLayout(left_col, 3)
+        split.addLayout(left_col, 5)
 
         # ---------------- 右侧：真实渲染预览 ----------------
         right_card = Card()
@@ -527,22 +843,65 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         preview_bar.addStretch(1)
         self.btn_refresh_preview = button("刷新预览", "Secondary")
         self.btn_refresh_preview.setFixedHeight(26)
-        self.btn_refresh_preview.clicked.connect(self._run_real_preview)
+        self.btn_refresh_preview.clicked.connect(lambda: self._run_real_preview(force=True))
         preview_bar.addWidget(self.btn_refresh_preview)
         right_card.v.addLayout(preview_bar)
 
         self.preview_canvas = _LayoutPreviewCanvas()
         right_card.v.addWidget(self.preview_canvas)
-        self.preview_status = QLabel("准备实时渲染…")
-        self.preview_status.setStyleSheet("color:#7E8594; font-size:11.5px;")
-        right_card.v.addWidget(self.preview_status)
 
-        self.margin_summary = QLabel("")
-        self.margin_summary.setWordWrap(True)
-        self.margin_summary.setStyleSheet("color:#667085; font-size:12px; line-height:1.5;")
-        right_card.v.addWidget(self.margin_summary)
+        # ---------------- 右下：测试文本（可编辑，驱动上方逐音预览） ----------------
+        test_head = QHBoxLayout()
+        test_head.setSpacing(8)
+        test_title = QLabel("测试文本（可编辑）")
+        test_title.setStyleSheet("color:#1E2430; font-size:13px; font-weight:600;")
+        test_head.addWidget(test_title)
+        test_head.addStretch(1)
+        self.btn_test_reset = button("恢复默认", "Ghost")
+        self.btn_test_reset.setFixedHeight(24)
+        self.btn_test_reset.clicked.connect(self._reset_test_texts)
+        test_head.addWidget(self.btn_test_reset)
+        right_card.v.addLayout(test_head)
+        self.test_hint = QLabel(
+            "用 {汉字|假名} 写振假名；空格保留为停顿；"
+            f"翻译逐字 k{self._translation_speed} = 渐变出入场速度，由所选模板渲染")
+        self.test_hint.setWordWrap(True)
+        self.test_hint.setStyleSheet("color:#8A909B; font-size:11px;")
+        right_card.v.addWidget(self.test_hint)
+
+        self.test_main1 = QLineEdit(DEFAULT_TEST_MAIN_1)
+        self.test_main2 = QLineEdit(DEFAULT_TEST_MAIN_2)
+        self.test_trans1 = QLineEdit(DEFAULT_TEST_TRANS_1)
+        self.test_trans2 = QLineEdit(DEFAULT_TEST_TRANS_2)
+        for w in (self.test_main1, self.test_main2, self.test_trans1, self.test_trans2):
+            w.setClearButtonEnabled(True)
+            w.setMinimumHeight(28)
+            w.setCursorPosition(0)  # 默认显示行首，方便确认测试文本开头
+        self.test_main1.setPlaceholderText("第 1 行原词（预览第 1 行）")
+        self.test_main2.setPlaceholderText("第 2 行原词（双行模式使用）")
+        self.test_trans1.setPlaceholderText("第 1 行翻译（翻译套组生效）")
+        self.test_trans2.setPlaceholderText("第 2 行翻译（双行 + 翻译套组）")
+        self.lbl_test_main1 = QLabel("原词 1")
+        self.lbl_test_main2 = QLabel("原词 2")
+        self.lbl_test_trans1 = QLabel("翻译 1")
+        self.lbl_test_trans2 = QLabel("翻译 2")
+        test_grid = QGridLayout()
+        test_grid.setContentsMargins(0, 0, 0, 0)
+        test_grid.setHorizontalSpacing(8)
+        test_grid.setVerticalSpacing(6)
+        test_grid.addWidget(self.lbl_test_main1, 0, 0)
+        test_grid.addWidget(self.test_main1, 0, 1)
+        test_grid.addWidget(self.lbl_test_main2, 1, 0)
+        test_grid.addWidget(self.test_main2, 1, 1)
+        test_grid.addWidget(self.lbl_test_trans1, 2, 0)
+        test_grid.addWidget(self.test_trans1, 2, 1)
+        test_grid.addWidget(self.lbl_test_trans2, 3, 0)
+        test_grid.addWidget(self.test_trans2, 3, 1)
+        test_grid.setColumnStretch(1, 1)
+        right_card.v.addLayout(test_grid)
+
         right_card.v.addStretch(1)
-        split.addWidget(right_card, 2)
+        split.addWidget(right_card, 4)
 
         self.body.addLayout(split, 1)
 
@@ -568,6 +927,8 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
                    self.mv1_spin, self.mv1_trans_spin,
                    self.mv2_spin, self.mv2_trans_spin):
             sp.valueChanged.connect(self._on_param_changed)
+        for w in (self.test_main1, self.test_main2, self.test_trans1, self.test_trans2):
+            w.textChanged.connect(self._on_param_changed)
         self.chk_with_trans.toggled.connect(self._on_trans_toggled)
 
         if self._edit_group is not None:
@@ -678,6 +1039,7 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         self.set_align_hint.setText(
             "位置锁定：左下 (1) · 右下 (3)" if is_pair else f"当前位置：{self._single_align}"
         )
+        self._sync_test_fields()
         self._on_trans_toggled(self.chk_with_trans.isChecked())
 
     def _on_trans_toggled(self, checked: bool) -> None:
@@ -688,10 +1050,12 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         else:
             self.set_seg.set_current("有翻译套组", emit=False)
             self.set_stack.setCurrentIndex(1)
+        self._sync_test_fields()
         self._on_param_changed()
 
     def _on_set_switched(self, value: str) -> None:
         self.set_stack.setCurrentIndex(1 if value == "有翻译套组" else 0)
+        self._sync_test_fields()
         self._on_param_changed()
 
     def _on_single_align_clicked(self, align_id: int) -> None:
@@ -727,55 +1091,133 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
             base_trans=self._base_trans,
         )
 
+    def _preview_title_text(self) -> str:
+        if self._preview_with_trans():
+            return "实时预览 · 有翻译套组 (1920 × 1080)"
+        return "实时预览 · 无翻译套组 (1920 × 1080)"
+
     def _on_param_changed(self, *_args) -> None:
         draft = self._build_draft_styles()
         preview_trans = self._preview_with_trans()
-        self.preview_title_lbl.setText(
-            "实时预览 · 有翻译套组 (1920 × 1080)"
-            if preview_trans else
-            "实时预览 · 无翻译套组 (1920 × 1080)"
-        )
+        self.preview_title_lbl.setText(self._preview_title_text())
+        self.preview_title_lbl.setToolTip("")
         if preview_trans:
             shown = [s for s in draft if not str(s.get("Name") or "").endswith("无翻译")]
         else:
             nt = [s for s in draft if str(s.get("Name") or "").endswith("无翻译")]
             shown = nt or draft
         self.preview_canvas.set_styles(shown)
-        lines = [
-            f"• {st['Name']}：{st['Fontsize']}pt · 位置{st['Alignment']} · "
-            f"L={st['MarginL']} R={st['MarginR']} 离底={st['MarginV']}"
-            for st in shown
-        ]
-        self.margin_summary.setText("\n".join(lines))
         self._preview_timer.start()
 
-    def _run_real_preview(self) -> None:
+    def _sync_test_fields(self) -> None:
+        """按模式 / 翻译开关显示对应的测试文本输入框。"""
+        is_pair = self._is_pair_mode()
+        show_trans = (self.chk_with_trans.isChecked()
+                      and self.set_seg.current() == "有翻译套组")
+        self.lbl_test_main2.setVisible(is_pair)
+        self.test_main2.setVisible(is_pair)
+        self.lbl_test_trans1.setVisible(show_trans)
+        self.test_trans1.setVisible(show_trans)
+        self.lbl_test_trans2.setVisible(show_trans and is_pair)
+        self.test_trans2.setVisible(show_trans and is_pair)
+
+    def _reset_test_texts(self) -> None:
+        self.test_main1.setText(DEFAULT_TEST_MAIN_1)
+        self.test_main2.setText(DEFAULT_TEST_MAIN_2)
+        self.test_trans1.setText(DEFAULT_TEST_TRANS_1)
+        self.test_trans2.setText(DEFAULT_TEST_TRANS_2)
+        self._on_param_changed()
+
+    def _preview_texts(self) -> dict:
+        return {
+            "main1": self.test_main1.text(),
+            "main2": self.test_main2.text(),
+            "trans1": self.test_trans1.text(),
+            "trans2": self.test_trans2.text(),
+        }
+
+    def _render_key_now(self, draft: list[dict]) -> tuple:
+        return (
+            not self._is_pair_mode(),
+            self._preview_with_trans(),
+            tuple(self._preview_texts().values()),
+            tuple((st.get("Name"), st.get("Fontname"), st.get("Fontsize"),
+                   st.get("Alignment"), st.get("MarginL"), st.get("MarginR"),
+                   st.get("MarginV")) for st in draft),
+        )
+
+    def _run_real_preview(self, force: bool = False) -> None:
+        """渲染逐音预览；同一时间只跑一个后台任务，期间的新改动排队等它完成。"""
+        self._preview_timer.stop()
+        if self._worker is not None and self._worker.isRunning():
+            self._preview_pending = True
+            return
+        draft = self._build_draft_styles()
+        key = self._render_key_now(draft)
+        if not force and key == self._render_key:
+            return
+        self._render_key = key
         self._preview_seq += 1
         seq = self._preview_seq
-        draft = self._build_draft_styles()
         preview_trans = self._preview_with_trans()
-        self.preview_status.setText("正在调用 aegisub-cli 实时渲染…")
+        self.preview_title_lbl.setText(self._preview_title_text() + " · 渲染中…")
+        self.preview_title_lbl.setToolTip("")
+        self.btn_refresh_preview.setEnabled(False)
+        self.btn_refresh_preview.setText("渲染中…")
         worker = _RealPreviewWorker(
             seq, draft,
             preview_with_trans=preview_trans,
             single_mode=not self._is_pair_mode(),
+            test_texts=self._preview_texts(),
+            template_path=self._template_path,
+            translation_speed=self._translation_speed,
             parent=self,
         )
         worker.rendered.connect(self._on_real_preview_done)
+        worker.finished.connect(worker.deleteLater)
         self._worker = worker
         worker.start()
 
-    def _on_real_preview_done(self, seq: int, pixmap: QPixmap, status: str) -> None:
+    def _on_real_preview_done(self, seq: int, frames: object, status: str) -> None:
         if seq != self._preview_seq:
             return
-        self.preview_status.setText(status)
-        if not pixmap.isNull():
-            self.preview_canvas.set_rendered_pixmap(pixmap)
+        self._worker = None
+        self.btn_refresh_preview.setEnabled(True)
+        self.btn_refresh_preview.setText("刷新预览")
+        self.preview_title_lbl.setText(self._preview_title_text())
+        self.preview_title_lbl.setToolTip(status)
+        frame_list = [f for f in (frames or [])
+                      if isinstance(f, QPixmap) and not f.isNull()]
+        if frame_list:
+            self.preview_canvas.set_frames(frame_list, _PREVIEW_FPS)
+        else:
+            self.preview_canvas.clear_frames()
+            self.preview_title_lbl.setText(self._preview_title_text() + " · 预览不可用")
+        if self._preview_pending:
+            self._preview_pending = False
+            self._run_real_preview()
 
     def _stop_preview_worker(self) -> None:
         self._preview_timer.stop()
-        if self._worker is not None and self._worker.isRunning():
-            self._worker.wait(1500)
+        self._preview_pending = False
+        self._preview_seq += 1  # 让仍在路上的旧预览结果失效
+        self.preview_canvas.stop_animation()
+        worker = self._worker
+        self._worker = None
+        if worker is None or not worker.isRunning():
+            return
+        worker.cancel()
+        if not worker.wait(2500):
+            # 极端情况下（ffmpeg 卡住）不再阻塞关闭，交给后台自行收尾
+            try:
+                worker.rendered.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+            worker.setParent(None)
+            _DETACHED_WORKERS.append(worker)
+            worker.finished.connect(lambda w=worker: _forget_worker(w))
+            if not worker.isRunning():
+                _forget_worker(worker)
 
     def _on_cancel(self) -> None:
         self._stop_preview_worker()
