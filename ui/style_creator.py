@@ -8,11 +8,14 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, QThread, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPen, QPixmap
+from PySide6.QtCore import QRectF, QSize, QThread, QTimer, Qt, Signal
+from PySide6.QtGui import (
+    QColor, QFont, QFontDatabase, QPainter, QPen, QPixmap, QTextCursor,
+    QTextOption,
+)
 from PySide6.QtWidgets import (
-    QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QPushButton, QStackedWidget, QVBoxLayout, QWidget,
+    QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
+    QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from core import (
@@ -592,6 +595,74 @@ class _LayoutPreviewCanvas(QWidget):
         p.end()
 
 
+class _TestTextEdit(QPlainTextEdit):
+    """自动换行、按内容增高的测试文本输入框。
+
+    长翻译/原词在窄栏里也能完整换行显示，并保留旧 QLineEdit 的
+    text()/setText() 调用习惯；回车不插换行，多行只由自动换行产生。
+    """
+
+    def __init__(self, text: str = "", placeholder: str = "", parent=None):
+        super().__init__(parent)
+        self.setObjectName("TestTextEdit")
+        self.setStyleSheet(
+            "QPlainTextEdit#TestTextEdit { background:#F5F6F8;"
+            " border:1px solid #F5F6F8; border-radius:12px;"
+            " padding:3px 10px; font-size:13px; color:#1E2430; }"
+            "QPlainTextEdit#TestTextEdit:focus { border:1px solid #D7E3FF;"
+            " background:#FFFFFF; }")
+        self.document().setDocumentMargin(0)
+        self.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        self.setTabChangesFocus(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setPlaceholderText(placeholder)
+        self._fit_queued = False
+        self.setPlainText(str(text or ""))
+        self._fit_height()
+        self.textChanged.connect(self._queue_fit)
+
+    # 兼容旧 QLineEdit 调用
+    def text(self) -> str:
+        return self.toPlainText()
+
+    def setText(self, text: str) -> None:
+        self.setPlainText(str(text or ""))
+        self.moveCursor(QTextCursor.Start)
+
+    def setCursorPosition(self, _pos: int = 0) -> None:
+        self.moveCursor(QTextCursor.Start)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(220, self.height() or 44)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(60, 36)
+
+    def _queue_fit(self) -> None:
+        if self._fit_queued:
+            return
+        self._fit_queued = True
+        QTimer.singleShot(0, self._fit_height)
+
+    def _fit_height(self) -> None:
+        self._fit_queued = False
+        line_h = max(14, self.fontMetrics().lineSpacing())
+        lines = min(4, max(2, self.document().lineCount()))
+        self.setFixedHeight(lines * line_h + 10)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._queue_fit()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            event.ignore()
+            return
+        super().keyPressEvent(event)
+
+
 class StyleCreatorDialog(dialogs.MiuixDialog):
     """最直观的新建歌词样式窗口：上方共用基础 + 下方按套组分页联动右侧实时预览。"""
 
@@ -869,18 +940,17 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         self.test_hint.setStyleSheet("color:#8A909B; font-size:11px;")
         right_card.v.addWidget(self.test_hint)
 
-        self.test_main1 = QLineEdit(DEFAULT_TEST_MAIN_1)
-        self.test_main2 = QLineEdit(DEFAULT_TEST_MAIN_2)
-        self.test_trans1 = QLineEdit(DEFAULT_TEST_TRANS_1)
-        self.test_trans2 = QLineEdit(DEFAULT_TEST_TRANS_2)
+        self.test_main1 = _TestTextEdit(
+            DEFAULT_TEST_MAIN_1, "第 1 行原词（预览第 1 行）")
+        self.test_main2 = _TestTextEdit(
+            DEFAULT_TEST_MAIN_2, "第 2 行原词（双行模式使用）")
+        self.test_trans1 = _TestTextEdit(
+            DEFAULT_TEST_TRANS_1, "第 1 行翻译（翻译套组生效）")
+        self.test_trans2 = _TestTextEdit(
+            DEFAULT_TEST_TRANS_2, "第 2 行翻译（双行 + 翻译套组）")
         for w in (self.test_main1, self.test_main2, self.test_trans1, self.test_trans2):
-            w.setClearButtonEnabled(True)
-            w.setMinimumHeight(28)
-            w.setCursorPosition(0)  # 默认显示行首，方便确认测试文本开头
-        self.test_main1.setPlaceholderText("第 1 行原词（预览第 1 行）")
-        self.test_main2.setPlaceholderText("第 2 行原词（双行模式使用）")
-        self.test_trans1.setPlaceholderText("第 1 行翻译（翻译套组生效）")
-        self.test_trans2.setPlaceholderText("第 2 行翻译（双行 + 翻译套组）")
+            w.setMinimumWidth(120)
+            w.moveCursor(QTextCursor.Start)  # 默认显示开头，确认测试文本完整可见
         self.lbl_test_main1 = QLabel("原词 1")
         self.lbl_test_main2 = QLabel("原词 2")
         self.lbl_test_trans1 = QLabel("翻译 1")
@@ -897,6 +967,21 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         test_grid.addWidget(self.test_trans1, 2, 1)
         test_grid.addWidget(self.lbl_test_trans2, 3, 0)
         test_grid.addWidget(self.test_trans2, 3, 1)
+        self._test_clear_buttons: list[QPushButton] = []
+        for row, edit in enumerate((self.test_main1, self.test_main2,
+                                    self.test_trans1, self.test_trans2)):
+            clear_btn = QPushButton("×")
+            clear_btn.setCursor(Qt.PointingHandCursor)
+            clear_btn.setFixedSize(22, 22)
+            clear_btn.setToolTip("清空这一项")
+            clear_btn.setStyleSheet(
+                "QPushButton { background:transparent; border:none;"
+                " color:#8A909B; font-size:15px; }"
+                "QPushButton:hover { color:#C93A3F; }")
+            clear_btn.clicked.connect(
+                lambda _checked=False, w=edit: self._clear_test_edit(w))
+            test_grid.addWidget(clear_btn, row, 2, Qt.AlignVCenter)
+            self._test_clear_buttons.append(clear_btn)
         test_grid.setColumnStretch(1, 1)
         right_card.v.addLayout(test_grid)
 
@@ -1120,12 +1205,22 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         self.test_trans1.setVisible(show_trans)
         self.lbl_test_trans2.setVisible(show_trans and is_pair)
         self.test_trans2.setVisible(show_trans and is_pair)
+        for edit, btn in zip(
+                (self.test_main1, self.test_main2,
+                 self.test_trans1, self.test_trans2),
+                self._test_clear_buttons):
+            btn.setVisible(not edit.isHidden())
 
     def _reset_test_texts(self) -> None:
         self.test_main1.setText(DEFAULT_TEST_MAIN_1)
         self.test_main2.setText(DEFAULT_TEST_MAIN_2)
         self.test_trans1.setText(DEFAULT_TEST_TRANS_1)
         self.test_trans2.setText(DEFAULT_TEST_TRANS_2)
+        self._on_param_changed()
+
+    def _clear_test_edit(self, edit: _TestTextEdit) -> None:
+        edit.setText("")
+        edit.setFocus()
         self._on_param_changed()
 
     def _preview_texts(self) -> dict:

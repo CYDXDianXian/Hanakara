@@ -16,6 +16,30 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
+def _install_qt_message_filter() -> None:
+    """过滤 Qt 6.10 + 像素字号 QSS 产生的无害 QFont 提示。
+
+    Qt 6.10 / PySide6 6.10 在 Windows 上处理由样式表指定的像素字号字体时，
+    可能向控制台刷出 "QFont::setPointSize: Point size <= 0 (-1)"（字号被忽略，
+    不影响界面与渲染）。这里只拦这一条已知噪音，其余 Qt 消息照常输出。
+    """
+    from PySide6.QtCore import qInstallMessageHandler
+
+    def _handler(_mode, context, message) -> None:
+        text = str(message)
+        if text.startswith("QFont::setPointSize: Point size <= 0"):
+            return
+        category = str(getattr(context, "category", "") or "")
+        prefix = f"{category}: " if category and category != "default" else ""
+        try:
+            sys.stderr.write(prefix + text + "\n")
+            sys.stderr.flush()
+        except Exception:  # noqa: BLE001
+            pass
+
+    qInstallMessageHandler(_handler)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(add_help=True)
     ap.add_argument("--self-test", action="store_true", help="离屏启动并立即退出")
@@ -35,6 +59,7 @@ def main() -> int:
     from ui.main_window import MainWindow
     from ui.theme import apply_theme
 
+    _install_qt_message_filter()
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)

@@ -239,6 +239,25 @@ class StyleCreatorTestTextTests(unittest.TestCase):
             other._stop_preview_worker()
             other.close()
 
+    def test_test_text_fields_wrap_and_clear(self):
+        from PySide6.QtGui import QTextOption
+        from PySide6.QtWidgets import QPlainTextEdit
+
+        edits = (self.dlg.test_main1, self.dlg.test_main2,
+                 self.dlg.test_trans1, self.dlg.test_trans2)
+        for edit in edits:
+            self.assertIsInstance(edit, QPlainTextEdit)
+            self.assertEqual(edit.wordWrapMode(),
+                             QTextOption.WrapAtWordBoundaryOrAnywhere)
+            # 至少给两行高度，默认长文本能完整换行显示
+            self.assertGreaterEqual(
+                edit.height(),
+                max(2, edit.document().lineCount())
+                * max(14, edit.fontMetrics().lineSpacing()))
+        self.dlg.test_main1.setText("测试")
+        self.assertEqual(self.dlg.test_main1.text(), "测试")
+        self.assertEqual(self.dlg.test_main1.textCursor().position(), 0)
+
     def test_fields_follow_mode_and_translation(self):
         dlg = self.dlg
         # 默认双行、无翻译：原词 2 行可见，翻译字段隐藏
