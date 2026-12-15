@@ -1,7 +1,7 @@
 """⑤ 应用模板：实时预览 + 模板库/生成 + 分轨字幕表 + 演唱者批量标注。
 
 交互约定：
-  - 上方表格左上角是工程轨道标签（主词/对唱/和声…），右上角切换行模式 / 演唱者标注模式；
+  - 上方表格左上角是工程轨道标签，如主词/对唱/和声…；右上角切换行模式 / 演唱者标注模式；
   - 行模式：单击行跳预览，双击回编辑时轴；左键按住 250ms 进入多选，拖动连续划选；
   - 演唱者标注模式：拖动即划选，Ctrl 点选 / Shift 连选，不触发视频跳转；
   - 勾选任意行后弹出当前工程演唱者快捷标签栏，点一下批量改 actor 并立即保存。
@@ -522,7 +522,7 @@ class TemplatePage(QWidget):
         self.status_msg = QLabel("aegisub-cli 就绪")
         self.status_msg.setStyleSheet("color:#5F6673; font-size:12px;")
         self.status_msg.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        # 运行中会临时出现「取消」按钮（22px）；固定状态行高度，
+        # 运行中会临时出现「取消」按钮；固定状态行高度，
         # 避免应用模板开始/结束时卡片高度跳变、带歪预览和下方组件。
         self.status_msg.setFixedHeight(22)
         self.status_msg.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
@@ -549,7 +549,7 @@ class TemplatePage(QWidget):
         managers.addStretch(1)
         self.chk_sweep = MiuixCheckBox("入场渐变")
         self.chk_sweep.setChecked(True)
-        self.chk_sweep.setToolTip("开启或关闭模板的逐字入场扫光渐变特效（关闭后将自动裁剪相关 Lua 函数与模板行）")
+        self.chk_sweep.setToolTip("开启或关闭模板的逐字入场扫光渐变特效；关闭后自动裁剪相关 Lua 函数与模板行")
         managers.addWidget(self.chk_sweep)
         card.v.addLayout(managers)
 
@@ -568,13 +568,13 @@ class TemplatePage(QWidget):
         self.track_bar.setFixedHeight(30)
         self.track_bar.changed.connect(self._on_track_selected)
         head.addWidget(self.track_bar)
-        # 演唱者标注模式下的「原词 / 翻译」视图切换，统一复用 Miuix Segmented 控件。
+        # 演唱者标注模式下的「原词 / 翻译」视图切换。
         head.addSpacing(8)
         self.lang_bar = Segmented(["原词", "翻译"], "原词")
         self.lang_bar.setFixedHeight(28)
         self.btn_original, self.btn_translation = self.lang_bar.group.buttons()
-        self.btn_original.setToolTip("显示原词逐字轴（带振假名，可按音节标注）")
-        self.btn_translation.setToolTip("显示当前轨对应的翻译原文（可逐字标注演唱者）")
+        self.btn_original.setToolTip("显示原词逐字轴，带振假名，可按音节标注")
+        self.btn_translation.setToolTip("显示当前轨对应的翻译原文，可逐字标注演唱者")
         self.lang_bar.changed.connect(
             lambda lbl: self._set_ruby_source("translation" if lbl == "翻译" else "original"))
         self.lang_bar.hide()
@@ -596,7 +596,7 @@ class TemplatePage(QWidget):
         self.font_slider.setFixedWidth(104)
         self.font_slider.setFixedHeight(18)
         self.font_slider.setToolTip(
-            "调节预渲染歌词正文字号（字体跟随样式管理器的对应样式）")
+            "调节预渲染歌词正文字号，字体跟随样式管理器的对应样式")
         self.font_value = QLabel("18px")
         self.font_value.setObjectName("RubyFontValue")
         self.font_value.setFixedWidth(38)
@@ -728,7 +728,7 @@ class TemplatePage(QWidget):
         self.translation_speed.setValue(3)
         self.translation_speed.setFixedSize(62, 24)
         self.translation_speed.setToolTip(
-            "每个翻译字追加的 \\k 时长；数值越大渐变越慢（单位 10ms）")
+            "每个翻译字追加的 \\k 时长；数值越大渐变越慢，单位 10ms")
         self.translation_speed.valueChanged.connect(
             self._on_translation_speed_changed)
         speed_row.addWidget(self.translation_speed)
@@ -796,7 +796,7 @@ class TemplatePage(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
 
-        # ---------------- 特效叠加层：演唱者显示卡 / 音乐播放器模式（直接使用外层 Card 作为底框）
+        # ---------------- 特效叠加层：演唱者显示卡 / 音乐播放器模式，直接使用外层 Card 作为底框
         ov_head = QHBoxLayout()
         ov_head.setSpacing(8)
         self.overlay_seg = Segmented(["演唱者显示卡", "音乐播放器"], "演唱者显示卡")
@@ -825,7 +825,7 @@ class TemplatePage(QWidget):
         sc_lay.addLayout(sc_top)
         self.singer_card_edit = QLineEdit()
         self.singer_card_edit.setPlaceholderText(
-            "如：白上吹雪=白上フブキ, 大神澪=大神ミオ（留空自动收集并联动上色）")
+            "如：白上吹雪=白上フブキ, 大神澪=大神ミオ；留空自动收集并联动上色")
         self.singer_card_edit.setFixedHeight(32)
         self.singer_card_edit.setStyleSheet(
             "QLineEdit { background:#FFFFFF; border:1px solid #E3E7F0;"
@@ -876,10 +876,10 @@ class TemplatePage(QWidget):
             ed.setStyleSheet(inp_qss)
             ed.editingFinished.connect(self._on_extras_changed)
             return ed
-        self.player_title_edit = mpedit("标题（如 Last|<ラスト-resort|<リゾート）")
-        self.player_artist_edit = mpedit("歌手（如 天音かなた）")
-        self.player_album_edit = mpedit("专辑（可选）")
-        self.player_actor_edit = mpedit("配色名（如 天音彼方）")
+        self.player_title_edit = mpedit("标题，如 Last|<ラスト-resort|<リゾート")
+        self.player_artist_edit = mpedit("歌手，如 天音かなた")
+        self.player_album_edit = mpedit("专辑，可选")
+        self.player_actor_edit = mpedit("配色名，如 天音彼方")
         self.player_progress_edit = mpedit("————————————")
         mp_grid.addWidget(mplab("标题"), 0, 0)
         mp_grid.addWidget(self.player_title_edit, 0, 1)
@@ -981,7 +981,7 @@ class TemplatePage(QWidget):
             if not is_builtin:
                 transient = self._transient_template or self.template_path
                 if transient.is_file():
-                    display = ("工程内样式（覆盖）"
+                    display = ("工程内样式，覆盖默认模板"
                                if transient.name == "project_template.ass"
                                else transient.name)
                     entries.insert(0, {
@@ -1068,7 +1068,7 @@ class TemplatePage(QWidget):
         if self._same_path(self.template_path, template_library.builtin_path()):
             return template_library.BUILTIN_NAME
         if self.template_path.name == "project_template.ass":
-            return "工程内样式（覆盖）"
+            return "工程内样式，覆盖默认模板"
         return self.template_path.name
 
     def _refresh_path_label(self) -> None:
@@ -1278,7 +1278,7 @@ class TemplatePage(QWidget):
                 f"已识别 {count} 位演唱者 · 停止时间取字幕最晚结束时间，联动「演唱者卡上色」")
         else:
             self.sc_note.setText(
-                f"演唱者显示卡需至少 2 位演唱者才可启用（当前 {count} 位）")
+                f"演唱者显示卡需至少 2 位演唱者才可启用，当前 {count} 位")
 
     def _on_extras_changed(self, *_args) -> None:
         if not self.project:
@@ -1581,7 +1581,7 @@ class TemplatePage(QWidget):
         self.info_actor.setText(actor or "未标注")
         self.info_actor.setToolTip(actor)
         if translation_view:
-            self.info_text.setText(rec.get("translation") or "（无翻译）")
+            self.info_text.setText(rec.get("translation") or "无翻译")
         else:
             self.info_text.setText(rec.get("text") or "—")
 
@@ -1726,7 +1726,7 @@ class TemplatePage(QWidget):
         self._anchor_row = self._press_row
         self.lines_table.viewport().setCursor(Qt.CrossCursor)
         self._sync_selection_ui()
-        self._set_mode_status(f"多选 · 已选 {len(self._checked)} 行（拖动连续勾选）")
+        self._set_mode_status(f"多选 · 已选 {len(self._checked)} 行，拖动连续勾选")
 
     def _table_release(self, event) -> None:
         if event.button() != Qt.LeftButton:
@@ -1885,7 +1885,7 @@ class TemplatePage(QWidget):
         self._pending_combo.clear()
         self._key_settle.stop()
         self._refresh_singer_list()
-        self._set_mode_status(f"请为「{name}」按键…（Esc 取消）")
+        self._set_mode_status(f"请为「{name}」按键…，Esc 取消")
 
     def _shortcut_key_label(self, event) -> str:
         key = event.key()
@@ -1911,7 +1911,7 @@ class TemplatePage(QWidget):
         conflict = ""
         if old and old != name:
             self._singer_shortcuts.pop(old, None)
-            conflict = f"（「{label}」原属于 {old}，已改绑）"
+            conflict = f"；「{label}」原属于 {old}，已改绑"
         self._singer_shortcuts[name] = label
         self._shortcut_to_singer[label] = name
         self._binding_singer = None
@@ -2017,7 +2017,7 @@ class TemplatePage(QWidget):
         """翻译行 → RubyLyricsView 的逐字单元。
 
         翻译没有逐音时轴，按整行时长平均分配到每个字；actor 沿用行级
-        演唱者（ASS 翻译模板也是按行取演唱者色）。
+        演唱者，ASS 翻译模板也是按行取演唱者色。
         """
         start = int(line.get("start", 0) or 0)
         end = int(line.get("end", start) or start)
@@ -2027,7 +2027,7 @@ class TemplatePage(QWidget):
                     for value in (line.get("translation_actors") or [])]
         text = str(text or "")
         if not text:
-            return [{"base": "（无翻译）", "furi": "", "dur": duration_cs,
+            return [{"base": "无翻译", "furi": "", "dur": duration_cs,
                      "actor": line_actor}]
         chars = list(text)
         duration_cs = max(duration_cs, len(chars))
@@ -2050,7 +2050,7 @@ class TemplatePage(QWidget):
             "翻译" if self._ruby_source == "translation" else "原词")
         self.btn_translation.setEnabled(has_translation)
         self.btn_translation.setToolTip(
-            "显示当前轨对应的翻译原文（可逐字标注演唱者）"
+            "显示当前轨对应的翻译原文，可逐字标注演唱者"
             if has_translation else "当前工程没有翻译原文")
         if hasattr(self, "ruby_view"):
             self.ruby_view.set_show_furigana(
@@ -2203,8 +2203,6 @@ class TemplatePage(QWidget):
         self._auto_scroll_hold = bool(busy)
         if busy:
             self._stop_ruby_scroll()
-        # 松开后不立刻把视口拉回当前行，避免用户刚划选完就被抢走焦点；
-        # 下一次进入新行时再恢复自动跟随。
 
     def _on_manual_scroll(self) -> None:
         self._pause_auto_scroll()
@@ -2363,7 +2361,7 @@ class TemplatePage(QWidget):
         if count <= 0:
             self.translation_status.setText("当前工程未导入翻译")
         elif not enabled:
-            suffix = "（main.ass 仍含翻译）" if applied else ""
+            suffix = "，main.ass 仍含翻译" if applied else ""
             self.translation_status.setText(
                 f"翻译已关闭 · 原文 {count} 行{suffix}")
         elif applied:
@@ -2386,7 +2384,7 @@ class TemplatePage(QWidget):
         if self.project and (self.project.get("translation") or {}).get("applied"):
             self.translation_status.setText(
                 f"渐变速度已改为 {self.translation_speed.value()}"
-                f"（每字 k{self.translation_speed.value()}），"
+                f"，每字 k{self.translation_speed.value()}，"
                 "点击「应用翻译」生效")
 
     def _on_translation_auto_changed(self, _checked: bool) -> None:
@@ -2548,7 +2546,6 @@ class TemplatePage(QWidget):
         source = source or ("ruby" if self._mode == MODE_SINGERS else "table")
         count = 0
         if source == "ruby" and self._ruby_source == "translation":
-            # 翻译视图支持逐字标注；整行选中时写回行 actor，清掉逐字覆盖。
             kind, targets = self._ruby_targets()
             if kind == "units":
                 by_line: dict[int, set[int]] = {}
@@ -2634,7 +2631,7 @@ class TemplatePage(QWidget):
                     units = line.get("units") or []
                     visible = self.ruby_view.line_block_units(row_idx)
                     if visible and unit_set == visible:
-                        # 拖选到整行全部音节：按整行 Actor 写入，清掉局部标记。
+                        # 拖选到整行全部音节：按整行 actor 写入，清掉局部标记。
                         for unit in units:
                             unit.pop("actor", None)
                         if actor:
@@ -2883,7 +2880,7 @@ class TemplatePage(QWidget):
                 f"翻译已加载：{trans.get('rows', 0)} 行 · "
                 f"k{trans.get('k_cs', 3)}")
         self.finished.emit(payload)
-        # 让工程记住实际使用的模板（「默认模板」可能随模板库更新而变化）。
+        # 让工程记住实际使用的模板；「默认模板」可能随模板库更新而变化。
         self.templateChanged.emit(str(self.template_path))
         self.notified.emit(
             f"模板已应用：{meta.get('events', 0)} 条事件 · {meta.get('elapsed_s', '—')}s")
@@ -2950,7 +2947,7 @@ class TemplatePage(QWidget):
             self._refresh_path_label()
             self._refresh_ruby_model()
             self.status_hint.setText(
-                f"样式已保存到当前工程（{count} 个样式）：重新应用模板后生效")
+                f"样式已保存到当前工程：{count} 个样式，重新应用模板后生效")
             self.notified.emit("样式已保存到工程")
 
     def _open_singer_manager(self) -> None:

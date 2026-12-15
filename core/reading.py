@@ -1,7 +1,7 @@
 """日文注音：内置 JMdict 词表 + 可按需下载的完整词表。
 
-词表来源：JMdict（EDRDG），CC BY-SA 4.0。
-内置词表只保留常见词（25k 条，约 200KB），完整词表 227k 条，首次使用时下载构建。
+词表来源：EDRDG 的 JMdict，CC BY-SA 4.0。
+内置词表只保留常见词，25k 条约 200KB；完整词表 227k 条，首次使用时下载构建。
 注音格式与歌詞_フリガナ付き 样例一致：`{漢字|かな}`。
 """
 from __future__ import annotations
@@ -148,11 +148,11 @@ def _candidate_dict_endings(tail: str) -> list[str]:
         c = rest[0]
         after = rest[1:]
 
-        # 1. い形容词活用（切なく / 嬉しかった / 痛ければ / 寂しさ -> 〜い）
+        # 1. い形容词活用：切なく / 嬉しかった / 痛ければ / 寂しさ -> 〜い
         if rest.startswith(_ADJ_SUFFIXES):
             add(prefix + "い")
 
-        # 2. 五段音便与て/た形（最も確実な活用判定）
+        # 2. 五段音便与て/た形
         if rest.startswith(("って", "った", "っちゃ", "っち", "っと",
                             "っちゃう", "ってる", "ってて")):
             for end in ("る", "う", "つ", "く"):
@@ -169,11 +169,11 @@ def _candidate_dict_endings(tail: str) -> list[str]:
                 add("する")
             add(prefix + "す")
 
-        # 3. 一段动词活用（え段 / い段 / 语干 + る）
+        # 3. 一段动词活用：え段 / い段 / 语干 + る
         if rest.startswith(_ICHIDAN_SUFFIXES):
             add(prefix + "る")
 
-        # 4. 五段动词各活用行（限定后续助动词/粒子条件以防误匹配助词）
+        # 4. 五段动词各活用行，限定后续助动词/粒子条件以防误匹配助词
         if c in _GODAN_A_MAP and after.startswith(_GODAN_A_FOLLOW):
             for end in _GODAN_A_MAP[c]:
                 add(prefix + end)
@@ -194,7 +194,6 @@ def _deconjugate_lookup(line: str, pos: int, dictionary: dict[str, str],
                         max_kanji: int = 3) -> tuple[str, str] | None:
     """当词表无活用形精确词条时，回退还原日语动词/形容词辞书形并提取汉字读音。"""
     n = len(line)
-    # 先确定 pos 处连续汉字长度上限
     max_k = 0
     while pos + max_k < n and max_k < max_kanji and KANJI_RE.match(line[pos + max_k]):
         max_k += 1
@@ -253,7 +252,7 @@ def annotate_line(line: str, dictionary: dict[str, str], maxlen: int = 8) -> str
             if parts:
                 matched = (candidate, parts)
                 break
-        # 若未命中或仅命中了不带送假名的单字名词，先尝试活用词形还原（避免把「言えない」标成「言|げん」）
+        # 若未命中或仅命中不带送假名的单字名词，先尝试活用词形还原，避免把「言えない」标成「言|げん」
         if matched is None or (len(matched[0]) == 1 and i + 1 < n
                                and bool(_HIRAGANA_RE.match(line[i + 1]))):
             deconj = _deconjugate_lookup(line, i, dictionary)
@@ -276,7 +275,7 @@ def annotate_line_strict(line: str, dictionary: dict[str, str]) -> str:
     """严格逐字回退：只给词表里有单字读音的汉字注音。
 
     在线注音失败回退时使用；宁可少注音，也不把多字词整体塞进一个括号。
-    这样输出始终满足「汉字逐字拆分」，并可由界面标黄提醒人工核对。
+    输出始终满足「汉字逐字拆分」，并可由界面标黄提醒人工核对。
     """
     out: list[str] = []
     i = 0
@@ -291,7 +290,7 @@ def annotate_line_strict(line: str, dictionary: dict[str, str]) -> str:
                 continue
         if KANJI_RE.match(ch):
             # 如果这里落在一个多字词中，整词跳过：宁可少注音，也不把
-            # 多字读音强行塞给单字（例如 貴方 不能变成 {貴方|あなた}）。
+            # 多字读音强行塞给单字，例如 貴方 不能变成 {貴方|あなた}。
             compound = None
             one_word = None
             for length in range(min(8, n - i), 1, -1):

@@ -18,7 +18,7 @@ class TemplateManagerDialog(dialogs.MiuixDialog):
         super().__init__(
             parent,
             title="模板管理器",
-            subtitle="导入的模板会复制到 data/templates，原文件移走也不影响工程。",
+            subtitle="模板会复制到 data/templates",
             surface="root",
             resizable=True,
         )

@@ -1,13 +1,13 @@
 """③ 自动打轴 · FA-Kara 引擎适配。
 
-FA-Kara 是纯 Python 的对齐工具（MMS_FA 模型），依赖外部 Python 环境里的
-torch / torchaudio / janome / nltk / pyphen / pykakasi / pypinyin / librosa。
+FA-Kara 是纯 Python 的对齐工具，使用 MMS_FA 模型，依赖外部 Python 环境里的
+torch / torchaudio / janome / nltk / pyphen / pykakasi / pypinyin / librosa / soundfile。
 这里负责：
   1. 找到内置的 FA-Kara 源码目录 + 一个可用的 Python；
   2. 把 ② 注音结果喂给 fa_kara_runner.py，拿回逐音节时间 JSON；
   3. 复用 MiliKara 的 units 映射逻辑，转成工作台 ③ artifact。
 
-FA-Kara: https://github.com/moriwx/FA-Kara （MIT License）
+FA-Kara: https://github.com/moriwx/FA-Kara，MIT License
 """
 from __future__ import annotations
 
@@ -93,7 +93,7 @@ def _python_candidates(explicit: str | Path | None = None) -> list[Path]:
     add(settings.load().get("fa_kara_python"))
     if not getattr(sys, "frozen", False):
         add(sys.executable)
-    # py 启动器登记的解释器（用户机器上常见）
+    # py 启动器登记的解释器，用户机器上常见
     try:
         proc = subprocess.run(
             ["py", "-0p"], capture_output=True, timeout=8,
@@ -168,7 +168,7 @@ def _probe_python(python: Path) -> dict | None:
 
 
 def detect_python(explicit: str | Path | None = None) -> tuple[Path | None, dict]:
-    """返回 (python.exe, 探测信息)。优先选依赖齐全的；否则返回第一个可解释器。"""
+    """返回 (python.exe, 探测信息)。优先选依赖齐全的；否则返回第一个可用解释器。"""
     first: tuple[Path, dict] | None = None
     for path in _python_candidates(explicit):
         info = _probe_python(path)
@@ -182,7 +182,7 @@ def detect_python(explicit: str | Path | None = None) -> tuple[Path | None, dict
 
 
 def probe_python(path: str | Path) -> dict | None:
-    """探测指定 python.exe（给「选择 Python」按钮校验用）。"""
+    """探测指定 python.exe，供「选择 Python」按钮校验用。"""
     try:
         return _probe_python(Path(path))
     except OSError:
@@ -247,20 +247,20 @@ def runtime_info(directory: Path | None = None,
         info["model"] = str(model)
         info["model_ready"] = True
     if not directory:
-        info["error"] = "找不到内置 FA-Kara 代码目录（tools\\fa_kara）"
+        info["error"] = "找不到内置 FA-Kara 代码目录：tools\\fa_kara"
     elif not python:
         info["error"] = ("未找到可用的 Python：FA-Kara 需要外部 Python 环境，"
                          "点「选择 Python」指到 python.exe")
     elif not probe_ok:
-        info["error"] = "这个 Python 无法执行（路径失效 / 权限不足）"
+        info["error"] = "这个 Python 无法执行：路径失效或权限不足"
     elif missing:
         info["error"] = ("这个 Python 缺少 FA-Kara 依赖：" + "、".join(missing)
-                         + "（需要 torch/torchaudio/janome/nltk/pyphen/"
-                           "pykakasi/pypinyin/librosa）")
+                         + "；需要 torch/torchaudio/janome/nltk/pyphen/"
+                           "pykakasi/pypinyin/librosa/soundfile")
     else:
         info["ok"] = True
         if not info["model_ready"]:
-            info["warning"] = "首次运行会自动下载 MMS_FA 模型（约 1.2GB）"
+            info["warning"] = "首次运行会自动下载 MMS_FA 模型，约 1.2GB"
     return info
 
 
@@ -382,7 +382,7 @@ def _run_runner(info: dict, workdir: Path, feed: Path, audio: Path,
         detail = next((line for line in reversed(tail)
                        if line and not line.startswith("[")), "")
         raise FaKaraError(
-            f"FA-Kara 运行失败（退出码 {code}）"
+            f"FA-Kara 运行失败，退出码 {code}"
             + (f"：{detail[:300]}" if detail else ""))
 
 
@@ -444,7 +444,7 @@ def _mk_units(items: list[dict], our_units: list[dict] | None = None) -> list[di
 
 def convert(project: dict, result: dict, selected: list[dict],
             elapsed: float) -> tuple[dict, dict]:
-    """FA-Kara 结果 JSON -> 工作台 ③ artifact（页 / 行 / 音）。"""
+    """FA-Kara 结果 JSON -> 工作台 ③ artifact，按页 / 行 / 音组织。"""
     source = dict(project)
     source["artifacts"] = {k: v for k, v in (project.get("artifacts") or {}).items()
                            if k != "align"}
@@ -452,13 +452,13 @@ def convert(project: dict, result: dict, selected: list[dict],
     pages = [[dict(line) for line in (page.get("lines") or [])]
              for page in base.get("pages") or []]
     if not pages:
-        raise FaKaraError("没有可对齐的歌词行（先完成 ① 导入歌词）")
+        raise FaKaraError("没有可对齐的歌词行，先完成 ① 导入歌词")
 
     out_lines = result.get("lines") or []
     if len(out_lines) != len(selected):
         raise FaKaraError(
-            f"FA-Kara 输出的行数（{len(out_lines)}）与输入歌词行数"
-            f"（{len(selected)}）不一致")
+            f"FA-Kara 输出的行数与输入歌词行数不一致：输出 {len(out_lines)} 行，"
+            f"输入 {len(selected)} 行")
 
     matched = 0
     units_total = 0
@@ -631,6 +631,6 @@ def align_project(project: dict, workdir: Path, info: dict, progress, log,
     try:
         assfile.save(A.to_ass(artifact), ass_path)
     except Exception as exc:  # noqa: BLE001
-        log(f"ASS 写出失败（不影响编辑）：{exc}")
+        log(f"ASS 写出失败，不影响编辑：{exc}")
     progress(100, "完成")
     return {"artifact": artifact, "meta": meta, "ass": "timing.ass"}

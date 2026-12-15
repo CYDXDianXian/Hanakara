@@ -19,8 +19,8 @@ from .theme import C
 from .widgets import Card, Segmented, button
 
 _BUILTIN_ORDER = ("主词", "和声", "对唱")
-_DEFAULT_LABEL = "其它自定义页（默认）"
-_NONE_TRANS = "（无）"
+_DEFAULT_LABEL = "其它自定义页，默认"
+_NONE_TRANS = "无"
 _MODE_BADGE_SINGLE = "单行"
 _MODE_BADGE_DUAL = "双行交错"
 
@@ -123,8 +123,6 @@ class _NavItem(QFrame):
 
 
 class SettingsDialog(dialogs.MiuixDialog):
-    """全局设置：左侧导航栏切换轨道绑定、模板默认参数、全局样式库管理。"""
-
     def __init__(self, parent=None, initial_tab: str = "general",
                  available_styles: list[str] | None = None,
                  template_path: str | Path | None = None,
@@ -132,7 +130,6 @@ class SettingsDialog(dialogs.MiuixDialog):
         super().__init__(
             parent,
             title="设置",
-            subtitle="常规与硬件、轨道样式绑定、模板/压制参数与全局样式库",
             surface="root",
             resizable=True,
         )
@@ -175,7 +172,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         main_row.setContentsMargins(0, 0, 0, 0)
         main_row.setSpacing(12)
 
-        # 左侧边栏（按工作流进度编排）
+        # 左侧边栏
         sidebar = QWidget()
         sidebar.setFixedWidth(196)
         side_lay = QVBoxLayout(sidebar)
@@ -261,7 +258,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         lay.addWidget(self.style_tpl_stack, 1)
         return page
 
-    # -------------------------------------------------------- Page 0: 常规与硬件
+    # -------------------------------------------------------- 常规与硬件
     @staticmethod
     def _set_combo_data(combo: MiuixComboBox, value) -> None:
         for idx in range(combo.count()):
@@ -282,7 +279,6 @@ class SettingsDialog(dialogs.MiuixDialog):
         lay.setContentsMargins(0, 0, 4, 0)
         lay.setSpacing(12)
 
-        # Card 1: 项目与工作流
         wf_card = Card("项目与工作流")
         self.chk_auto_sep = MiuixCheckBox("新建 / 打开项目时自动后台剥离人声与伴奏")
         wf_card.v.addWidget(self.chk_auto_sep)
@@ -300,8 +296,8 @@ class SettingsDialog(dialogs.MiuixDialog):
         lbl_read = QLabel("默认注音模式")
         lbl_read.setObjectName("FieldLabel")
         self.cmb_reading_mode = MiuixComboBox()
-        self.cmb_reading_mode.addItem("本地离线 (local)", "local")
-        self.cmb_reading_mode.addItem("在线大模型 (online)", "online")
+        self.cmb_reading_mode.addItem("本地离线", "local")
+        self.cmb_reading_mode.addItem("在线大模型", "online")
         self.cmb_reading_mode.setFixedWidth(210)
         wf_grid.addWidget(lbl_read, 0, 0)
         wf_grid.addWidget(self.cmb_reading_mode, 0, 1, Qt.AlignLeft)
@@ -309,7 +305,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         lbl_align = QLabel("默认自动打轴引擎")
         lbl_align.setObjectName("FieldLabel")
         self.cmb_align_engine = MiuixComboBox()
-        self.cmb_align_engine.addItem("MiliKara（推荐）", "milikara")
+        self.cmb_align_engine.addItem("MiliKara", "milikara")
         self.cmb_align_engine.addItem("FA-Kara", "fa_kara")
         self.cmb_align_engine.setFixedWidth(210)
         wf_grid.addWidget(lbl_align, 1, 0)
@@ -318,7 +314,6 @@ class SettingsDialog(dialogs.MiuixDialog):
         wf_card.v.addLayout(wf_grid)
         lay.addWidget(wf_card)
 
-        # Card 2: 硬件与 GPU 加速
         hw_card = Card("硬件与 GPU 加速")
         hw_grid = QGridLayout()
         hw_grid.setHorizontalSpacing(14)
@@ -341,15 +336,15 @@ class SettingsDialog(dialogs.MiuixDialog):
         lbl_dec = QLabel("视频硬件解码")
         lbl_dec.setObjectName("FieldLabel")
         self.cmb_decode = MiuixComboBox()
-        self.cmb_decode.addItem("硬件解码（CUDA / D3D11）", "hw")
-        self.cmb_decode.addItem("CPU 软件解码 (sw)", "sw")
+        self.cmb_decode.addItem("硬件解码：CUDA / D3D11", "hw")
+        self.cmb_decode.addItem("CPU 软件解码", "sw")
         self.cmb_decode.setFixedWidth(220)
         hw_grid.addWidget(lbl_dec, 1, 0)
         hw_grid.addWidget(self.cmb_decode, 1, 1, Qt.AlignLeft)
         hw_grid.setColumnStretch(1, 1)
         hw_card.v.addLayout(hw_grid)
 
-        hw_hint = QLabel("默认 GPU 设置同步作用于 NVENC / AMD AMF (含 APU 核显) 压制、ffmpeg 解码/代理、MiliKara / FA-Kara 对齐以及人声分离；选择「仅 CPU」将禁用 GPU 加速。")
+        hw_hint = QLabel("作用范围：压制、解码、打轴和人声分离。选择「仅 CPU」会禁用 GPU 加速。")
         hw_hint.setWordWrap(True)
         hw_hint.setStyleSheet("color:#7E8594; font-size:11.5px;")
         hw_card.v.addWidget(hw_hint)
@@ -366,7 +361,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         vendor_tags = {"nvidia": "NVIDIA", "amd": "AMD", "intel": "Intel"}
         self.cmb_gpu_device.blockSignals(True)
         self.cmb_gpu_device.clear()
-        self.cmb_gpu_device.addItem("自动选择（推荐）", "auto")
+        self.cmb_gpu_device.addItem("自动选择", "auto")
         seen_ids: set[str] = set()
         for item in gpus:
             gid = str(item.get("id") or "").strip()
@@ -380,8 +375,8 @@ class SettingsDialog(dialogs.MiuixDialog):
         cur_vendor, cur_idx = settings.parse_gpu_device(str(cur))
         if cur_vendor in ("nvidia", "amd", "intel") and str(cur) not in seen_ids:
             prefix = vendor_tags.get(cur_vendor, cur_vendor.upper())
-            self.cmb_gpu_device.addItem(f"{prefix} #{cur_idx}（已配置）", str(cur))
-        self.cmb_gpu_device.addItem("仅 CPU（禁用 GPU 加速）", "cpu")
+            self.cmb_gpu_device.addItem(f"{prefix} #{cur_idx}，已配置", str(cur))
+        self.cmb_gpu_device.addItem("仅 CPU", "cpu")
         self._set_combo_data(self.cmb_gpu_device, cur)
         self.cmb_gpu_device.blockSignals(False)
 
@@ -395,7 +390,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
 
-        card = Card("歌词样式组（按歌词组统一创建与编辑）")
+        card = Card("歌词样式组")
         top = QHBoxLayout()
         top.setSpacing(8)
         top.addWidget(QLabel("可用样式库"))
@@ -648,7 +643,7 @@ class SettingsDialog(dialogs.MiuixDialog):
     def _refresh_rule_combo_options(self) -> None:
         self._refresh_group_badges()
 
-    # -------------------------------------------------------- Page 1: 模板参数
+    # -------------------------------------------------------- ⑤-3: 模板参数
     def _build_params_page(self) -> QWidget:
         page = QWidget()
         lay = QVBoxLayout(page)
@@ -666,9 +661,9 @@ class SettingsDialog(dialogs.MiuixDialog):
 
         self.spins: dict[str, MiuixSpinBox] = {}
         rows = [
-            ("首句提前（advance）", "advance", 3000, 0, 15000),
-            ("末句延后（extend）", "extend", 1000, 0, 15000),
-            ("分段阈值（sep）", "sep", 4000, 0, 60000),
+            ("首句提前", "advance", 3000, 0, 15000),
+            ("末句延后", "extend", 1000, 0, 15000),
+            ("分段阈值", "sep", 4000, 0, 60000),
         ]
         for row_idx, (label_text, key, default_val, low, high) in enumerate(rows):
             lbl = QLabel(label_text)
@@ -687,7 +682,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         lbl_cd.setObjectName("FieldLabel")
         cd_row = QHBoxLayout()
         cd_row.setSpacing(10)
-        self.chk_countdown = MiuixCheckBox("允许生成 Intro 倒计时（按轨道开关生效）")
+        self.chk_countdown = MiuixCheckBox("允许生成 Intro 倒计时")
         self.countdown_edit = QLineEdit("●●●")
         self.countdown_edit.setFixedWidth(104)
         self.countdown_edit.setPlaceholderText("●●●")
@@ -697,7 +692,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         grid.addWidget(lbl_cd, 3, 0)
         grid.addLayout(cd_row, 3, 1)
 
-        lbl_res = QLabel("默认分辨率（无视频时回退）")
+        lbl_res = QLabel("无视频时的默认分辨率")
         lbl_res.setObjectName("FieldLabel")
         self.play_res = MiuixComboBox()
         self.play_res.addItems(["1920 × 1080", "2560 × 1440"])
@@ -721,10 +716,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         self.spin_furigana_offset.setValue(18)
         self.spin_furigana_offset.setSuffix(" px")
         self.spin_furigana_offset.setFixedWidth(136)
-        self.spin_furigana_offset.setToolTip(
-            "联动模板内 remember(\"furigana_offset\", N)：默认 18，数值越大越贴近正文，"
-            "越小越向上拉开距离，同时作用于 ②/③/⑤ 预渲染显示")
-        furi_hint = QLabel("与脚本 furigana_offset 联动（默认 18，越小越靠上）· 同步预渲染")
+        furi_hint = QLabel("默认 18，越小越靠上 · 同步预渲染")
         furi_hint.setStyleSheet("color:#7E8594; font-size:12px;")
         furi_row.addWidget(self.spin_furigana_offset)
         furi_row.addWidget(furi_hint)
@@ -748,7 +740,7 @@ class SettingsDialog(dialogs.MiuixDialog):
     def _reset_params(self) -> None:
         self._apply_params_to_ui(copy.deepcopy(settings.DEFAULT_TEMPLATE_PARAMS))
 
-    # -------------------------------------------------------- Page 3: 压制与标签
+    # -------------------------------------------------------- ⑥ 压制与导出
     def _build_render_page(self) -> QWidget:
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -762,7 +754,6 @@ class SettingsDialog(dialogs.MiuixDialog):
         lay.setContentsMargins(0, 0, 4, 0)
         lay.setSpacing(12)
 
-        # Card 1: 默认压制参数
         rc = Card("默认压制参数")
         rdesc = QLabel("新建或打开工程进入 ⑥「压制导出」时将默认采用以下视频编码设置。")
         rdesc.setStyleSheet("color:#7E8594; font-size:12px;")
@@ -773,9 +764,9 @@ class SettingsDialog(dialogs.MiuixDialog):
         grid.setVerticalSpacing(10)
 
         self.cmb_def_encoder = MiuixComboBox()
-        self.cmb_def_encoder.addItem("NVENC (N卡)", "nvenc")
-        self.cmb_def_encoder.addItem("AMD AMF (A卡/核显)", "amf")
-        self.cmb_def_encoder.addItem("CPU (软编)", "cpu")
+        self.cmb_def_encoder.addItem("NVENC", "nvenc")
+        self.cmb_def_encoder.addItem("AMD AMF", "amf")
+        self.cmb_def_encoder.addItem("CPU", "cpu")
         self.cmb_def_encoder.setFixedWidth(176)
 
         self.cmb_def_codec = MiuixComboBox()
@@ -844,9 +835,8 @@ class SettingsDialog(dialogs.MiuixDialog):
         self.cmb_def_codec.currentIndexChanged.connect(self._sync_def_render_controls)
         lay.addWidget(rc)
 
-        # Card 2: 标签快捷选入管理
         tc = Card("压制导出「标签快捷选入」管理")
-        tdesc = QLabel("管理 ⑥ 页面视频名称旁的可选标签；勾选左侧复选框的标签将作为新建工程的默认前缀。")
+        tdesc = QLabel("管理 ⑥ 页面视频名称旁的可选标签；勾选的标签将作为新建工程的默认前缀。")
         tdesc.setStyleSheet("color:#7E8594; font-size:12px;")
         tc.v.addWidget(tdesc)
 
@@ -929,7 +919,7 @@ class SettingsDialog(dialogs.MiuixDialog):
 
     def _update_tag_preview(self) -> None:
         _, defaults = self._collect_export_tags()
-        prefix = f"【{'/'.join(defaults)}】" if defaults else "（无默认标签前缀）"
+        prefix = f"【{'/'.join(defaults)}】" if defaults else "未设置"
         self.lbl_tag_preview.setText(f"新建工程默认前缀：{prefix}")
 
     def _add_export_tag(self) -> None:
@@ -1000,7 +990,7 @@ class SettingsDialog(dialogs.MiuixDialog):
             list(settings.DEFAULT_ACTIVE_EXPORT_TAGS),
         )
 
-    # -------------------------------------------------------- Page 4: 歌词搜索（LDDC）
+    # -------------------------------------------------------- ① 歌词搜索
     def _build_lyric_search_page(self) -> QWidget:
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -1014,23 +1004,22 @@ class SettingsDialog(dialogs.MiuixDialog):
         lay.setContentsMargins(0, 0, 4, 0)
         lay.setSpacing(12)
 
-        # Card 1: LDDC 引擎与本地路径
-        ec = Card("在线搜索引擎（chenmozhijin/LDDC）")
+        ec = Card("在线搜索引擎：chenmozhijin/LDDC")
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(10)
 
         self.cmb_ls_engine = MiuixComboBox()
-        self.cmb_ls_engine.addItem("自动（优先 LDDC 内核，回退内置多源）", "auto")
+        self.cmb_ls_engine.addItem("自动：优先 LDDC 内核，回退内置多源", "auto")
         self.cmb_ls_engine.addItem("仅使用 LDDC 内核", "lddc")
-        self.cmb_ls_engine.addItem("仅使用内置多源（QQ/网易云/酷狗/LRCLIB）", "builtin")
+        self.cmb_ls_engine.addItem("仅使用内置多源：QQ/网易云/酷狗/LRCLIB", "builtin")
         lb_eng = QLabel("搜索内核")
         lb_eng.setObjectName("FieldLabel")
         grid.addWidget(lb_eng, 0, 0)
         grid.addWidget(self.cmb_ls_engine, 0, 1, 1, 2)
 
         self.edit_lddc_dir = QLineEdit()
-        self.edit_lddc_dir.setPlaceholderText("可选：本地 LDDC 源码目录（如已 pip 安装可留空）")
+        self.edit_lddc_dir.setPlaceholderText("可选：本地 LDDC 源码目录，已 pip 安装可留空")
         self.edit_lddc_dir.textChanged.connect(self._refresh_lddc_status)
         self.btn_lddc_browse = button("浏览…", "Secondary")
         self.btn_lddc_browse.clicked.connect(self._browse_lddc_dir)
@@ -1048,7 +1037,6 @@ class SettingsDialog(dialogs.MiuixDialog):
         ec.v.addLayout(grid)
         lay.addWidget(ec)
 
-        # Card 2: 搜索源与结果上限
         sc = Card("搜索平台与聚合设置")
         s_grid = QGridLayout()
         s_grid.setHorizontalSpacing(12)
@@ -1089,7 +1077,6 @@ class SettingsDialog(dialogs.MiuixDialog):
         sc.v.addLayout(s_grid)
         lay.addWidget(sc)
 
-        # Card 3: 导入清洗与双语联动
         ic = Card("导入与清洗选项")
         self.chk_ls_prefer_verbatim = MiuixCheckBox("优先获取逐字歌词并自动生成 ④ 逐音时轴")
         self.chk_ls_keep_ts = MiuixCheckBox("保留 LRC 行级时间戳")
@@ -1122,14 +1109,14 @@ class SettingsDialog(dialogs.MiuixDialog):
             self.lbl_lddc_status.setStyleSheet("color:#7E8594; font-size:12px;")
             self.lbl_lddc_status.setText("○ 未检测到 LDDC，使用内置多源")
 
-    # -------------------------------------------------------- ⑤-2: 功能性样式（单独独立一框）
+    # -------------------------------------------------------- ⑤-2: 功能性样式
     def _build_functional_styles_page(self) -> QWidget:
         page = QWidget()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
 
-        card = Card("功能性样式（独立保护区 · 名称锁定且禁止删除）")
+        card = Card("功能性样式：名称锁定且禁止删除")
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
@@ -1182,7 +1169,7 @@ class SettingsDialog(dialogs.MiuixDialog):
                     )
                     info.setStyleSheet("color:#667085; font-size:12px;")
                 else:
-                    info = QLabel("未定义（点击恢复默认）")
+                    info = QLabel("未定义，点击恢复默认")
                     info.setStyleSheet("color:#B4761B; font-size:12px;")
                 row.addWidget(info, 1)
                 btn_edit = button("编辑", "Secondary")

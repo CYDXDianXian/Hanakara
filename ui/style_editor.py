@@ -1,4 +1,4 @@
-"""二级窗口：Aegisub 风格单样式编辑器。"""
+"""Aegisub 风格单样式编辑器。"""
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRect, Qt, Signal
@@ -234,7 +234,7 @@ class StyleEditorDialog(dialogs.MiuixDialog):
         super().__init__(
             parent,
             title="样式编辑器",
-            subtitle=(f"作用范围：{self._scope}" if self._scope else "编辑 ASS 字体、颜色、描边与排版参数"),
+            subtitle=f"作用范围：{self._scope}" if self._scope else "",
             surface="root",
             resizable=True,
         )
@@ -557,7 +557,7 @@ class StyleEditorDialog(dialogs.MiuixDialog):
             return True
 
     def reject(self) -> None:  # noqa: N802
-        # 用户点 X / 取消时，若有未应用修改，避免“看着改了但没保存”。
+        # 关闭前确认未应用的修改，避免丢失。
         if self._has_unsaved_values():
             choice = dialogs.ask_choice(
                 self, "样式编辑器", "样式有未应用的修改，是否应用？",

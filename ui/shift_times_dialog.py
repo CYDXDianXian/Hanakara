@@ -28,7 +28,7 @@ def compute_shift_ms(mode: str, time_text: str, frames: int,
 
 def target_line_indices(total: int, selected_rows: list[int],
                         affect: str) -> list[int]:
-    """根据应用于模式返回需要平移的行下标（升序去重）。"""
+    """按应用于模式返回需要平移的行下标，升序去重。"""
     if total <= 0:
         return []
     if affect == "all":
@@ -115,7 +115,7 @@ def format_history_label(track_name: str, mode: str, ms: int, frames: int,
 
 
 class ShiftTimesDialog(dialogs.MiuixDialog):
-    """Aegisub 风格「平移时轴」弹窗（全 Miuix 组件与圆角卡片风格）。"""
+    """Aegisub 风格「平移时轴」弹窗。"""
 
     def __init__(self, parent: QWidget | None = None, *,
                  track_name: str = "主词",
@@ -124,7 +124,7 @@ class ShiftTimesDialog(dialogs.MiuixDialog):
         super().__init__(
             parent,
             title="平移时轴",
-            subtitle=f"轨道「{track_name or '默认'}」· 批量延后或提前行开始/结束时间",
+            subtitle=f"轨道「{track_name or '默认'}」",
         )
         self.resize(680, 430)
         self._track_name = track_name or "默认"
@@ -138,7 +138,6 @@ class ShiftTimesDialog(dialogs.MiuixDialog):
         cols = QHBoxLayout()
         cols.setSpacing(12)
 
-        # ---------------- 左列：平移方式 / 应用于 / 时间
         left = QVBoxLayout()
         left.setSpacing(10)
 
@@ -219,7 +218,6 @@ class ShiftTimesDialog(dialogs.MiuixDialog):
 
         cols.addLayout(left, 5)
 
-        # ---------------- 右列：从历史加载 + 清除
         hist_box = QGroupBox("从历史加载")
         hist_lay = QVBoxLayout(hist_box)
         hist_lay.setSpacing(8)
@@ -338,7 +336,7 @@ class ShiftTimesDialog(dialogs.MiuixDialog):
         try:
             params = self.current_params()
         except ValueError:
-            self.err_label.setText("时间格式应为 H:MM:SS.cc（例如 0:00:00.85）")
+            self.err_label.setText("时间格式应为 H:MM:SS.cc，例如 0:00:00.85")
             self.err_label.show()
             self.ed_time.setFocus()
             return

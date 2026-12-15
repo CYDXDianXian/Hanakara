@@ -54,7 +54,7 @@ _COLOR_KV_RE = re.compile(
 _ASS_HEX_RE = re.compile(r"H([0-9A-Fa-f]{6,8})", re.IGNORECASE)
 
 def _normalize_ass_color(value: str) -> str:
-    """将 ASS color_table 里的颜色规范为 &HAABBGGRR&（兼容多余 &、小写与 6 位 hex）。"""
+    """将 ASS color_table 里的颜色规范为 &HAABBGGRR&，兼容多余 &、小写与 6 位 hex。"""
     match = _ASS_HEX_RE.search(str(value or ""))
     if not match:
         return "&H00FFFFFF&"
@@ -75,7 +75,7 @@ _ALIAS_FILE = "singer_aliases.json"
 
 
 def _known_singer_aliases() -> dict[str, list[str]]:
-    """本机演唱者别名表（数据目录下的 singer_aliases.json，仅本地使用）。"""
+    """本机演唱者别名表：数据目录下的 singer_aliases.json，仅本地使用。"""
     global _KNOWN_ALIASES_CACHE
     if _KNOWN_ALIASES_CACHE is not None:
         return _KNOWN_ALIASES_CACHE
@@ -332,7 +332,7 @@ def _dedupe_aliases(name: str, aliases: list[str]) -> list[str]:
 
 
 def parse_color_table_from_ass(path: str | Path) -> list[dict]:
-    """解析 ASS 模板（code once color_table）里的全部演唱者与代表色。"""
+    """解析 ASS 模板 color_table 里的全部演唱者与代表色。"""
     p = Path(path)
     if not p.is_file():
         return []
@@ -371,7 +371,7 @@ def merge_from_ass(
     *,
     update_existing: bool = False,
 ) -> tuple[list[dict], dict]:
-    """将 ASS 模板 color_table 合并到给定演唱者列表（不修改原列表），返回 (合并结果, 统计)。"""
+    """将 ASS 模板 color_table 合并到给定演唱者列表，不修改原列表；返回合并结果与统计。"""
     base = [_record(x) for x in (existing if existing is not None else load())]
     entries = parse_color_table_from_ass(path)
     if not entries:

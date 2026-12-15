@@ -102,7 +102,7 @@ class NewProjectDialog(QDialog):
         row.addWidget(self.path_edit, 1)
         row.addWidget(browse)
         l_lay.addLayout(row)
-        tip = QLabel("会自动复制一份到项目文件夹（大文件需要一点时间）；进入项目时抽一帧当封面。")
+        tip = QLabel("会自动复制一份到项目文件夹，大文件需要一点时间；进入项目时抽一帧当封面。")
         tip.setObjectName("DialogHint")
         l_lay.addWidget(tip)
         l_lay.addStretch(1)

@@ -165,7 +165,7 @@ class AlphaBar(QWidget):
         rect = self.rect().adjusted(1, 1, -1, -1)
         _checkerboard(p, rect, 7)
         grad = QLinearGradient(0, rect.top(), 0, rect.bottom())
-        # _transparency=0 在顶部（不透明 alpha=255），_transparency=255 在底部（全透明 alpha=0）
+        # 顶部 _transparency=0 不透明，底部 _transparency=255 全透明
         top = QColor(self._color)
         top.setAlpha(255)
         bottom = QColor(self._color)
@@ -236,7 +236,7 @@ class ColorPickerDialog(dialogs.MiuixDialog):
         super().__init__(
             parent,
             title="选择颜色",
-            subtitle="支持 HSV/HSL、RGB 与 ASS (&HBBGGRR&) 色值",
+            subtitle="支持 HSV、HSL、RGB 与 ASS 色值",
             surface="root",
             resizable=False,
         )

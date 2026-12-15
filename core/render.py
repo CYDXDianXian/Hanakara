@@ -2,14 +2,14 @@
 
 视频只编码一次；音轨可以「复制」或「自定义 WAV」：
     ffmpeg 解码 + 烧 main.ass → yuv4mpegpipe
-      → NVEncC 编码（H.264/HEVC/AV1，VBR/CBR）→ 纯视频 mkv
+      → NVEncC 编码 H.264/HEVC/AV1，支持 VBR/CBR → 纯视频 mkv
       → ffmpeg 复制视频 + 混入音轨：
-          on vocal  ：源视频第 1 条音轨（复制 / 或 WAV 自定义）
-          off vocal ：分离出的伴奏 FLAC（复制 / 或 WAV 自定义）
+          on vocal  ：源视频第 1 条音轨，可复制或 WAV 自定义
+          off vocal ：分离出的伴奏 FLAC，可复制或 WAV 自定义
       → 工程目录下的 `【标签】歌名 - 歌手 - 原唱.mkv` / `... - 伴奏.mkv`
 
-「复制」完全不重编码；「自定义」会解码成 WAV PCM（可选位深/采样率）。
-分离伴奏见 core/separate.py（MiliKara 运行时自带模型）。
+「复制」完全不重编码；「自定义」会解码成 WAV PCM，可选位深和采样率。
+分离伴奏见 core/separate.py，使用 MiliKara 运行时自带的模型。
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ DEFAULTS = {
     "codec": "hevc",          # hevc / h264 / av1
     "rate_mode": "vbr",       # vbr / cbr
     "bitrate": 800,           # kbps
-    "vbr_quality": 0,         # 0 = auto；VBR/CRF 质量（0-51）
+    "vbr_quality": 0,         # 0 = auto；VBR/CRF 质量 0-51
     "preset": "quality",      # performance / default / quality
     "depth": 8,               # 8 / 10
     "decode": "hw",           # hw / sw
@@ -41,17 +41,17 @@ DEFAULTS = {
     "burn": True,
     "gop": 0,                 # 0 = auto
     "custom": "",
-    # 音频轨（两条都可以保留 / 自定义参数）
+    # 音频轨：两条都可保留，也可自定义参数
     "orig_enabled": True,
     "inst_enabled": True,
     "orig_keep": True,
     "inst_keep": True,
     "orig_format": "copy",    # copy / custom
-    "orig_codec": "wav",      # wav / aac（自定义时）
-    "orig_depth": 24,         # 16 / 24（WAV 时）
-    "orig_rate": 48000,       # 44100 / 48000（自定义时）
-    "orig_bitrate": 320,      # kbps（AAC 时）
-    "orig_import": "",        # 导入文件路径（format=import 时）
+    "orig_codec": "wav",      # wav / aac，自定义时
+    "orig_depth": 24,         # 16 / 24，WAV 时
+    "orig_rate": 48000,       # 44100 / 48000，自定义时
+    "orig_bitrate": 320,      # kbps，AAC 时
+    "orig_import": "",        # 导入文件路径，format=import 时
     "inst_format": "copy",
     "inst_codec": "wav",
     "inst_depth": 24,
@@ -190,12 +190,12 @@ def toolchain_info() -> dict:
         "cpu_encoders": _detect_cpu_encoders(ffmpeg) if ffmpeg else {},
     }
     if not ffmpeg:
-        info["reason"] = "找不到 ffmpeg（PATH 里没有）"
+        info["reason"] = "PATH 里找不到 ffmpeg"
         return info
     if not nvenc_exists:
         info["reason"] = (
-            f"缺少 NVEncC：{nvenc}（可切换为 AMD AMF 或 CPU 软编）"
-            if amf_encs else f"缺少 NVEncC：{nvenc}（可切换为 CPU 软编）"
+            f"缺少 NVEncC：{nvenc}，可切换为 AMD AMF 或 CPU 软编"
+            if amf_encs else f"缺少 NVEncC：{nvenc}，可切换为 CPU 软编"
         )
     else:
         try:
@@ -213,7 +213,7 @@ def toolchain_info() -> dict:
 def _probe(media: Path) -> dict:
     ffprobe = shutil.which("ffprobe")
     if not ffprobe:
-        raise RenderError("找不到 ffprobe（PATH 里没有），无法读取视频信息")
+        raise RenderError("PATH 里找不到 ffprobe，无法读取视频信息")
     cmd = [ffprobe, "-v", "error",
            "-show_entries", ("stream=codec_type,codec_name,width,height,"
                              "r_frame_rate,sample_rate,channels,bit_rate:"
@@ -305,7 +305,7 @@ def base_name(project: dict, plan: dict | None = None) -> str:
 
 
 def planned_outputs(project: dict, params: dict | None = None) -> list[dict]:
-    """按参数算出要导出哪些文件（路径可以是还没生成的）。"""
+    """按参数算出要导出哪些文件，路径可以是还没生成的。"""
     plan = _plan(params)
     base = base_name(project, plan)
     d = projects.project_dir(project)
@@ -331,7 +331,7 @@ def planned_outputs(project: dict, params: dict | None = None) -> list[dict]:
 
 # ---------------------------------------------------------------- 参数
 def audio_suffix(item: dict, source_codec: str = "") -> str:
-    """单独音轨文件的扩展名（复制时尽量保持源容器）。"""
+    """单独音轨文件的扩展名，复制时尽量保持源容器。"""
     if item.get("format") == "custom":
         return ".wav" if item.get("codec") == "wav" else ".aac"
     if item.get("format") == "import":
@@ -545,7 +545,7 @@ def ffmpeg_cpu_command(
     out: Path,
     cpu_encoders: dict[str, str] | None = None,
 ) -> list[str]:
-    """纯 CPU 软编单进程命令（libx264 / libx265 / libsvtav1 或 libaom-av1）。"""
+    """纯 CPU 软编单进程命令，使用 libx264 / libx265 / libsvtav1 或 libaom-av1。"""
     ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
     enc_map = cpu_encoders or _detect_cpu_encoders(ffmpeg)
     codec = plan["codec"]
@@ -681,7 +681,7 @@ def ffmpeg_amf_command(
 
 # ---------------------------------------------------------------- 执行
 def _pump_lines(stream, sink: list, limit: int = 60, progress=None) -> None:
-    """把子进程输出按回车/换行切行（NVEncC 的进度条只回车不换行）。"""
+    """把子进程输出按回车/换行切行；NVEncC 的进度条只回车不换行。"""
     buf = ""
     splitter = "[" + chr(13) + chr(10) + "]"
     try:
@@ -723,7 +723,7 @@ def _run_ffmpeg_single_pipeline(
 ) -> dict:
     enc_idx = ff_cmd.index("-c:v") + 1 if "-c:v" in ff_cmd else -1
     enc_name = ff_cmd[enc_idx] if enc_idx >= 0 else label
-    log(f"› {label}（{enc_name}）")
+    log(f"› {label}：{enc_name}")
     fps = probe["fps"] or 30.0
     total_frames = max(1, int(round(probe["duration_s"] * fps)))
     duration_us = max(1, int(round(probe["duration_s"] * 1_000_000)))
@@ -777,7 +777,7 @@ def _run_ffmpeg_single_pipeline(
             break
         time.sleep(0.1)
         if time.monotonic() - started > 12 * 3600:
-            raise RenderError(f"{label} 超时（>12 小时）")
+            raise RenderError(f"{label} 超时：>12 小时")
     ff_code = ff_proc.wait()
     t_out.join(timeout=3)
     t_err.join(timeout=3)
@@ -787,7 +787,7 @@ def _run_ffmpeg_single_pipeline(
     if ff_code != 0 or not tmp_video.is_file() or tmp_video.stat().st_size < 256:
         _unlink(tmp_video)
         tail = " | ".join((ff_tail or ["未知错误"])[-4:])
-        raise RenderError(f"{label} 失败（{ff_code}）：{tail[:400]}")
+        raise RenderError(f"{label} 失败，退出码 {ff_code}：{tail[:400]}")
     return probe
 
 
@@ -825,7 +825,7 @@ def _run_pipeline(project: dict, workdir: Path, plan: dict, tmp_video: Path,
     total_frames = max(1, int(round(probe["duration_s"] * fps)))
     ff_cmd = ffmpeg_prep_command(media, workdir, plan, probe)
     ne_cmd = nvenc_command(plan, tmp_video)
-    log("› ffmpeg → " + Path(ne_cmd[0]).name + "（" + plan["codec"] + "）")
+    log("› ffmpeg → " + Path(ne_cmd[0]).name + "：" + plan["codec"])
 
     ff_proc = subprocess.Popen(ff_cmd, cwd=str(workdir), stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -881,7 +881,7 @@ def _run_pipeline(project: dict, workdir: Path, plan: dict, tmp_video: Path,
             break
         time.sleep(0.1)
         if time.monotonic() - started > 6 * 3600:
-            raise RenderError("编码超时（>6 小时）")
+            raise RenderError("编码超时：>6 小时")
     ne_code = ne_proc.wait()
     ff_code = ff_proc.wait()
     t_ne.join(timeout=3)
@@ -892,11 +892,11 @@ def _run_pipeline(project: dict, workdir: Path, plan: dict, tmp_video: Path,
     if ne_code != 0 or not tmp_video.is_file() or tmp_video.stat().st_size < 65536:
         _unlink(tmp_video)
         tail = " | ".join((ne_tail or ff_tail or ["未知错误"])[-4:])
-        raise RenderError(f"NVEncC 编码失败（{ne_code}）：{tail[:400]}")
+        raise RenderError(f"NVEncC 编码失败，退出码 {ne_code}：{tail[:400]}")
     if ff_code != 0 and not tmp_video.is_file():
         _unlink(tmp_video)
         tail = " | ".join((ff_tail or ["未知错误"])[-4:])
-        raise RenderError(f"ffmpeg 解码/烧字幕失败（{ff_code}）：{tail[:400]}")
+        raise RenderError(f"ffmpeg 解码/烧字幕失败，退出码 {ff_code}：{tail[:400]}")
     return probe
 
 
@@ -1009,7 +1009,7 @@ def _audio_line(project: dict, info: dict, item: dict, plan: dict,
     meta = separate.load_meta(project) or {}
     size = int(meta.get("instrumental_size") or 0)
     if not size:
-        return "FLAC・24 bits・44100 Hz（分离未就绪）"
+        return "FLAC・24 bits・44100 Hz・分离未就绪"
     kbps = int(size * 8 / max(duration, 0.1) / 1000)
     rate = int(meta.get("sample_rate") or 44100)
     return f"FLAC・24 bits・{rate} Hz・{kbps} kbps"
@@ -1127,12 +1127,12 @@ def encode(project: dict, workdir: Path, params: dict | None = None,
     if plan["encoder"] == "amf":
         amf_encs = info.get("amf_encoders") or {}
         if not info.get("amf_ok"):
-            raise RenderError("未检测到可用的 AMD AMF 硬件编码器（请确认 AMD 显卡/核显驱动已安装，或切换 NVENC / CPU 软编）")
+            raise RenderError("未检测到可用的 AMD AMF 硬件编码器：请确认 AMD 显卡/核显驱动已安装，或切换 NVENC / CPU 软编")
         if plan["codec"] not in amf_encs:
             supported = " / ".join(CODEC_NAMES[k] for k in amf_encs)
             raise RenderError(
                 f"当前 AMD 显卡/核显不支持 {CODEC_NAMES[plan['codec']]} AMF 硬件编码"
-                f"（可用：{supported}），请更换输出编码或使用 CPU 软编"
+                f"，可用：{supported}；请更换输出编码或使用 CPU 软编"
             )
         if plan["codec"] == "hevc" and plan["depth"] >= 10 and not info.get("amf_10bit_ok"):
             raise RenderError("当前 AMD 显卡/核显或驱动不支持 10-bit HEVC AMF，请将位深切换为 8 bit")
@@ -1158,8 +1158,8 @@ def encode(project: dict, workdir: Path, params: dict | None = None,
     if need_inst:
         sep_status = separate.status(project)
         if sep_status["state"] != "ready":
-            raise RenderError("伴奏还没准备好（" +
-                              (sep_status["reason"] or "人声分离未完成") + "）")
+            raise RenderError("伴奏还没准备好：" +
+                              (sep_status["reason"] or "人声分离未完成"))
         instrumental = Path(sep_status["instrumental"])
 
     enc_label = ENCODER_NAMES.get(plan["encoder"], "NVENC")
@@ -1292,7 +1292,7 @@ def export_cover(project: dict, name: str | None = None) -> Path:
     ffmpeg = shutil.which("ffmpeg")
     media = audio.project_media(project)
     if not ffmpeg or not media:
-        raise RenderError("没有封面，也找不到视频/ffmpeg，无法导出封面")
+        raise RenderError("没有封面，也找不到视频或 ffmpeg")
     proc = subprocess.run(
         [ffmpeg, "-v", "error", "-y", "-ss", "2", "-i", str(media),
          "-frames:v", "1", "-q:v", "2", str(target)],

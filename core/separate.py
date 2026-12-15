@@ -1,9 +1,9 @@
-"""⑥ 的前置：用 MiliKara 运行时把人声/伴奏分离出来，只保留伴奏。
+"""⑥ 的前置：用 MiliKara 运行时把人声/伴奏分离出来。
 
-- 引擎：MiliKara 1.3 便携版自带的 python + audio-separator（0.30.2），
+- 引擎：MiliKara 1.3 便携版自带的 python + audio-separator 0.30.2，
   不额外安装任何东西；模型用 MiliKara 自带的
   ``models/separation/model_mel_band_roformer_ep_3005_sdr_11.4360.ckpt``。
-- 产品里只需要伴奏：人声 stem 由 helper 删除，缓存只留 instrumental.flac。
+- 缓存同时保留 instrumental.flac 与 vocals.flac，③ 自动打轴可直接复用。
 - 进工程时后台跑一次，写入 ``work/audio/separation.json``；源视频变了自动失效。
 """
 from __future__ import annotations
@@ -135,7 +135,7 @@ def import_vocals(project: dict, source) -> dict:
         raise SeparationError(f"人声文件不存在：{src}")
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
-        raise SeparationError("找不到 ffmpeg（PATH 里没有），无法导入人声")
+        raise SeparationError("PATH 里找不到 ffmpeg，无法导入人声")
     work = work_audio(project)
     voc = vocals_path(project)
     tmp = work / "vocals.import.flac"
@@ -169,7 +169,7 @@ def import_vocals(project: dict, source) -> dict:
 
 
 def toolchain_info() -> dict:
-    """分离引擎状态（给 ⑥ 页面显示用）。"""
+    """分离引擎状态，给 ⑥ 页面显示用。"""
     info = {"ok": False, "reason": "", "runtime": "", "python": "",
             "model_dir": "", "model_ok": False, "helper": str(helper_path()),
             "engine": ""}
@@ -179,7 +179,7 @@ def toolchain_info() -> dict:
     info["python"] = rinfo.get("python") or ""
     info["engine"] = "audio-separator"
     if not runtime or not rinfo.get("ok"):
-        info["reason"] = "未找到 MiliKara 运行时（③ 自动打轴也需要它；可在③里选择目录）"
+        info["reason"] = "未找到 MiliKara 运行时；③ 自动打轴也需要它，可在 ③ 页面选择目录"
         return info
     model_dir = Path(runtime) / "models" / "separation"
     info["model_dir"] = str(model_dir)
@@ -232,7 +232,7 @@ def vocals_status(project: dict | None) -> dict:
 
 
 def status(project: dict | None) -> dict:
-    """ready / running（由调用方自己标记）/ missing / stale / unavailable。"""
+    """ready / running / missing / stale / unavailable；running 由调用方自己标记。"""
     out = {"state": "missing", "reason": "", "toolchain": toolchain_info(),
            "instrumental": "", "meta": None, "size": 0}
     if not project:
@@ -269,7 +269,7 @@ def status(project: dict | None) -> dict:
 def _extract_wav(media: Path, out: Path, log) -> None:
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
-        raise SeparationError("找不到 ffmpeg（PATH 里没有），无法抽取音轨")
+        raise SeparationError("PATH 里找不到 ffmpeg，无法抽取音轨")
     cmd = [ffmpeg, "-v", "error", "-y", "-i", str(media),
            "-map", "0:a:0", "-ac", "2", "-ar", "44100",
            "-c:a", "pcm_s16le", str(out)]
@@ -282,7 +282,7 @@ def _extract_wav(media: Path, out: Path, log) -> None:
 
 
 def _pump(stream, q) -> None:
-    """按 \\r / \\n 切行（tqdm 的进度条只回车不换行）。"""
+    """按 \\r / \\n 切行，tqdm 的进度条只回车不换行。"""
     buf = ""
     try:
         while True:

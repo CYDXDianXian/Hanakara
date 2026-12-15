@@ -24,7 +24,7 @@ from .widgets import Card, EditorFrame, Segmented, button
 
 JMDICT_URL = "https://www.edrdg.org/pub/Nihongo/JMdict_e.gz"
 TS_RE = re.compile(r"^\[\d{1,3}:\d{2}(?:[.:]\d{2,3})?\]")
-# 预渲染整段对齐方式：(设置值, 界面文字)
+# 预渲染整段对齐方式：设置值 → 界面文字
 PREVIEW_ALIGNS = (("left", "靠左"), ("center", "居中"), ("right", "靠右"))
 
 
@@ -615,7 +615,7 @@ class ReadingPage(QWidget):
         self.model_edit.setPlaceholderText("deepseek-chat")
         self.key_edit = QLineEdit(self._config.get("api_key", ""))
         self.key_edit.setEchoMode(QLineEdit.Password)
-        self.key_edit.setPlaceholderText("sk-…（只存在本机数据目录）")
+        self.key_edit.setPlaceholderText("sk-…，仅保存在本机数据目录")
         for row, (label, widget) in enumerate((
                 ("Base URL", self.base_edit), ("模型", self.model_edit),
                 ("API Key", self.key_edit))):
@@ -627,7 +627,7 @@ class ReadingPage(QWidget):
         lay.addLayout(form)
 
         ref_head = QHBoxLayout()
-        ref_label = QLabel("参考歌词（可选，只用于辅助判断）")
+        ref_label = QLabel("参考歌词，可选，仅用于辅助判断")
         ref_label.setObjectName("FieldLabel")
         ref_head.addWidget(ref_label)
         ref_head.addStretch(1)
@@ -952,7 +952,7 @@ class ReadingPage(QWidget):
             return
         self._load_current()
         self._schedule_autosave()
-        self.notified.emit(f"本地注音完成（{label}，{done} 页）")
+        self.notified.emit(f"本地注音完成：{label}，{done} 页")
 
     def _download_dict(self) -> None:
         if self._dict_job is not None and self._dict_job.isRunning():
@@ -975,7 +975,7 @@ class ReadingPage(QWidget):
         self.progress.setValue(100)
         self.msg.setText(f"完整词表就绪：{count} 词")
         self._refresh_dict_label()
-        self.notified.emit(f"完整词表已就绪（{count} 词）")
+        self.notified.emit(f"完整词表已就绪：{count} 词")
 
     def _dict_failed(self, err: str) -> None:
         self.progress.setValue(0)
@@ -999,7 +999,7 @@ class ReadingPage(QWidget):
             return
         self.progress_row.show()
         self.progress.setRange(0, 0)
-        self.msg.setText(f"请求模型中…（{page['name']}）")
+        self.msg.setText(f"请求模型中：{page['name']}")
         self.btn_online.setEnabled(False)
         self._persist_reference()
         job = OnlineJob(page["source"], self.reference_edit.toPlainText(),
@@ -1062,7 +1062,7 @@ class ReadingPage(QWidget):
                 if v_cnt > 0:
                     info += f" · 含逐字轴 {v_cnt} 行"
         if warnings:
-            info += f" · {len(warnings)} 行已回退本地，请人工核对（黄色）"
+            info += f" · {len(warnings)} 行已回退本地，请人工核对黄色行"
             self.result_info.setStyleSheet(
                 f"color:{C['warn']}; font-size:11px; font-weight:500;")
         else:

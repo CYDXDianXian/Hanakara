@@ -19,7 +19,7 @@ from .theme import C
 
 
 class ToolIconButton(QAbstractButton):
-    """自绘的音频工具栏图标按钮（复刻 Aegisub 那排图标的风格）。"""
+    """自绘的音频工具栏图标按钮，复刻 Aegisub 的图标风格。"""
 
     BLUE = QColor("#3482FF")
     RED = QColor("#FF5A5F")
@@ -228,7 +228,7 @@ class ToolIconButton(QAbstractButton):
 
 
 class SplitActionButton(QAbstractButton):
-    """切分条的取消/确认按钮（红/绿语义色，Miuix 圆角底）。"""
+    """切分条的取消/确认按钮，红/绿语义色，Miuix 圆角底。"""
 
     def __init__(self, kind: str, tip: str):
         super().__init__()
@@ -277,7 +277,7 @@ class SliderGlyph(QWidget):
         super().__init__()
         self.kind = kind
         self.setFixedSize(22, 14)
-        self.setToolTip({"hzoom": "水平缩放", "vzoom": "垂直缩放（波形高度）",
+        self.setToolTip({"hzoom": "水平缩放", "vzoom": "垂直缩放：波形高度",
                          "volume": "音量"}.get(kind, ""))
 
     def paintEvent(self, _event):  # noqa: N802
@@ -314,7 +314,7 @@ class SliderGlyph(QWidget):
 
 
 class KaraokeSplitBar(QWidget):
-    """Aegisub 式单行切分条：注音文本 + 空K（无文本音节）。"""
+    """Aegisub 式单行切分条：注音文本与无文本音节的空 K。"""
 
     edited = Signal()
     PAD = 5
@@ -368,7 +368,7 @@ class KaraokeSplitBar(QWidget):
     @staticmethod
     def _split_segment_text(seg: str, gi: int,
                             auto_hash: bool = True) -> tuple[str, str]:
-        """切分单段文本；默认切在 base|furi 注音部分时自动补 #| 前缀（auto_hash=False 则不补）。"""
+        """切分单段文本；默认切在 base|furi 注音部分时自动补 #| 前缀，auto_hash=False 时不补。"""
         left, right = seg[:gi], seg[gi:]
         pipe = seg.find("|")
         if auto_hash and pipe >= 0 and gi > pipe and not right.startswith("#"):
@@ -648,7 +648,7 @@ class KaraokeSplitBar(QWidget):
             marker = self._marker_prefix(self.segments[-1])
         self.segments.insert(index, marker)
         self.durations.insert(index, 0)
-        self.setToolTip("已插入空 K（默认 0ms），可拖动前后分割线分配时长")
+        self.setToolTip("已插入空 K，默认 0ms，可拖动前后分割线分配时长")
 
     def _insert_empty_gap(self, si: int, gi: int,
                           auto_hash: bool = True) -> bool:

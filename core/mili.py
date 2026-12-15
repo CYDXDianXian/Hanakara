@@ -1,13 +1,13 @@
 """③ 自动打轴：调用 MiliKara 便携版做逐音对齐，再转成工作台的 align artifact。
 
-MiliKara 是离线命令行工具（自带 Python / wav2vec2 模型 / ffmpeg，不监听端口）：
+MiliKara 是离线命令行工具，自带 Python / wav2vec2 模型 / ffmpeg，不监听端口：
   init → lyrics → audio → align → export alignment
 这里只负责三件事：
-  1. 找到 MiliKara 运行时（可手动指定，存进本地设置）；
-  2. 用工程的视频/音频 + ② 注音结果（LRC 行时间 + 去注音正文）跑 headless 对齐；
-  3. 把 MiliKara 的 alignment.json 转成我们自己的 units（base / furi / dur）。
+  1. 找到 MiliKara 运行时，可手动指定并存入本地设置；
+  2. 用工程的视频/音频和 ② 注音结果跑 headless 对齐，输入为 LRC 行时间与去注音正文；
+  3. 把 MiliKara 的 alignment.json 转成我们自己的 units，含 base / furi / dur。
 
-模型：NextFire/mms-300m-ForcedAligner-karaoke-ja-Latn（CC-BY-NC-SA-4.0，仅非商用）。
+模型：NextFire/mms-300m-ForcedAligner-karaoke-ja-Latn，CC-BY-NC-SA-4.0，仅非商用。
 """
 from __future__ import annotations
 
@@ -196,11 +196,11 @@ def _is_main_page(page: int, name: str) -> bool:
 def _split_pages(project: dict) -> tuple[list[dict], list[dict], list[dict], list[str]]:
     """把歌词行按页切分，决定这次能对齐哪些页。
 
-    - 有 LRC 锚点的页都参与对齐（lrc 模式，按时间排序喂给引擎）；
-    - 一个锚点都没有时，只跑主词页（plain 纯声学对齐），其它页本次跳过；
-    - 主词页可以没有显式锚点：如果 ④ 里已经有过对齐结果（artifacts.align），
-      直接把那些行时间当作软锚点用（主词不需要额外补锚点就能参与 lrc 对齐）；
-    - 没有任何可跑页（例如只有对唱页且没有锚点）才需要阻塞。
+    - 有 LRC 锚点的页都参与对齐，走 lrc 模式并按时间排序喂给引擎；
+    - 一个锚点都没有时，只跑主词页，走 plain 纯声学对齐；其它页本次跳过；
+    - 主词页可以没有显式锚点：如果 ④ 里已经有过对齐结果 artifacts.align，
+      直接把那些行时间当作软锚点用，主词无需额外补锚点即可参与 lrc 对齐；
+    - 没有任何可跑页时才需要阻塞，例如只有对唱页且没有锚点。
 
     返回 (全部行, 页信息, 本次可跑页, 本次跳过的页名)。
     """
@@ -267,7 +267,7 @@ def plan(project: dict) -> dict:
     lines, pages, runnable, skipped = _split_pages(project)
     media = media_path(project)
     runnable_names = [str(p["name"]) for p in runnable]
-    # 本次能跑的主词可以没有锚点；被跳过的页都是缺锚点（补完就能一起对齐）。
+    # 本次能跑的主词可以没有锚点；被跳过的页都缺锚点，补完即可一起对齐。
     mode = ("lrc" if any(int(p["anchors"]) > 0 for p in runnable)
             else "plain")
     anchors = sum(1 for line in lines if line["start"] is not None)
@@ -355,7 +355,7 @@ def _env(runtime: Path, home: Path) -> dict:
 
 
 def _pump(stream, sink: queue.Queue) -> None:
-    """把子进程输出按 \\r / \\n 切行推给队列（MiliKara 的进度是 \\r 不换行）。"""
+    """把子进程输出按 \\r / \\n 切行推给队列；MiliKara 的进度是 \\r 不换行。"""
     buf = ""
     try:
         while True:
@@ -419,7 +419,7 @@ def _run_cli(runtime: Path, env: dict, args: list[str], log, progress,
             log(text[:400])
     code = proc.wait()
     if code != 0:
-        raise MiliError(f"MiliKara {args[0]} 失败（退出码 {code}）")
+        raise MiliError(f"MiliKara {args[0]} 失败，退出码 {code}")
 
 
 # ---------------------------------------------------------------- 转换
@@ -535,7 +535,7 @@ def _unit_starts(line: dict) -> list[int]:
 
 
 def convert(project: dict, align: dict) -> tuple[dict, dict]:
-    """MiliKara alignment.json → 工作台 ③ artifact（页 / 行 / 音）。"""
+    """MiliKara alignment.json → 工作台 ③ artifact，按页 / 行 / 音组织。"""
     source = dict(project)
     # 只用 ① 歌词 / ② 注音；不带旧的时间轴兜底
     source["artifacts"] = {k: v for k, v in (project.get("artifacts") or {}).items()
@@ -547,7 +547,7 @@ def convert(project: dict, align: dict) -> tuple[dict, dict]:
         for li, line in enumerate(page.get("lines") or []):
             flat.append((pi, li, line))
     if not flat:
-        raise MiliError("没有可对齐的歌词行（先完成 ① 导入歌词）")
+        raise MiliError("没有可对齐的歌词行，先完成 ① 导入歌词")
 
     lyrics = (align.get("lyrics") or {}).get("lines") or []
     mk_texts: dict[str, str] = {}
@@ -599,7 +599,7 @@ def convert(project: dict, align: dict) -> tuple[dict, dict]:
             pi, li, our_line, converted, mk_units, mapping)
         matched += 1
 
-    # MiliKara 的 issue（short_unit/token_gap/...）带 line_id + unit_id；
+    # MiliKara 的 issue 带 line_id + unit_id，如 short_unit/token_gap；
     # 转成工作台的 (page, line, unit)，供③的问题音节视图和④双击定位。
     issues: list[dict] = []
     for raw in align.get("issues") or []:
@@ -734,7 +734,7 @@ def align_project(project: dict, workdir: Path, runtime: Path, progress, log,
                                      int(line["page"])))
     if skipped:
         log(f"跳过无锚点歌词页：{'、'.join(skipped)}"
-            "（补 LRC 锚点后再跑可一起对齐）")
+            "，补 LRC 锚点后再跑可一起对齐")
     log(f"歌词 {len(lines)} 行 · {len(runnable)} 页 · "
         f"锚点 {anchors} 行 · 模式 {mode.upper()}")
 
@@ -804,7 +804,7 @@ def align_project(project: dict, workdir: Path, runtime: Path, progress, log,
     progress(96, "转换时间轴")
     artifact, meta = convert(project, align)
     if skipped:
-        # 本次跳过的页保留工程里原有时间轴（不清成默认 0:00–0:05）
+        # 本次跳过的页保留工程里原有时间轴，不清成默认 0:00–0:05
         old_pages = {str(page.get("name") or ""): page
                      for page in (((project.get("artifacts") or {}).get("align")
                                    or {}).get("pages") or [])}
@@ -821,7 +821,7 @@ def align_project(project: dict, workdir: Path, runtime: Path, progress, log,
     try:
         assfile.save(A.to_ass(artifact), ass_path)
     except Exception as exc:  # noqa: BLE001
-        log(f"ASS 写出失败（不影响编辑）：{exc}")
+        log(f"ASS 写出失败，不影响编辑：{exc}")
     meta.update({
         "engine": f"{ENGINE_NAME} {info.get('version') or ''}".strip(),
         "mode": mode,

@@ -1,7 +1,7 @@
-"""项目仓库：一个项目 = 一个时间戳文件夹 + project.json（真实名字存在里面）。
+"""项目仓库：一个项目 = 一个时间戳文件夹 + project.json，真实名字存在里面。
 
 目录名只用时间戳，避免歌名里的空格、斜杠、emoji 进路径；
-project.json 就是「引射表」的真相，index.json 只是给人看的缓存。
+project.json 就是「映射表」的真相，index.json 只是给人看的缓存。
 """
 from __future__ import annotations
 
@@ -135,7 +135,7 @@ def copy_media(project: dict, src_path, progress=None) -> str:
 
 
 def ensure_local_media(project: dict, progress=None) -> bool:
-    """旧项目（只记了外部路径）打开时补一次复制；已有项目内副本则跳过。"""
+    """打开只记了外部路径的旧项目时补一次复制；已有项目内副本则跳过。"""
     source = project.get("source") or {}
     if source.get("kind") != "local":
         return False

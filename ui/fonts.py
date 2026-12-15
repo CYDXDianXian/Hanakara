@@ -1,8 +1,8 @@
 """ASS 字体名 → Qt 字体解析。
 
-ASS 的 Fontname 常写成完整字面名（如 `Zen Maru Gothic Black`、
-`Maruko Gothic CJKsc Medium`），而 Qt 的 QFont 只认 family + styleName；
-直接把完整名传给 QFont 会静默回退（Windows 上常见 Tahoma）。
+ASS 的 Fontname 常写成完整字面名，如 `Zen Maru Gothic Black`、
+`Maruko Gothic CJKsc Medium`，而 Qt 的 QFont 只认 family + styleName；
+直接把完整名传给 QFont 会静默回退，Windows 上常见 Tahoma。
 """
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ _FACE_CACHE: dict[str, tuple[str, str]] = {}
 
 
 def split_ass_font(name: str) -> tuple[str, str]:
-    """返回 Qt 的 (family, styleName)；无法拆分时返回 (原字体名, "")。"""
+    """返回 Qt 的 family 与 styleName；无法拆分时返回原字体名和空串。"""
     key = str(name or "").strip()
     if key in _FACE_CACHE:
         return _FACE_CACHE[key]
@@ -39,7 +39,7 @@ def split_ass_font(name: str) -> tuple[str, str]:
 
 
 def ass_font_base(name: str, fallback: QFont | None = None) -> QFont:
-    """按 ASS 完整字体名创建 QFont（不设置大小/粗细）。"""
+    """按 ASS 完整字体名创建 QFont，不设置大小和粗细。"""
     key = str(name or "").strip()
     if not key:
         return QFont(fallback) if fallback is not None else QFont()

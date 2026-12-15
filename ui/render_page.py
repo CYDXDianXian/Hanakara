@@ -1,9 +1,9 @@
-"""⑥ 压制导出页面（按用户草图排版）。
+"""⑥ 压制导出页面，按用户草图排版。
 
 版面：
-  左列：压制视频轨 → 处理音频轨（多选 + 保留此音轨）→ 输出文件 → 视频源/名称/标签
-  中列：输出预览（视频 + 单独音轨文件、Video/Audio 参数、状态与进度条）
-  右列：输出日志（每个步骤的实时记录）
+  左列：压制视频轨 → 处理音频轨，多选并保留此音轨 → 输出文件 → 视频源/名称/标签
+  中列：输出预览，含视频、单独音轨文件、Video/Audio 参数、状态与进度条
+  右列：输出日志，记录每个步骤的实时进展
   底部：状态、进度、取消、打开工程目录、开始压制
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ from .miuix import (
 from .theme import C
 from .widgets import Card, Chip, button
 
-ENCODERS = [("NVENC (N卡)", "nvenc"), ("AMD AMF (A卡/核显)", "amf"), ("CPU (软编)", "cpu")]
+ENCODERS = [("NVENC", "nvenc"), ("AMD AMF", "amf"), ("CPU", "cpu")]
 CODECS = [("HEVC", "hevc"), ("H.264", "h264"), ("AV1", "av1")]
 PRESETS = [("质量优先", "quality"), ("均衡", "default"), ("速度优先", "performance")]
 DEPTHS = [("8 bit", 8), ("10 bit", 10)]
@@ -35,8 +35,8 @@ AUDIO_DEPTHS = [("16 bits", 16), ("24 bits", 24)]
 AUDIO_RATES = [("48000 Hz", 48000), ("44100 Hz", 44100)]
 TAGS = list(settings.DEFAULT_EXPORT_TAGS)
 TRACKS = {
-    "orig": ("复制音频流（on vocal）", "原唱", "视频音轨"),
-    "inst": ("生成伴奏（off vocal）", "伴奏", "分离伴奏"),
+    "orig": ("复制音频流", "原唱", "视频音轨"),
+    "inst": ("生成伴奏", "伴奏", "分离伴奏"),
 }
 LANG = {"orig": "on vocal", "inst": "off vocal"}
 
@@ -47,7 +47,7 @@ QProgressBar::chunk { background:#3482FF; border-radius:2px; }
 
 
 class TagChip(Chip):
-    """可点选的标签（快捷选入视频名称的方括号里）。"""
+    """可点选的标签，点击后填入视频名称的方括号。"""
 
     clicked = Signal(str)
 
@@ -308,7 +308,7 @@ class RenderPage(QWidget):
         for kind in ("orig", "inst"):
             card.v.addWidget(self._build_track_row(kind))
 
-        # ---------------- 输出文件（一级标题）
+        # ---------------- 输出文件
         card.v.addSpacing(4)
         card.v.addWidget(self._section("输出文件", "file"))
         self.chk_cover = MiuixCheckBox("同时导出封面")
@@ -575,8 +575,8 @@ class RenderPage(QWidget):
         else:
             gpu_txt = "自动 GPU"
         self.cmb_encoder.setToolTip(
-            f"NVENC：{ver or self.tool.get('reason') or '不可用'}（设备：{gpu_txt}）\n"
-            f"AMD AMF (A卡/核显)：{amf_encs}\n"
+            f"NVENC：{ver or self.tool.get('reason') or '不可用'}，设备：{gpu_txt}\n"
+            f"AMD AMF：{amf_encs}\n"
             f"CPU 软编：{cpu_encs}"
         )
         self._refresh_run_state()
@@ -626,7 +626,7 @@ class RenderPage(QWidget):
             auto_sep = bool(settings.load().get("auto_separate_on_open", True))
             if state["state"] in ("missing", "stale"):
                 if not auto_sep:
-                    self._append_log("伴奏：已关闭自动分离（可在 ③ 或下方按钮手动分离）")
+                    self._append_log("伴奏：已关闭自动分离，可在 ③ 或下方按钮手动分离")
                 elif (not self._sep_auto_failed
                       and self._needs_separation()
                       and state["toolchain"].get("ok")):
@@ -657,12 +657,12 @@ class RenderPage(QWidget):
 
     def _sep_log_text(self) -> str:
         if self._sep_state == "ready":
-            return f"就绪（{self._sep_size / 1048576:.1f}MB，MelBand RoFormer）"
+            return f"就绪：{self._sep_size / 1048576:.1f}MB，MelBand RoFormer"
         if self._sep_state == "running":
             return "正在分离…"
         if self._sep_state == "failed":
             return "分离失败：" + (self._sep_reason or "未知错误")
-        return "未就绪" + ("（" + self._sep_reason + "）" if self._sep_reason else "")
+        return "未就绪" + ("：" + self._sep_reason if self._sep_reason else "")
 
     def _refresh_source(self) -> None:
         if not self.project:
@@ -1067,17 +1067,17 @@ class RenderPage(QWidget):
         if enc == "cpu":
             self.lbl_vbr_quality.setText("CRF 质量")
             self.spin_vbr_quality.setToolTip(
-                "0 = 按目标码率；1~51 = CRF 恒定质量（值越小画质越高，推荐 18~24）"
+                "0 = 按目标码率；1~51 = CRF 恒定质量，值越小画质越高，推荐 18~24"
             )
         elif enc == "amf":
             self.lbl_vbr_quality.setText("QVBR 质量")
             self.spin_vbr_quality.setToolTip(
-                "0 = VBR 峰值模式；1~51 = AMD AMF QVBR 质量目标（值越小画质越高，推荐 18~26）"
+                "0 = VBR 峰值模式；1~51 = AMD AMF QVBR 质量目标，值越小画质越高，推荐 18~26"
             )
         else:
             self.lbl_vbr_quality.setText("VBR 质量")
             self.spin_vbr_quality.setToolTip(
-                "0 = 自动；1~51 = NVENC 目标质量（值越小画质越高）"
+                "0 = 自动；1~51 = NVENC 目标质量，值越小画质越高"
             )
         self._refresh_preview()
         self._refresh_run_state()
@@ -1096,7 +1096,7 @@ class RenderPage(QWidget):
         self._sep_logged = set()
         self._refresh_run_state()
         self.status_hint.setText("正在分离伴奏…")
-        self._append_log("开始分离伴奏：MelBand RoFormer（MiliKara 内置）")
+        self._append_log("开始分离伴奏：MelBand RoFormer，MiliKara 内置")
         job = SeparationJob(self.project, self)
         self.sep_job = job
         job.progressed.connect(self._on_sep_progress)
@@ -1196,9 +1196,9 @@ class RenderPage(QWidget):
             enc_ok = bool(self.tool.get("nvenc_ok"))
             if not enc_ok:
                 if self.tool.get("amf_ok"):
-                    enc_err = "NVENC 不可用：请在上方切换为「AMD AMF (A卡/核显)」或「CPU (软编)」"
+                    enc_err = "NVENC 不可用：请在上方切换为「AMD AMF」或「CPU」"
                 elif self.tool.get("cpu_ok"):
-                    enc_err = "NVENC 不可用：请在上方将编码器切换为「CPU (软编)」"
+                    enc_err = "NVENC 不可用：请在上方将编码器切换为「CPU」"
                 else:
                     enc_err = self.tool.get("reason") or "压制工具链不可用"
         elif enc == "amf":
@@ -1209,8 +1209,8 @@ class RenderPage(QWidget):
                 enc_ok = False
                 supported = " / ".join(render.CODEC_NAMES[k] for k in amf_encs)
                 enc_err = (
-                    f"当前 A 卡/核显不支持 {render.CODEC_NAMES.get(codec, codec)} AMF"
-                    f"（支持：{supported}）"
+                    f"当前 A 卡/核显不支持 {render.CODEC_NAMES.get(codec, codec)} AMF，"
+                    f"支持：{supported}"
                 )
             elif codec == "hevc" and depth >= 10 and not self.tool.get("amf_10bit_ok"):
                 enc_ok = False

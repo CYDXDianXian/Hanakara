@@ -9,7 +9,7 @@ _ASS_RE = re.compile(r"^&?H([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})&?$")
 
 
 def ass_to_qcolor(value: str, fallback: str = "&H00FFFFFF&") -> QColor:
-    """ASS 颜色 → QColor。6 位视为 BBGGRR + alpha=00（不透明）。"""
+    """ASS 颜色 → QColor。6 位视为 BBGGRR + alpha=00，即不透明。"""
     text = str(value or "").strip()
     match = _ASS_RE.match(text)
     if not match:
@@ -45,7 +45,7 @@ def ass_display(value: str) -> str:
 
 
 def qcolor_to_ass_rgb(color: QColor | str) -> str:
-    """Aegisub 选色器里的 ASS 字段：&HBBGGRR&（不含 alpha）。"""
+    """Aegisub 选色器里的 ASS 字段：&HBBGGRR&，不含 alpha。"""
     qc = QColor(color) if not isinstance(color, QColor) else color
     if not qc.isValid():
         qc = QColor(255, 255, 255)

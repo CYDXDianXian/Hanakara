@@ -1,4 +1,4 @@
-"""Miuix / HyperOS 3 风格表单控件（自绘 radio / check / combo / spin + 图标）。"""
+"""Miuix / HyperOS 3 风格表单控件：自绘 radio / check / combo / spin 与图标。"""
 from __future__ import annotations
 
 import time
@@ -457,7 +457,7 @@ class _MiuixComboPopup(QFrame):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         base = QRectF(self.card.geometry())
-        # 多层柔和扩散阴影（避免 Qt.Popup 下 QGraphicsDropShadowEffect 离屏闪烁/异常）
+        # 多层柔和扩散阴影，避免 Qt.Popup 下 QGraphicsDropShadowEffect 离屏闪烁或异常
         for spread, dy, alpha in ((7.0, 5.0, 5), (5.0, 4.0, 8), (3.0, 3.0, 12), (1.5, 1.5, 16)):
             rect = base.adjusted(-spread, -spread + dy, spread, spread + dy)
             p.setPen(Qt.NoPen)

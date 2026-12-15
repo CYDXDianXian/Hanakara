@@ -156,7 +156,7 @@ class ReadingPage(QWidget):
         col = QVBoxLayout()
         col.setSpacing(6)
         col.addWidget(_title("② 注音"))
-        col.addWidget(_desc("输入 N 行，输出必须还是 N 行——一行对一行。"))
+        col.addWidget(_desc("输入 N 行，输出也必须是 N 行。"))
         head.addLayout(col, 1)
         head.addWidget(Chip("规划中", "purple"), 0, Qt.AlignTop)
         root.addLayout(head)

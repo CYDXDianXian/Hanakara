@@ -1,4 +1,4 @@
-"""Miuix 在线歌词搜索面板与可选弹窗（支持 chenmozhijin/LDDC 内核与内置多源回退）。"""
+"""Miuix 在线歌词搜索面板与可选弹窗，支持 chenmozhijin/LDDC 内核与内置多源回退。"""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QThread, Signal
@@ -77,10 +77,10 @@ class LyricSearchPanel(QWidget):
         lddc_info = lyric_search.lddc_status(self._cfg.get("lddc_dir", ""))
         engine = self._cfg.get("engine", "auto")
         if engine == "builtin":
-            return "内置多源引擎（QQ / 网易云 / 酷狗 / LRCLIB）"
+            return "内置多源引擎，覆盖 QQ / 网易云 / 酷狗 / LRCLIB"
         if lddc_info["available"]:
-            return f"LDDC 内核（{lddc_info['reason']}）"
-        return "内置多源引擎（未安装 LDDC 时自动回退）"
+            return f"LDDC 内核，{lddc_info['reason']}"
+        return "内置多源引擎，未安装 LDDC 时自动回退"
 
     # ------------------------------------------------------------------ UI
     def _build_ui(self, initial_query: str, show_cancel: bool = False) -> None:
@@ -88,14 +88,13 @@ class LyricSearchPanel(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
 
-        # 顶部搜索条卡片
         top_card = Card()
         top_card.v.setContentsMargins(14, 10, 14, 10)
         srow = QHBoxLayout()
         srow.setSpacing(8)
 
         self.query_edit = QLineEdit(initial_query.strip())
-        self.query_edit.setPlaceholderText("输入歌名、歌手或关键词（回车搜索）")
+        self.query_edit.setPlaceholderText("输入歌名、歌手或关键词，回车搜索")
         self.query_edit.returnPressed.connect(self._start_search)
         srow.addWidget(self.query_edit, 1)
 
@@ -111,7 +110,6 @@ class LyricSearchPanel(QWidget):
         top_card.v.addLayout(srow)
         root.addWidget(top_card)
 
-        # 中部：左搜索结果表格 + 右双栏预览
         mid = QHBoxLayout()
         mid.setSpacing(10)
 
@@ -189,7 +187,6 @@ class LyricSearchPanel(QWidget):
         mid.addWidget(right_card, 5)
         root.addLayout(mid, 1)
 
-        # 底部选项与操作栏卡片
         foot_card = Card()
         foot_card.v.setContentsMargins(14, 10, 14, 10)
         foot = QHBoxLayout()

@@ -1,4 +1,4 @@
-"""④ 编辑时轴（Aegisub 风格波形/频谱、逐音 \\k 校对、常驻 PCM 播放）。"""
+"""④ 编辑时轴：Aegisub 风格波形/频谱、逐音 \\k 校对、常驻 PCM 播放。"""
 from __future__ import annotations
 
 import copy
@@ -36,7 +36,7 @@ from .widgets import Card, Segmented, button
 
 
 def vzoom_to_gain(value: int) -> float:
-    """Aegisub 风格指数垂直缩放：0 -> 0.03125× (-30dB)，50 -> 1.0×，100 -> 32.0× (+30dB)。"""
+    """Aegisub 风格指数垂直缩放：0 -> 0.03125×，50 -> 1.0×，100 -> 32.0×。"""
     v = max(0.0, min(100.0, float(value)))
     return 2.0 ** ((v - 50.0) / 10.0)
 
@@ -266,8 +266,8 @@ class TimingPage(QWidget):
             sl.setStyleSheet(qss)
             return sl
 
-        self.hzoom = vslider(45, "水平缩放（0.2s – 120s 指数视野）")
-        self.vzoom = vslider(50, "垂直缩放（0.03× – 32×，当前 1.00×）")
+        self.hzoom = vslider(45, "水平缩放：0.2s – 120s 指数视野")
+        self.vzoom = vslider(50, "垂直缩放：0.03× – 32×，当前 1.00×")
         self.volume = vslider(80, "音量")
         glyph_row = QHBoxLayout()
         glyph_row.setSpacing(2)
@@ -322,8 +322,8 @@ class TimingPage(QWidget):
         self.btn_to_end = ToolIconButton("to_end", "播放所选起始到音频结束（T）", badge="T")
         bar.addWidget(self.btn_to_end)
         bar.addWidget(sep())
-        self.btn_commit = ToolIconButton("commit", "提交当前行（含切分草稿，Ctrl+Enter）")
-        self.btn_auto = ToolIconButton("auto", "时间编辑自动提交（切分草稿用工具条 ✓ 提交）")
+        self.btn_commit = ToolIconButton("commit", "提交当前行，含切分草稿（Ctrl+Enter）")
+        self.btn_auto = ToolIconButton("auto", "时间编辑自动提交；切分草稿用工具条 ✓ 提交")
         self.btn_auto.setCheckable(True)
         self.btn_auto_next = ToolIconButton("next", "提交后自动转到下一行")
         self.btn_auto_next.setCheckable(True)
@@ -365,13 +365,13 @@ class TimingPage(QWidget):
         bar.addWidget(self.duration_label)
         wave_card.v.addLayout(bar)
 
-        # 切分条（第 2 行固定 47px：Karaoke 切分条 / 行模式平移时轴工具行，切换无垂直跳变）
+        # 第二行固定 47px：Karaoke 切分条与行模式平移时轴工具行切换时无垂直跳变
         self.split_container = QWidget()
         self.split_container.setFixedHeight(47)
         split_lay = QHBoxLayout(self.split_container)
         split_lay.setContentsMargins(0, 0, 0, 0)
         split_lay.setSpacing(6)
-        self.split_cancel = SplitActionButton("cancel", "撤销本次切分/合并（回到已提交状态）")
+        self.split_cancel = SplitActionButton("cancel", "撤销本次切分/合并，回到已提交状态")
         self.split_bar = KaraokeSplitBar([])
         self.split_scroll = QScrollArea()
         self.split_scroll.setWidgetResizable(True)
@@ -411,7 +411,7 @@ class TimingPage(QWidget):
         self.btn_shift_times.setFixedHeight(32)
         self.btn_shift_times.setToolTip("批量延后或提前行开始/结束时间（Ctrl+I）")
         lt_lay.addWidget(self.btn_shift_times)
-        lt_hint = QLabel("左键选起点 · 右键选终点 · 拖拽红/蓝边界可调时间（拖至边缘自动滚动） · Ctrl+I 平移时轴")
+        lt_hint = QLabel("左键选起点 · 右键选终点 · 拖拽红/蓝边界可调时间，拖至边缘自动滚动 · Ctrl+I 平移时轴")
         lt_hint.setStyleSheet("color:#6E7480; font-size:12px;")
         lt_lay.addWidget(lt_hint)
         lt_lay.addStretch(1)
@@ -1167,7 +1167,7 @@ class TimingPage(QWidget):
         duration = max(200, end - start)
         media_ms = int(self.wave.duration_ms or self.wave.pcm_duration_ms or 0)
         view_span = hzoom_span(self.hzoom.value(), duration, media_ms)
-        self.hzoom.setToolTip(f"水平缩放（当前视野 {view_span / 1000.0:.2f}s）")
+        self.hzoom.setToolTip(f"水平缩放：当前视野 {view_span / 1000.0:.2f}s")
         center = (start + end) / 2.0
         view_start = int(center - view_span / 2)
         view_end = int(center + view_span / 2)
@@ -1222,7 +1222,7 @@ class TimingPage(QWidget):
         indices = target_line_indices(len(lines), rows, params.get("affect", "selected"))
         delta_ms = int(params.get("delta_ms", 0) or 0)
         if not indices or delta_ms == 0:
-            self.status_hint.setText("未修改任何行时间（偏移量为 0 或无目标行）")
+            self.status_hint.setText("未修改任何行时间：偏移量为 0 或无目标行")
             return 0
         self._snapshot()
         self._draft_start = None
@@ -1234,7 +1234,7 @@ class TimingPage(QWidget):
         self._select_table_row(target_row)
         self._select_line(target_row)
         self._emit_autosave()
-        self.status_hint.setText(f"已平移 {changed} 行（{delta_ms:+d}ms）")
+        self.status_hint.setText(f"已平移 {changed} 行，{delta_ms:+d}ms")
         self.notified.emit(f"已平移 {changed} 行")
         return changed
 
@@ -1250,7 +1250,7 @@ class TimingPage(QWidget):
         duration = max(200, end - start)
         media_ms = int(self.wave.duration_ms or self.wave.pcm_duration_ms or 0)
         view_span = hzoom_span(value, duration, media_ms)
-        self.hzoom.setToolTip(f"水平缩放（当前视野 {view_span / 1000.0:.2f}s）")
+        self.hzoom.setToolTip(f"水平缩放：当前视野 {view_span / 1000.0:.2f}s")
         anchor = None
         if self.wave.mode == "karaoke" and self.selected_unit >= 0:
             intervals = self.wave._unit_intervals()
@@ -1287,7 +1287,7 @@ class TimingPage(QWidget):
         self.hzoom.setValue(val)
         self.hzoom.blockSignals(False)
         self.hzoom.setToolTip(
-            f"水平缩放（当前视野 {max(0.2, (view_end - view_start) / 1000.0):.2f}s）")
+            f"水平缩放：当前视野 {max(0.2, (view_end - view_start) / 1000.0):.2f}s")
         self._schedule_save_timing_prefs()
 
     # ------------------------------------------------------------------ 编辑
@@ -1671,7 +1671,7 @@ class TimingPage(QWidget):
         self._pcm_playing = False
 
     def _reset_pcm_sink(self) -> None:
-        """静音并清空硬件缓冲，暂不重新挂流（待设置好新区间再 start）。"""
+        """静音并清空硬件缓冲，待设置好新区间再重新挂流。"""
         if self._pcm_feed is not None:
             self._pcm_feed.clear()
         if self._pcm_sink is not None:
@@ -1739,7 +1739,7 @@ class TimingPage(QWidget):
             return False
 
     def _reset_playhead_pos(self) -> int:
-        """返回当前模式/选区对应的起点时间（毫秒）。"""
+        """返回当前模式或选区对应的起点毫秒时间。"""
         if (self.wave.mode == "karaoke"
                 and 0 <= self.selected_unit < len(self.draft_units)):
             intervals = self.wave._unit_intervals()
@@ -2235,7 +2235,7 @@ class TimingPage(QWidget):
             "page_snapshot": copy.deepcopy(page),
             "line_index": self.line_index,
         }
-        self.status_hint.setText("拖拽行边界…（视口已锁定）")
+        self.status_hint.setText("拖拽行边界…，视口已锁定")
 
     def _apply_boundary(self, which: str, start: int, end: int) -> tuple[int, int, list[dict]] | None:
         line = self.current_line()
@@ -2509,7 +2509,7 @@ class TimingPage(QWidget):
     def _on_vzoom(self, value: int) -> None:
         gain = vzoom_to_gain(value)
         self.wave.gain = gain
-        self.vzoom.setToolTip(f"垂直缩放（0.03× – 32×，当前 {gain:.2f}×）")
+        self.vzoom.setToolTip(f"垂直缩放：0.03× – 32×，当前 {gain:.2f}×")
         self.wave._invalidate_wave()
         self.wave.update()
         self._schedule_save_timing_prefs()
@@ -2592,7 +2592,7 @@ class TimingPage(QWidget):
             self.volume.setValue(int(prefs["volume"]))
             gain = vzoom_to_gain(int(prefs["vzoom"]))
             self.wave.gain = gain
-            self.vzoom.setToolTip(f"垂直缩放（0.03× – 32×，当前 {gain:.2f}×）")
+            self.vzoom.setToolTip(f"垂直缩放：0.03× – 32×，当前 {gain:.2f}×")
             self._on_volume(int(prefs["volume"]))
             self.link_button.setChecked(bool(prefs["link_sliders"]))
         except Exception:  # noqa: BLE001

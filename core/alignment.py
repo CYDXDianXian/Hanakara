@@ -1,11 +1,11 @@
-"""③ 编辑时轴的数据模型：行 / 音节（音） / 时间。
+"""③ 编辑时轴的数据模型：行 / 音节 / 时间。
 
 对外只暴露纯 dict，方便直接存 project.json 的 artifacts.align：
 {
   "created": 0.0,
   "pages": [
     {"name": "主词", "lines": [
-       {"text": "{漢|かん}...",   # ② 出来的注音原文（不含时间戳）
+       {"text": "{漢|かん}...",   # ② 出来的注音原文，不含时间戳
         "plain": "漢...",         # 去掉注音后的可读文本
         "start": 11630, "end": 13260,
         "units": [{"base": "漢", "furi": "かん", "dur": 16}, ...]}
@@ -72,7 +72,7 @@ def apply_durations(units: list[dict], start: int, end: int) -> None:
 
 
 def apply_verbatim_to_units(units: list[dict], vline: dict) -> tuple[int, int]:
-    """将在线检索得到的逐字毫秒时间映射到（可能已带注音的）units，返回 (start, end)。"""
+    """将在线检索得到的逐字毫秒时间映射到 units，units 可能已带注音；返回 (start, end)。"""
     words = vline.get("words") or []
     start = int(vline.get("start", 0))
     end = int(vline.get("end", start))
@@ -168,7 +168,7 @@ def refresh_plain(line: dict) -> None:
 
 
 def line_text_from_units(line: dict) -> str:
-    """把 units 还原成 ② 的 {base|furi} 形式（# 续段变成 {#|furi}）。"""
+    """把 units 还原成 ② 的 {base|furi} 形式，# 续段变成 {#|furi}。"""
     out: list[str] = []
     for unit in line.get("units", []):
         base = unit.get("base", "")
@@ -215,7 +215,7 @@ def _normalize_page(page: dict) -> dict:
             value = str(line.get(key) or "").strip()
             if value:
                 out[key] = value
-        # 翻译视图的逐字演唱者标注（与翻译字符一一对应；空串表示沿用行 actor）。
+        # 翻译视图的逐字演唱者标注，与翻译字符一一对应；空串表示沿用行 actor。
         trans_actors = line.get("translation_actors")
         if isinstance(trans_actors, list) and trans_actors:
             out["translation_actors"] = [
@@ -234,7 +234,7 @@ def normalize(artifact: dict | None) -> dict | None:
 
 
 def _source_pages(project: dict) -> list[dict]:
-    """所有导入歌词页（主词/对唱/和声…），空页也保留。
+    """所有导入歌词页，包括主词、对唱、和声等，空页也保留。
 
     ② 的注音结果只覆盖实际注音过的页；其它页直接回退到 ① 的原词，
     不能因为某一页没有注音/为空就把整页从 ④⑤ 的轨道里丢掉。
@@ -347,7 +347,7 @@ def _build_source_page(page: dict) -> dict:
 
 
 def build(project: dict) -> dict:
-    """保留已有时间轴，同时补齐后来新增的歌词页（空页也不丢）。"""
+    """保留已有时间轴，同时补齐后来新增的歌词页，空页也不丢。"""
     existing = normalize((project.get("artifacts") or {}).get("align"))
     existing_by_name: dict[str, dict] = {}
     if existing:
@@ -364,7 +364,7 @@ def build(project: dict) -> dict:
             pages_out.append(_build_source_page(src_page))
         else:
             pages_out.append(old)
-    # 已有 align 的页面即使 ① 里暂时清空也保留（不可删除）
+    # 已有 align 的页面即使 ① 里暂时清空也保留，不可删除
     for page in (existing or {}).get("pages") or []:
         name = str(page.get("name") or "主词")
         if name not in source_names:
@@ -378,7 +378,7 @@ def build(project: dict) -> dict:
 
 
 def build_page_from_verbatim(project: dict, page_index: int = 0) -> dict | None:
-    """用最新 ② 注音（或 ① 原词）+ ① verbatim 逐字轴重建指定页 align 数据。"""
+    """用最新 ② 注音或 ① 原词，配合 ① verbatim 逐字轴重建指定页 align 数据。"""
     if not project:
         return None
     src_pages = _source_pages(project)
@@ -405,7 +405,7 @@ def build_page_from_verbatim(project: dict, page_index: int = 0) -> dict | None:
 
 def reset_page_defaults(project: dict, page_index: int,
                         start: int = 0, end: int = 5000) -> bool:
-    """把新建页恢复成 Aegisub 新行默认区间（0:00.00–0:05.00）。
+    """把新建页恢复成 Aegisub 新行默认区间 0:00.00–0:05.00。
 
     已经是默认值时不改动工程、不写盘，避免每次进「手动补时轴」都白存一次。
     """
@@ -543,7 +543,7 @@ def _make_parsed_unit(dur: int, body: str, actor: str) -> dict:
 
 
 def parse_karaoke_text(text: str) -> list[dict] | None:
-    """把 {\\kX}base|furi...（兼容 \\kf/\\ko/\\K 与 \\-actor）解析回 units；无 k 标签返回 None。"""
+    """把 {\\kX}base|furi... 解析回 units，兼容 \\kf/\\ko/\\K 与 \\-actor；无 k 标签返回 None。"""
     text = str(text or "")
     units: list[dict] = []
     found_k = False
@@ -593,7 +593,7 @@ def parse_karaoke_text(text: str) -> list[dict] | None:
 
 
 def scale_durations(units: list[dict], total_cs: int) -> None:
-    """行边界拖动后，按比例缩放各音时长（保留相对 k 值与 k=0 空 K）。"""
+    """行边界拖动后，按比例缩放各音时长，保留相对 k 值与 k=0 空 K。"""
     if not units:
         return
     total_cs = max(0, int(total_cs))

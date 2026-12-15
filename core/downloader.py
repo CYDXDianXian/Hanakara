@@ -1,8 +1,8 @@
 """yt-dlp 下载：1080p 上限 + 最高画质封面 + NVENC 转码。
 
-注意：yt-dlp 路径必须在主线程解析好再传进来。
-（某些受限环境里在线程内调用 shutil.which / os.access 会卡死，真实机器上通常没事，
-但先解析再传参没有代价，也顺手避免了重复探测。）
+注意：yt-dlp 路径必须在主线程解析好再传进来。某些受限环境里在线程内调用
+shutil.which / os.access 会卡死，真实机器上通常没事，但先解析再传参没有代价，
+也顺手避免了重复探测。
 """
 from __future__ import annotations
 
@@ -101,7 +101,7 @@ class DownloadJob(QThread):
                 raw = b""
             if raw:
                 self._line(raw.decode("utf-8", "replace").rstrip("\r\n"))
-            # 进程结束就收工：不依赖管道 EOF（孙进程可能仍握着句柄）
+            # 进程结束就收工：不依赖管道 EOF，孙进程可能仍握着句柄
             if self._proc.poll() is not None:
                 while True:
                     try:
@@ -151,7 +151,7 @@ class DownloadJob(QThread):
                 video = self._pick_video()
 
             if video is None:
-                self.failed.emit(f"没有拿到视频文件（yt-dlp 退出码 {code}）")
+                self.failed.emit(f"没有拿到视频文件，yt-dlp 退出码 {code}")
                 return
 
             cover = self._pick_thumb()
@@ -174,7 +174,7 @@ class DownloadJob(QThread):
         return files[0]
 
     def _pick_thumb(self) -> Path | None:
-        """只挑文件，不做格式转换（PIL 在线程里不可靠，转换放到主线程）。"""
+        """只挑文件，不做格式转换；PIL 在线程里不可靠，转换放到主线程。"""
         for pat in ("video.jpg", "video.jpeg", "video.webp", "video.png"):
             p = self.outdir / pat
             if p.is_file() and p.stat().st_size > 0:
@@ -183,7 +183,7 @@ class DownloadJob(QThread):
 
 
 def to_cover(thumb: Path | None, outdir: Path) -> Path | None:
-    """主线程调用：把任意格式封面转成 cover.jpg（用 ffmpeg，不引 Pillow）。"""
+    """主线程调用：用 ffmpeg 把任意格式封面转成 cover.jpg，不引 Pillow。"""
     if not thumb or not thumb.is_file():
         return None
     target = outdir / "cover.jpg"

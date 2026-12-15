@@ -1,10 +1,4 @@
-"""实时渲染播放器：视频 + libass 实时出帧 + 音频时钟 + 可跳转进度条。
-
-画面不是预先压好的视频，而是「跳到哪就现场渲染哪」：
-  - 暂停时拖动/点击进度条 → 用 ASS 时间窗渲染单帧（约 0.25s）；
-  - 播放时 → ffmpeg 流式输出 960×540/30fps 的 BGRA 帧，音频用 QMediaPlayer，
-    画面跟着音频时钟走，声音不会和歌词错位。
-"""
+"""实时渲染播放器：视频 + libass 实时出帧 + 音频时钟 + 可跳转进度条。"""
 from __future__ import annotations
 
 import hashlib
@@ -303,7 +297,7 @@ class StreamReader(QThread):
 
 # ---------------------------------------------------------------- 代理
 class ProxyJob(QThread):
-    """生成预览代理（原片 → 960×540 关键帧密集 H.264），一次生成、永久加速。"""
+    """生成预览代理：原片 → 960×540 关键帧密集 H.264，一次生成、永久加速。"""
 
     progressed = Signal(int, str)
     done = Signal(dict)
@@ -405,8 +399,8 @@ class RenderPlayer(QWidget):
         self.project: dict | None = None
         self.workdir: Path | None = None
         self.ass_path: Path | None = None
-        self.media: Path | None = None          # 音频源（原片）
-        self.frame_media: Path | None = None    # 出帧源（预览代理 / 原片 / None=黑底）
+        self.media: Path | None = None          # 音频源：原片
+        self.frame_media: Path | None = None    # 出帧源：预览代理 / 原片 / None=黑底
         self._duration = 0
         self._position = 0
         self._playing = False
@@ -757,13 +751,13 @@ class RenderPlayer(QWidget):
         self.canvas.set_badge("")
         if self.isVisible() and not self._playing:
             self.render_still(self._position)
-        self.notified.emit(f"预览代理已就绪（{meta.get('pipeline', '')}）：跳转更快了")
+        self.notified.emit(f"预览代理已就绪：{meta.get('pipeline', '')}，跳转更快了")
 
     def _on_proxy_failed(self, msg: str) -> None:
         self._proxy_job = None
         self._proxy_failed = True
         self.canvas.set_badge("")
-        self.notified.emit(f"预览加速不可用，继续用原片（跳转稍慢）：{msg}")
+        self.notified.emit(f"预览加速不可用，继续用原片，跳转稍慢：{msg}")
 
     def _stop_proxy(self) -> None:
         job = self._proxy_job
@@ -1051,7 +1045,7 @@ class RenderPlayer(QWidget):
         self.render_still(ms)
 
     def render_still(self, ms: int) -> None:
-        """把画面切到某一时刻（暂停状态）；命中缓存时同步复用，不重跑 ffmpeg。"""
+        """暂停状态下把画面切到指定时刻；命中缓存时同步复用，不重跑 ffmpeg。"""
         if not self._ready or self.ass_path is None:
             return
         self._stop_still(wait=False)

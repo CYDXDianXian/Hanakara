@@ -1,11 +1,11 @@
 """数据目录：与程序分离，更新 exe 不会动到工程。
 
 优先级：
-  1. 环境变量 KARA_DATA（测试/自定义用）
-  2. 便携模式：程序目录下有 portable.flag（或 KARA_PORTABLE=1）→ 程序目录/data
+  1. 环境变量 KARA_DATA，测试/自定义用
+  2. 便携模式：程序目录下有 portable.flag 或 KARA_PORTABLE=1 → 程序目录/data
   3. 默认：%LOCALAPPDATA%\\Hanakara
 
-旧版本把 data 放在程序目录里；首次启动会把这类旧工程**复制**到新位置（不删原件）。
+旧版本把 data 放在程序目录里；首次启动会把这类旧工程**复制**到新位置，不删原件。
 """
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ DATA = program_dir() / "data"
 
 
 def _resolve() -> Path:
-    """按优先级找一个可写目录，并记录原因（显示在状态栏提示里）。"""
+    """按优先级找一个可写目录，并记录原因供状态栏显示。"""
     global REASON
 
     custom = os.environ.get("KARA_DATA")
@@ -69,7 +69,7 @@ def _resolve() -> Path:
     if is_portable():
         p = program_dir() / "data"
         if _writable(p):
-            REASON = "便携模式（portable.flag）"
+            REASON = "便携模式，portable.flag"
             return p
 
     local = os.environ.get("LOCALAPPDATA")
@@ -81,12 +81,12 @@ def _resolve() -> Path:
 
     p = Path.home() / "Documents" / APP_NAME
     if _writable(p):
-        REASON = "文档目录（LOCALAPPDATA 不可写）"
+        REASON = "文档目录，LOCALAPPDATA 不可写"
         return p
 
     p = program_dir() / "data"
     _writable(p)
-    REASON = "程序目录（其它位置都不可写）"
+    REASON = "程序目录，其它位置都不可写"
     return p
 
 
@@ -94,7 +94,7 @@ DATA = _resolve()
 
 
 def _legacy_dirs() -> list[Path]:
-    # 旧版本：data 在程序目录；开发态：app/data
+    # 旧版本把 data 放在程序目录
     return [program_dir() / "data"]
 
 

@@ -91,7 +91,7 @@ class _StyleCellTile(QFrame):
             meta_text = f"{font} · {size}pt"
             meta_color = "#7E8594"
         else:
-            meta_text = "脚本中缺失（点击创建并编辑）"
+            meta_text = "脚本中缺失，点击创建并编辑"
             meta_color = "#B4761B"
         meta_lbl = QLabel(meta_text)
         meta_lbl.setStyleSheet(f"color:{meta_color}; font-size:11px;")
@@ -117,11 +117,8 @@ class _StyleCellTile(QFrame):
 
 
 class StyleManagerDialog(dialogs.MiuixDialog):
-    """项目内只展示启用轨道与样式对；独立模式提供脚本样式列表。"""
-
     def __init__(self, source_path: Path, project: dict | None = None, parent=None):
-        subtitle = ("仅展示当前工程已启用的歌词区域与绑定样式；完整样式库请到「设置 → 样式库管理」。"
-                    if project else "查看与编辑当前 ASS 脚本样式")
+        subtitle = "当前工程已启用的样式" if project else "当前 ASS 脚本样式"
         super().__init__(
             parent,
             title="样式管理器",
@@ -158,7 +155,7 @@ class StyleManagerDialog(dialogs.MiuixDialog):
         self.scope_seg.changed.connect(
             lambda val: self.project_stack.setCurrentIndex(0 if val == "启用轨道样式" else 1))
         seg_row.addWidget(self.scope_seg)
-        seg_hint = QLabel("功能性样式（Intro / 演唱者 / 播放器 / Default）已隔离保护，不可删除或改名")
+        seg_hint = QLabel("Intro / 演唱者 / 播放器 / Default 等功能性样式已隔离保护，不可删除或改名")
         seg_hint.setStyleSheet("color:#8A909C; font-size:12px;")
         seg_row.addWidget(seg_hint, 1)
         self.body.addLayout(seg_row)
@@ -222,7 +219,7 @@ class StyleManagerDialog(dialogs.MiuixDialog):
         active_lay.addWidget(table_card, 1)
         self.project_stack.addWidget(page_active)
 
-        # Page 1: 功能性样式（隔离区）
+        # Page 1: 功能性样式
         func_scroll = QScrollArea()
         func_scroll.setWidgetResizable(True)
         func_scroll.setFrameShape(QFrame.NoFrame)
@@ -382,7 +379,7 @@ class StyleManagerDialog(dialogs.MiuixDialog):
 
         StyleEditorDialog(
             values, self, apply,
-            scope="当前工程（应用模板后生效）").exec()
+            scope="当前工程，应用模板后生效").exec()
         self._refresh_project_table()
         self._refresh_functional_panel()
 
@@ -417,7 +414,7 @@ class StyleManagerDialog(dialogs.MiuixDialog):
                     )
                     info.setStyleSheet("color:#667085; font-size:12px;")
                 else:
-                    info = QLabel("模板缺失（点击编辑或恢复默认）")
+                    info = QLabel("模板缺失，点击编辑或恢复默认")
                     info.setStyleSheet("color:#B4761B; font-size:12px;")
                 row.addWidget(info, 1)
                 btn_edit = button("编辑", "Secondary")
@@ -759,10 +756,10 @@ class StyleManagerDialog(dialogs.MiuixDialog):
     def _mark_script_changed(self) -> None:
         self._dirty = True
         if self.project:
-            self.status.setText("样式已保存到当前工程（重新应用模板后生效）")
+            self.status.setText("样式已保存到当前工程，重新应用模板后生效")
             self._persist_project_styles()
         else:
-            self.status.setText("当前脚本样式已修改（保存后生效）")
+            self.status.setText("当前脚本样式已修改，保存后生效")
 
     def _persist_project_styles(self) -> bool:
         if not self.project:

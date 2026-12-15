@@ -1,13 +1,12 @@
 """⑤ 实时渲染预览：ASS 时间窗切片 + ffmpeg 流式出帧。
 
-为什么不用「每次都喂整份 main.ass」：
-  模板展开后的 main.ass 有 2.4 万条事件 / 4MB，libass 每次初始化都要整份解析
-  （实测 ~280ms），导致每次跳转接近 0.45s。这里按时间切片——只把「结束时间
-  晚于目标时刻」的事件写成一个小 ASS（几十~几百 KB），跳转降到 ~0.25s。
+模板展开后的 main.ass 有约 2.4 万条事件、4MB，libass 每次初始化都要整份解析，
+实测约 280ms，每次跳转接近 0.45s。这里按时间切片，只把结束时间晚于目标时刻的
+事件写成小 ASS，几十到几百 KB，跳转降到约 0.25s。
 
-视频定位用 `-copyts -ss T`（输入侧快速定位 + 保留原时间戳）：
-  不加 -copyts 时 ffmpeg 会把定位点的时间戳归零，ASS 就整体偏移了（实测错位）；
-  加了之后与「从头解码再丢帧」的精确结果逐像素一致。
+视频定位用 `-copyts -ss T`，输入侧快速定位并保留原时间戳。不加 -copyts 时
+ffmpeg 会把定位点时间戳归零，ASS 整体偏移；加了之后与从头解码再丢帧的结果
+逐像素一致。
 
 输出固定 960×540 / 30fps / BGRA rawvideo，交给 Qt 直接用，不落盘。
 """
@@ -33,7 +32,7 @@ PREVIEW_DIR = "preview"
 STILL_ASS = "still.ass"
 TAIL_ASS = "tail.ass"
 
-# 预览代理：把原片（可能是 1080p60 AV1）转成 960×540/30fps、关键帧密集的 H.264，
+# 预览代理：把原片转成 960×540/30fps、关键帧密集的 H.264，
 # 定位时最多只需要解码 0.5s 画面，跳转从 0.3~1s 降到 ~0.15s。
 PROXY_NAME = "proxy.mp4"
 PROXY_META = "proxy.json"
@@ -58,7 +57,7 @@ def available() -> tuple[bool, str]:
     exe = ffmpeg_path()
     if exe:
         return True, exe
-    return False, "找不到 ffmpeg（PATH 里没有），实时渲染不可用"
+    return False, "PATH 里找不到 ffmpeg，实时渲染不可用"
 
 
 def _decode(raw: bytes) -> str:
@@ -139,7 +138,7 @@ class AssIndex:
         """把与 [from_ms, until_ms] 相交的事件写成独立 ASS。
 
         from_ms 只按「结束时间」过滤：开始得很早、但到 from_ms 还没结束的长事件
-        （整段歌词 / 演唱者卡）也必须带上，否则画面上会缺东西。
+        也必须带上，比如整段歌词、演唱者卡；否则画面上会缺东西。
         """
         out = Path(out)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -181,7 +180,7 @@ def preview_dir(workdir: Path) -> Path:
 
 
 def still_ass(workdir: Path, index: AssIndex, at_ms: int) -> Path:
-    """静帧用的小切片：目标时刻之后 1s 内开始的事件也带上（防首帧晚一点点）。"""
+    """静帧用的小切片：目标时刻之后 1s 内开始的事件也带上，防首帧晚一点点。"""
     at_ms = max(0, int(at_ms))
     out = preview_dir(workdir) / STILL_ASS
     index.write_slice(out, at_ms, at_ms + 1000)
@@ -198,7 +197,7 @@ def tail_ass(workdir: Path, index: AssIndex, from_ms: int) -> Path:
 
 # ---------------------------------------------------------------- 命令
 def _sub_path(workdir: Path, path: Path) -> str:
-    """ffmpeg 的 subtitles 滤镜里用相对 workdir 的路径（避免 Windows 盘符转义）。"""
+    """ffmpeg 的 subtitles 滤镜里用相对 workdir 的路径，避免 Windows 盘符转义。"""
     try:
         return Path(path).resolve().relative_to(Path(workdir).resolve()).as_posix()
     except ValueError:
@@ -422,7 +421,7 @@ class ProxyCancelled(PreviewError):
 
 def build_proxy(media: Path, workdir: Path, duration_ms: int = 0,
                 progress=None, cancelled=None) -> dict:
-    """生成预览代理（同步；UI 放到线程里跑）。"""
+    """生成预览代理，同步执行，UI 放到线程里跑。"""
     media = Path(media)
     workdir = Path(workdir)
     progress = progress or (lambda pct, msg: None)
@@ -446,7 +445,7 @@ def build_proxy(media: Path, workdir: Path, duration_ms: int = 0,
             break
     if chosen is None:
         raise PreviewError("没有可用的解码/编码链路，无法生成预览代理")
-    progress(1, f"生成预览代理（{chosen['name']}）")
+    progress(1, f"生成预览代理：{chosen['name']}")
     cmd = _proxy_cmd(media, chosen, tmp)
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             stdin=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)

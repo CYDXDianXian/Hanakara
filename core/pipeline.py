@@ -1,6 +1,6 @@
 """流水线定义、工程模型与歌词校验。
 
-设计约束（空壳阶段先钉死）：
+设计约束：
   1. 行数在「编辑」阶段定型，之后所有阶段不得增删行；
   2. 空行保留为空行占位，用于分段；
   3. 头标签 / 署名行在导出时一次性剥离，不进歌词体。
@@ -23,7 +23,7 @@ STAGES = [
     {
         "id": "reading",
         "label": "② 注音",
-        "desc": "本地词表 / 在线 API（OpenAI 兼容）给汉字加注音",
+        "desc": "本地词表 / 在线 OpenAI 兼容 API 给汉字加注音",
         "impl": "real",
     },
     {
@@ -35,7 +35,7 @@ STAGES = [
     {
         "id": "align",
         "label": "④ 编辑时轴",
-        "desc": "在草稿上逐行校对时间轴（Aegisub 式波形 / 逐音 k）",
+        "desc": "在草稿上逐行校对时间轴：Aegisub 式波形 / 逐音 k",
         "impl": "real",
     },
     {
@@ -81,7 +81,7 @@ def touch(project: dict) -> dict:
 
 
 def mark_stale(project: dict, from_stage: str) -> None:
-    """上游变了，下游一律置 stale（不删产物）；草稿也一并标记。"""
+    """上游变了，下游一律置 stale，不删产物；草稿也一并标记。"""
     for sid in stage_after(from_stage):
         st = project["stages"][sid]
         if st["status"] in ("done", "draft"):
@@ -89,7 +89,7 @@ def mark_stale(project: dict, from_stage: str) -> None:
 
 
 def ensure_stages(project: dict) -> dict:
-    """旧工程（阶段表还是 5 步）补全新阶段，避免读工程时 KeyError。"""
+    """旧工程阶段表还是 5 步，补齐新阶段，避免读工程时 KeyError。"""
     stages = project.setdefault("stages", {})
     for st in STAGES:
         stages.setdefault(st["id"], {"status": "pending", "rev": 0, "at": None})
@@ -118,7 +118,7 @@ MAX_LINE_CHARS = 30
 
 
 def parse_line(raw: str) -> tuple[int | None, str]:
-    """返回 (行时间 ms | None, 去掉行首时间戳的正文)。"""
+    """返回行时间 ms 或 None，以及去掉行首时间戳的正文。"""
     s = raw.strip()
     m = TS_RE.match(s)
     if not m:
@@ -186,7 +186,7 @@ def validate_lyrics(text: str) -> dict:
         if TS_RE.search(body):
             add(i, "error", "ts_mid", "时间戳出现在行中间，会被当成正文")
 
-        # 括号配对（只查会与注音语法冲突的三种）
+        # 括号配对，只查会与注音语法冲突的三种
         for l, r in (("{", "}"), ("[", "]"), ("（", "）")):
             if body.count(l) != body.count(r):
                 add(i, "error", "bracket", f"括号 {l}{r} 不配对")

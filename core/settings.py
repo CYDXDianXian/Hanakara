@@ -276,7 +276,7 @@ ASS_BASE_FONTSIZE = 100.0
 
 
 def furigana_gap_px(base_px: float, furi_h: float, offset: int) -> float:
-    """按 ASS K1 基准字号(100)把 furigana_offset 换算为预渲染假名与正文间的像素间距。"""
+    """按 ASS K1 基准字号 100 把 furigana_offset 换算为预渲染假名与正文间的像素间距。"""
     gap = -(float(offset) / ASS_BASE_FONTSIZE) * max(1.0, float(base_px))
     return max(-float(furi_h) * 0.75, gap)
 
@@ -466,7 +466,7 @@ def detect_gpus(force: bool = False) -> list[dict]:
 
 
 def dxgi_device_index(vendor: str, index: str = "0") -> str | None:
-    """按厂商和序号查找对应的 Windows DXGI 适配器索引（供 d3d11va -hwaccel_device 使用）。"""
+    """按厂商和序号查找对应的 Windows DXGI 适配器索引，供 d3d11va -hwaccel_device 使用。"""
     v = str(vendor or "").strip().lower()
     idx = str(index or "0").strip() or "0"
     for item in detect_gpus():
@@ -577,7 +577,7 @@ def save_timing_prefs(prefs: dict | None) -> dict:
 
 
 def load_lyric_search(data: dict | None = None) -> dict:
-    """① 导入歌词页在线搜索（LDDC / 内置多源）配置。"""
+    """① 导入歌词页在线搜索配置，引擎支持 LDDC / 内置多源。"""
     src = data if isinstance(data, dict) else load()
     raw = src.get("lyric_search")
     if not isinstance(raw, dict):
@@ -624,7 +624,7 @@ def save_lyric_search(prefs: dict | None) -> dict:
 
 
 def load_shift_times_history(data: dict | None = None) -> list[dict]:
-    """④ 编辑时轴平移历史记录（最近 30 条）。"""
+    """④ 编辑时轴平移历史记录，最近 30 条。"""
     src = data if isinstance(data, dict) else load()
     raw = src.get("shift_times_history")
     if not isinstance(raw, list):

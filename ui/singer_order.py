@@ -114,7 +114,7 @@ class SingerOrderDialog(dialogs.MiuixDialog):
         super().__init__(
             parent,
             title="更改演唱者",
-            subtitle="拖动色块左右调整先后顺序；× 移除，+ 追加。多人合唱会按此顺序写入 ASS。",
+            subtitle="拖动调整顺序，× 移除，+ 追加",
             surface="card",
             resizable=False,
         )

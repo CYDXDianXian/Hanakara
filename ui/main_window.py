@@ -1,4 +1,4 @@
-"""主窗口：首页（工作区）⇄ 项目工作台。"""
+"""主窗口：工作区首页 ⇄ 项目工作台。"""
 from __future__ import annotations
 
 import shutil
@@ -21,7 +21,7 @@ from ui.auto_align_page import AutoAlignPage
 from ui.home import HomePage
 from ui.lyric_editor import LyricEditorPage
 from ui.new_project import NewProjectDialog
-from ui.pages import StagePage  # noqa: F401  (保留旧阶段页类，当前未挂到 ⑥)
+from ui.pages import StagePage  # noqa: F401 保留旧阶段页类，当前未挂到 ⑥
 from ui.reading_page import ReadingPage
 from ui.render_page import RenderPage
 from ui.template_page import TemplatePage
@@ -181,9 +181,7 @@ class MainWindow(QWidget):
         self._build()
         self._wire()
         self._bootstrap()
-        self._note("v0.0.3：Hanakara 桌面版；③ 自动打轴支持 MiliKara / FA-Kara "
-                   "双引擎，在「打轴引擎」标题右侧切换；FA-Kara 需要外部 Python "
-                   "（torch / torchaudio）与 MMS_FA 模型")
+        self._note("v0.0.3：Hanakara 桌面版")
 
     # ------------------------------------------------------------ 构建
     def _build(self) -> None:
@@ -331,7 +329,7 @@ class MainWindow(QWidget):
         self.render_page.sepFailed.connect(self._on_sep_failed)
         self.render_page.manageTagsRequested.connect(lambda: self._open_settings("render"))
 
-        # 文本框改动实时落盘（180ms 合并写盘，避免每个键都写磁盘）
+        # 文本框改动实时落盘，180ms 合并写盘，避免每个键都写磁盘
         self._pages_timer = QTimer(self)
         self._pages_timer.setSingleShot(True)
         self._pages_timer.setInterval(180)
@@ -356,7 +354,7 @@ class MainWindow(QWidget):
         self.env_chip.set_variant("ok" if ff else "warn")
         self.status_right.setText(f"Python 运行时已内嵌 · 数据 {storage.DATA}")
         self.status_right.setToolTip(
-            f"{storage.REASON}\n{storage.DATA}\n（数据与程序分离，更新 exe 不会清空工程）")
+            f"{storage.REASON}\n{storage.DATA}\n数据与程序分离，更新 exe 不会清空工程")
         if storage.REASON.startswith("程序目录"):
             self._toast("警告：数据目录回退到程序目录，更新可能丢工程")
 
@@ -452,7 +450,7 @@ class MainWindow(QWidget):
         title = p["meta"].get("title") or "未命名"
         if not dialogs.ask_confirm(
                 self, "删除项目",
-                f"删除项目「{title}」？\n项目文件夹（视频、封面、工程）会一起删除。",
+                f"删除项目「{title}」？\n项目文件夹中的视频、封面、工程会一起删除。",
                 ok_text="删除项目", danger=True):
             return
         if self.project and self.project.get("id") == pid:
@@ -732,9 +730,9 @@ class MainWindow(QWidget):
     def _on_auto_manual(self, page_index: int, line_index: int) -> None:
         if not self.project:
             return
-        # 手动补时轴不再把整页所有行重置成 0:00–0:05（那会把之前手打过的时间也清掉，
-        # 而且每切一行波形都弹回 0 秒）。已有时间原样保留；切到还没打轴的下一行时，
-        # ④ 行模式会自动把起点接在上一行结尾后 2 秒（见 TimingPage._chain_untimed_line）。
+        # 手动补时轴不再把整页所有行重置成 0:00–0:05，否则会清掉之前手打过的时间，
+        # 而且每切一行波形都弹回 0 秒。已有时间原样保留；切到还没打轴的下一行时，
+        # ④ 行模式会自动把起点接在上一行结尾后 2 秒，见 TimingPage._chain_untimed_line。
         self._note("手动补时轴：返回后自动作为 LRC 软锚点")
         self.show_step("align")
         self.align_page.show_line_mode(page_index, line_index)
@@ -889,7 +887,7 @@ class MainWindow(QWidget):
             return
         if not dialogs.ask_confirm(
                 self, "重置项目",
-                "清空这个项目的歌词、阶段状态与产物？（视频与封面保留）",
+                "清空这个项目的歌词、阶段状态与产物？视频与封面保留。",
                 ok_text="确定重置", danger=True):
             return
         p = self.project

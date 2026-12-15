@@ -170,7 +170,7 @@ class AutoAlignPage(QWidget):
         columns.setSpacing(10)
         left = QVBoxLayout()
         left.setSpacing(10)
-        # 三张卡片按 2:5:3 吃掉多余高度（窗口变大时一起拉高），
+        # 三张卡片按 2:5:3 吃掉多余高度，窗口变大时一起拉高，
         # 不再在结果卡下面留一大块死白；卡片内容仍保持顶部对齐。
         left.addWidget(self._build_engine_card(), 2)
         left.addWidget(self._build_input_card(), 5)
@@ -182,7 +182,7 @@ class AutoAlignPage(QWidget):
     def _build_engine_card(self) -> Card:
         card = Card("打轴引擎")
 
-        # 引擎选择放在标题右侧：MiliKara / FA-Kara，统一使用 Miuix Segmented 圆角矩形滑块。
+        # 引擎选择放在标题右侧：MiliKara / FA-Kara，使用 Miuix Segmented 滑块。
         self.engine_seg = Segmented(
             ["MiliKara", "FA-Kara"],
             "FA-Kara" if self.engine == "fa_kara" else "MiliKara",
@@ -232,7 +232,7 @@ class AutoAlignPage(QWidget):
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(8)
-        rows = [("源媒体（仅参考）", "media"), ("人声", "vocals"),
+        rows = [("源媒体，仅参考", "media"), ("人声", "vocals"),
                 ("歌词", "lyrics"), ("对齐方式", "mode")]
         self.values: dict[str, QLabel] = {}
         for row, (name, key) in enumerate(rows):
@@ -260,11 +260,11 @@ class AutoAlignPage(QWidget):
         page_row.addWidget(self.page_hint)
         card.v.addLayout(page_row)
         self.page_bar.hide()
-        # 「手动补时轴」从页签行挪到底部按钮行（和「开始自动打轴」并排），
+        # 「手动补时轴」从页签行挪到底部按钮行，与「开始自动打轴」并排；
         # 页签多的时候不再把按钮挤成一小条。
         self.btn_import_vocals = button("导入人声", "Secondary")
         self.btn_import_vocals.setToolTip(
-            "导入现成的人声分轨（wav / flac / mp3 / m4a…），不用再剥离")
+            "导入现成的人声分轨，支持 wav / flac / mp3 / m4a…，不用再剥离")
         self.btn_import_vocals.clicked.connect(self._import_vocals)
         self.btn_manual = button("手动补时轴", "Secondary")
         self.btn_manual.setEnabled(False)
@@ -380,7 +380,6 @@ class AutoAlignPage(QWidget):
         btns.addWidget(self.btn_skip)
         btns.addStretch(1)
         btns.addWidget(self.btn_next)
-        # 结果卡同样让按钮行贴底，卡片拉高时不会悬在中间。
         card.v.addStretch(1)
         card.v.addLayout(btns)
         return card
@@ -410,7 +409,7 @@ class AutoAlignPage(QWidget):
         self.log_view.setReadOnly(True)
         self.log_view.setPlaceholderText(
             "点「开始自动打轴」后，所选引擎的命令行输出会出现在这里。\n"
-            "全程离线（FA-Kara 首次可能需要下载模型），不开端口。")
+            "全程离线，不开端口；FA-Kara 首次可能需要下载模型。")
         self.log_view.setMinimumWidth(360)
 
         self.issue_summary = QLabel(
@@ -493,25 +492,25 @@ class AutoAlignPage(QWidget):
             self.chip_engine_state.set_variant("ok" if ok else "warn")
             python = str(info.get("python") or "")
             self.path_edit.setPlaceholderText(
-                "还没有指定 Python（FA-Kara 需要 torch / torchaudio）")
+                "还没有指定 Python；FA-Kara 需要 torch / torchaudio")
             self.path_edit.setText(python)
             self.path_edit.setCursorPosition(0)
             self.path_edit.setToolTip(
                 f"FA-Kara 代码：{info.get('path') or '—'}\n"
                 f"Python：{python or '—'}\n"
-                f"模型：{info.get('model') or '未下载（首次运行自动下载）'}")
+                f"模型：{info.get('model') or '未下载，首次运行自动下载'}")
             self.btn_pick.setText("选择 Python")
             if ok:
                 state = "模型已缓存" if info.get("model_ready") else "首次运行下载模型约 1.2GB"
                 hint = (f"内置 FA-Kara · MMS_FA；外部 Python "
                         f"{info.get('python_version') or ''}；{state}。"
-                        "\nMMS_FA CC-BY-NC 4.0（非商业）；剥离人声仍需 MiliKara。")
+                        "\nMMS_FA CC-BY-NC 4.0，仅限非商业使用；剥离人声仍需 MiliKara。")
                 self.engine_hint.setText(hint)
             else:
                 self.engine_hint.setText(
                     f"{info.get('error') or 'FA-Kara 未就绪'}。\n"
                     "需要 Python 3.10+ 且已安装 torch、torchaudio、janome、"
-                    "nltk、pyphen、pykakasi、pypinyin、librosa；"
+                    "nltk、pyphen、pykakasi、pypinyin、librosa、soundfile；"
                     "点「选择 Python」指到 python.exe。")
         else:
             self.chip_engine_state.setText(
@@ -524,7 +523,7 @@ class AutoAlignPage(QWidget):
             self.btn_pick.setText("选择目录")
             if ok:
                 self.engine_hint.setText(
-                    "离线运行，不联网、不开端口；模型 CC-BY-NC-SA-4.0（仅非商业使用）。")
+                    "离线运行，不联网、不开端口；模型 CC-BY-NC-SA-4.0，仅限非商业使用。")
             else:
                 self.engine_hint.setText(
                     f"{info.get('error') or '未找到 MiliKara'}。\n"
@@ -567,7 +566,7 @@ class AutoAlignPage(QWidget):
         if not path:
             return
         if not mili.detect_runtime(path):
-            self.notified.emit("这个文件夹不是 MiliKara 根目录（找不到 python\\python.exe）")
+            self.notified.emit("这个文件夹不是 MiliKara 根目录，找不到 python\\python.exe")
             return
         config = settings.load()
         config["milikara_dir"] = path
@@ -684,7 +683,7 @@ class AutoAlignPage(QWidget):
             "engine": "verbatim",
             "at": time.time(),
         }
-        self.notified.emit(f"已采用逐字歌词时轴（{v_cnt} 行），跳过声学打轴")
+        self.notified.emit(f"已采用逐字歌词时轴：{v_cnt} 行，跳过声学打轴")
         self.nextRequested.emit()
 
     def _update_page_hint(self) -> None:
@@ -714,7 +713,7 @@ class AutoAlignPage(QWidget):
         else:
             self.page_hint.setText(f"{lines} 行 · 锚点 {anchors} 行")
         if is_skipped:
-            self.page_hint.setText(self.page_hint.text() + " · 本次跳过（缺锚点）")
+            self.page_hint.setText(self.page_hint.text() + " · 本次跳过，缺锚点")
         self.btn_manual.setEnabled(
             bool(self.project) and lines > 0 and not self._running
             and not self._separating)
@@ -763,7 +762,7 @@ class AutoAlignPage(QWidget):
             text = "没有可对齐的页 · 先补 LRC 锚点"
             detail = str(info.get("block_reason") or skip_note)
         elif mode == "plain":
-            text = "主词纯声学对齐（无需锚点）"
+            text = "主词纯声学对齐，无需锚点"
             detail = ("主词不写 LRC 时间也能直接对纯人声跑声学对齐；"
                       "其它页补锚点后会一起对齐。")
             if skipped:
@@ -803,7 +802,7 @@ class AutoAlignPage(QWidget):
             detail = f"当前页：{page_name} · {detail}" if detail else f"当前页：{page_name}"
         v_cnt = self._current_page_verbatim_count()
         if v_cnt > 0 and not self._running:
-            text = f"已携带逐字歌词（{v_cnt} 行）· {text}"
+            text = f"已携带逐字歌词 {v_cnt} 行 · {text}"
             detail = f"可直接点下方「直接采用逐字时轴」跳过声学打轴；{detail}"
         self.values["mode"].setText(text)
         self.values["mode"].setToolTip(detail)
@@ -898,15 +897,19 @@ class AutoAlignPage(QWidget):
         if not lines:
             self.input_hint.setText("先在 ① 导入歌词、② 注音，再回来自动打轴。")
         elif not self._vocals_ready:
-            sep = "（MiliKara 分离模型）" if self.engine == "fa_kara" else ""
-            self.input_hint.setText(
-                f"先「剥离人声」{sep}或「导入人声」；对齐只使用纯人声，"
-                "原视频音轨不参与。")
+            if self.engine == "fa_kara":
+                self.input_hint.setText(
+                    "先「剥离人声」，由 MiliKara 分离模型完成，或「导入人声」；"
+                    "对齐只使用纯人声，原视频音轨不参与。")
+            else:
+                self.input_hint.setText(
+                    "先「剥离人声」或「导入人声」；对齐只使用纯人声，"
+                    "原视频音轨不参与。")
         elif skipped:
             self.input_hint.setText(
                 "本次先对齐 " + ("、".join(runnable) or "主词")
                 + "；" + "、".join(skipped)
-                + " 没有 LRC 锚点，先跳过（补锚点后再跑会一起对齐）。")
+                + " 没有 LRC 锚点，先跳过；补锚点后再跑会一起对齐。")
         elif self._imported:
             self.input_hint.setText(
                 "已导入人声：对齐只使用这条人声，原视频音轨不参与。")
@@ -956,7 +959,7 @@ class AutoAlignPage(QWidget):
                 hint = ("本次只对齐了 " + "、".join(
                     str(x) for x in (meta.get("pages_included") or []))
                     + "；" + "、".join(skipped)
-                    + " 缺 LRC 锚点已跳过（补锚点后再跑会一起对齐）。")
+                    + " 缺 LRC 锚点已跳过；补锚点后再跑会一起对齐。")
             self.result_hint.setText(hint)
         self._refresh_issue_view(meta)
 
@@ -1100,7 +1103,7 @@ class AutoAlignPage(QWidget):
         if not info.get("ok"):
             if self.engine == "fa_kara":
                 return False, ("FA-Kara 引擎未就绪：先在左上角选择可用的 "
-                               "Python（torch / torchaudio）")
+                               "Python，需安装 torch / torchaudio")
             return False, "MiliKara 引擎未就绪：先在左上角选择引擎目录"
         if not self._vocals_ready:
             return False, "人声未就绪：先「剥离人声」或「导入人声」"
@@ -1231,7 +1234,7 @@ class AutoAlignPage(QWidget):
             self.input_hint.setText(
                 "人声已就绪：本次先对齐 " + ("、".join(runnable) or "主词")
                 + "；" + "、".join(skipped)
-                + " 没有 LRC 锚点，先跳过（补锚点后再跑会一起对齐）。")
+                + " 没有 LRC 锚点，先跳过；补锚点后再跑会一起对齐。")
         else:
             self.input_hint.setText(
                 f"人声已就绪：{self._engine_label()} 只对纯人声做对齐。")
@@ -1280,7 +1283,7 @@ class AutoAlignPage(QWidget):
         if skipped:
             self.notified.emit(
                 "本次先不对齐 " + "、".join(skipped)
-                + "（没有 LRC 锚点）；补锚点后再跑会一起对齐")
+                + "：没有 LRC 锚点；补锚点后再跑会一起对齐")
         if not self._vocals_ready:
             self.notified.emit("先「剥离人声」或「导入人声」：对齐只使用纯人声")
             self.input_hint.setText(
@@ -1405,7 +1408,7 @@ class AutoAlignPage(QWidget):
         self.nextRequested.emit()
 
     def skip_clicked(self) -> None:
-        """跳过自动打轴 → 直接进④行模式手动补时轴（时间会作为 LRC 锚点保存）。"""
+        """跳过自动打轴 → 直接进④行模式手动补时轴，时间作为 LRC 锚点保存。"""
         if not (self._plan.get("pages") or []):
             self.skipRequested.emit()
             return

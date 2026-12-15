@@ -1,12 +1,12 @@
-"""⑤ 应用模板：逐字轴 → karaoke-helper 双层交错 → K1/K2 模板展开 → 演唱者卡上色 → main.ass。
+"""⑤ 应用模板：逐字轴 → 双行交错 → K1/K2 模板展开 → 演唱者卡上色 → main.ass。
 
 分工：
-  1. 双层交错用 core.timing.interleave（karaoke-helper v1.00 `set_style` 的 Python 复刻，
-     已在 DA・LI・LA 上与原脚本逐条对齐：47/47 事件一致）；
+  1. 双行交错用 core.timing.interleave，复刻 karaoke-helper v1.00 `set_style`，
+     已在 DA・LI・LA 上与原脚本逐条对齐：47/47 事件一致；
   2. 模板展开必须用 Aegisub 的 Karaoke Templater：调用随包的 aegisub-cli.exe + automation 脚本，
      与 Aegisub 内跑出来的结果完全一致；
-  3. 演唱者卡上色.lua 在模板展开之后跑（脚本宏名是中文，aegisub-cli 不支持中文宏名，
-     运行时生成一份 ASCII 宏名的补丁副本）。
+  3. 演唱者卡上色.lua 在模板展开之后跑。脚本宏名是中文，aegisub-cli 不支持中文宏名，
+     运行时生成一份 ASCII 宏名的补丁副本。
 """
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ DEFAULT_PARAMS = {
     "sweep": True,
 }
 
-# 模板里被引用、但 1.ASS 没定义的样式：先从同类样式克隆一份（后续交给样式管理器）
+# 模板里被引用、但 1.ASS 没定义的样式：先从同类样式克隆一份，后续交给样式管理器
 STYLE_FALLBACKS = {
     "标题": ("演唱者", {"Fontsize": "110", "Alignment": "8", "MarginV": "120"}),
     "歌手": ("演唱者", {"Fontsize": "90", "Alignment": "8", "MarginV": "240"}),
@@ -94,7 +94,7 @@ def toolchain_info() -> dict:
     if not cli:
         info["reason"] = f"缺少 aegisub-cli.exe：放到 {tools / 'aegisub-cli.exe'}"
     elif not automation:
-        info["reason"] = "缺少 Aegisub automation 脚本（kara-templater.lua / karaskel.lua）"
+        info["reason"] = "缺少 Aegisub automation 脚本：kara-templater.lua / karaskel.lua"
     else:
         info["ok"] = True
     return info
@@ -120,7 +120,7 @@ def pack_info(path: Path) -> dict:
 
 # ---------------------------------------------------------------- 输入/交错
 def _artifact(project: dict) -> dict:
-    # build 会保留旧时间轴，同时补齐后来在①新增的歌词页（空页也保留）。
+    # build 会保留旧时间轴，同时补齐后来在①新增的歌词页，空页也保留。
     art = alignment.build(project)
     if not art:
         raise TemplateError("还没有④时轴：先完成「④ 编辑时轴」")
@@ -130,7 +130,7 @@ def _artifact(project: dict) -> dict:
 def karaoke_rows(artifact: dict,
                  translation_map: dict[tuple[int, int], str] | None = None
                  ) -> list[dict]:
-    """④ artifact → 单层卡拉OK行（每行一整串 {\\kX} 文本）。
+    """④ artifact → 单层卡拉OK行，每行一整串 {\\kX} 文本。
 
     行内局部演唱者标成 {\\-名字} 内联标签：只在切换演唱者的第一个音节前写一次；
     如果回到整行默认演唱者，会补回 {\\-默认名字}。多人用分号连接。
@@ -167,7 +167,7 @@ def _clean_actor_tag(actor: str) -> str:
 
 
 def _singer_display_lookup(project: dict | None) -> dict[str, str]:
-    """根据工程演唱者记录建立「标签名(别名/本名) -> 显示名(原名)」映射。"""
+    """根据工程演唱者记录建立「标签名 -> 显示名」映射：标签名可为别名或本名，显示名为原名。"""
     mapping: dict[str, str] = {}
     for rec in singers.project_singers(project) if project else []:
         name = str(rec.get("name") or "").strip()
@@ -217,7 +217,7 @@ def collect_project_singer_card_items(project: dict | None) -> list[dict]:
 
 
 def parse_singer_card_spec(spec: str, project: dict | None = None) -> list[dict]:
-    """解析用户输入的演唱者显示卡文本（支持「白上吹雪=白上フブキ, 大神澪=大神ミオ」或换行分隔）。"""
+    """解析用户输入的演唱者显示卡文本，支持「白上吹雪=白上フブキ, 大神澪=大神ミオ」或换行分隔。"""
     display_map = _singer_display_lookup(project)
     items: list[dict] = []
     for raw in re.split(r"[\n,，]+", str(spec or "")):
@@ -250,7 +250,7 @@ def format_singer_card_text(items: list[dict]) -> str:
 
 
 def format_player_title_text(title: str) -> str:
-    """格式化音乐播放器「标题」行（支持 Last|<ラスト-resort|<リゾート 分段带 \\k100000）。"""
+    """格式化音乐播放器「标题」行，支持 Last|<ラスト-resort|<リゾート 分段带 \\k100000。"""
     raw = str(title or "").strip()
     if not raw:
         return ""
@@ -278,7 +278,7 @@ def format_player_meta_text(text: str) -> str:
 def build_overlay_events(project: dict, params: dict, max_end_ms: int,
                          doc: assfile.AssFile | None = None,
                          log=None) -> list[assfile.Event]:
-    """构造「演唱者显示卡」与「音乐播放器模式」事件（持续 0 -> 最晚字幕结束时间）。"""
+    """构造「演唱者显示卡」与「音乐播放器模式」事件，持续 0 到最晚字幕结束时间。"""
     if max_end_ms <= 0:
         return []
     raw_extras = params.get("extras")
@@ -342,13 +342,13 @@ def units_to_karaoke_text_actors(units: list[dict],
                                  default_actor: str = "") -> str:
     """逐音 k 文本；按换人位置插入 Aegisub inline-fx 标签。
 
-    相邻的两个带振假名的正文单元（如「不|ふ」「乱|ら」）默认会被 Karaskel
+    相邻的两个带振假名的正文单元，如「不|ふ」「乱|ら」，默认会被 Karaskel
     合并成一个注音布局组，显示成连续的「ふらん」。标注页的视觉单元是
     「不 / ふ」「乱 / らん」分开的，这里给后一个单元的振假名加 `!` 前缀，
     强制 Karaskel 断组，让视频里的注音分组与标注页一致。
     """
     # 从空格开始，保证每行正文的第一个音节前一定有 {\-演唱者}；
-    # 否则单演唱者行（行级 actor 相同）不会输出任何 inline-fx 标签。
+    # 否则单演唱者行，即行级 actor 相同的行，不会输出任何 inline-fx 标签。
     current = ""
     out: list[str] = []
     previous_visual_has_furi = False
@@ -527,7 +527,7 @@ def _strip_translation_line(raw: str) -> str:
 
 
 def translation_line_count(project: dict) -> int:
-    """工程歌词翻译轨里的有效行数（不改变任何状态）。"""
+    """工程歌词翻译轨里的有效行数，不改变任何状态。"""
     pages = (project or {}).get("lyrics", {}).get("pages") or []
     total = 0
     for page in pages:
@@ -586,7 +586,7 @@ def translation_map(project: dict) -> dict[tuple[int, int], str]:
 
 
 def _translation_k_cs(speed) -> int:
-    """UI 的「渐变速度」就是每个翻译字的 \\k 时长（10ms 单位）。"""
+    """UI 的「渐变速度」就是每个翻译字的 \\k 时长，单位为 10ms。"""
     try:
         value = int(round(float(speed)))
     except (TypeError, ValueError):
@@ -595,7 +595,7 @@ def _translation_k_cs(speed) -> int:
 
 
 def translation_speed(project: dict | None = None) -> int:
-    """工程翻译设置的逐字 \\k（即「渐变速度」），范围 1–50，默认 3。"""
+    """工程翻译设置的逐字 \\k，即「渐变速度」，范围 1–50，默认 3。"""
     cfg = ((project or {}).get("translation") or {})
     return _translation_k_cs(cfg.get("speed", 3))
 
@@ -619,7 +619,7 @@ def _translation_source_from_rows(converted: list[dict], speed) -> list[assfile.
     """翻译作为 K1翻译/K2翻译/和声翻译 的模板源行。
 
     ASS 脚本自身已经有 shadow_trans/base_trans/furigana_base_trans，
-    这里只负责：每行时间对齐 + 每个字给一个 {\\kx}（x = 渐变速度值）。
+    这里只负责每行时间对齐，并给每个字一个 {\\kx}，x 为渐变速度值。
     """
     k_cs = _translation_k_cs(speed)
     events: list[assfile.Event] = []
@@ -682,7 +682,7 @@ def _translation_template_ok(doc: assfile.AssFile,
 
 def _translation_only_doc(project: dict, params: dict, log
                           ) -> tuple[assfile.AssFile, list[assfile.Event]]:
-    """生成只含翻译源行的临时模板文档（复用 ASS 自带 trans 模板）。"""
+    """生成只含翻译源行的临时模板文档，复用 ASS 自带 trans 模板。"""
     merge_params = {**params,
                     "_keep_trans_templates": True,
                     "translation": {
@@ -735,7 +735,7 @@ def _render_translation_events(project: dict, workdir: Path, params: dict,
 
 def remove_translations(workdir: Path, main_name: str = "main.ass",
                         extra_styles: set[str] | None = None) -> int:
-    """移除 main.ass 里所有翻译轨事件（含源行注释），保留原词特效。"""
+    """移除 main.ass 里所有翻译轨事件和源行注释，保留原词特效。"""
     main_path = Path(workdir) / main_name
     if not main_path.is_file():
         return 0
@@ -1046,10 +1046,10 @@ _FONT_FILE_NAMES: set[str] | None = None
 
 
 def _font_file_names() -> set[str]:
-    """用户字体目录里实际存在的字体文件名（去掉分隔符/后缀）。
+    """用户字体目录里实际存在的字体文件名，去掉分隔符和后缀。
 
-    Windows 注册表可能漏登记用户字体（例如 1.ASS 使用的
-    MarukoGothicCJKsc-Medium.ttf 只装了文件、没有 Fonts 键），
+    Windows 注册表可能漏登记用户字体。例如 1.ASS 使用的
+    MarukoGothicCJKsc-Medium.ttf 只装了文件、没有 Fonts 键，
     但 GDI / fontconfig 仍能按完整字面名找到它，不能误判为缺字体。
     """
     global _FONT_FILE_NAMES
@@ -1166,8 +1166,8 @@ def _normalize_translation_metrics(doc: assfile.AssFile, log,
                                    extra_styles: set[str] | None = None) -> list[str]:
     """翻译样式必须紧凑：Spacing=0、ScaleX=100、Encoding=1。
 
-    Encoding 134(GB2312) 会让 Aegisub 的 GDI 测量回退到全角字宽
-    （62 字号按 62px/字），而 libass 按字体实际字宽渲染（约 42px/字）；
+    Encoding 134 即 GB2312 会让 Aegisub 的 GDI 测量回退到全角字宽，
+    62 字号按 62px/字，而 libass 按字体实际字宽渲染，约 42px/字；
     逐字 \\pos 就会拉开 20px 的空隙。Encoding=1 时 Aegisub 与 libass
     使用同一套字体度量，逐字位置自然紧凑。
     """
@@ -1221,7 +1221,7 @@ def _ensure_furigana_styles(doc: assfile.AssFile, log) -> list[str]:
         existing.add(name)
         added.append(name)
     if added:
-        log(f"已显式补齐 {len(added)} 个振假名样式（Karaskel 宽度测量用）")
+        log(f"已显式补齐 {len(added)} 个振假名样式，供 Karaskel 宽度测量用")
     return added
 
 
@@ -1332,7 +1332,7 @@ def _collect_used_actors(events: list[assfile.Event]) -> set[str]:
 
 def _apply_singer_colors(doc: assfile.AssFile, project: dict, log,
                          used_actors: set[str] | None = None) -> list[str]:
-    """按需将本次用到的演唱者名字/代表色注入模板 color_table（使用 Lua 安全引号键）。"""
+    """按需将本次用到的演唱者名字/代表色注入模板 color_table，使用 Lua 安全引号键。"""
     proj_records = singers.project_singers(project)
     global_records = singers.load()
     merged_records: list[dict] = list(proj_records)
@@ -1427,7 +1427,7 @@ def _prune_unused_template_features(
     has_sweep: bool = True,
     used_styles: set[str],
 ) -> None:
-    """现场裁剪未启用的特效模块（模板行、辅助函数与分组判断）与未用到的样式。"""
+    """现场裁剪未启用的特效模块，包括模板行、辅助函数与分组判断，以及未用到的样式。"""
     kept_events: list[assfile.Event] = []
     for ev in doc.events:
         if ev.comment:
@@ -1656,7 +1656,7 @@ def _merge(project: dict, params: dict, log) -> tuple[assfile.AssFile, dict]:
     overlay_events = build_overlay_events(project, params, max_end_ms, doc=doc, log=log)
     if overlay_events:
         dialogues.extend(overlay_events)
-        log(f"已附加显示卡/播放器事件：{len(overlay_events)} 行（结束于 {assfile.format_time(max_end_ms)}）")
+        log(f"已附加显示卡/播放器事件：{len(overlay_events)} 行，结束于 {assfile.format_time(max_end_ms)}")
     trans_cfg = params.get("translation") or {}
     if not isinstance(trans_cfg, dict):
         trans_cfg = {}
@@ -1679,7 +1679,7 @@ def _merge(project: dict, params: dict, log) -> tuple[assfile.AssFile, dict]:
             else:
                 dialogues.extend(trans_events)
                 log(f"翻译源行：{trans_rows} 行 · 每字 k{k_cs}"
-                    "（由模板 trans 分组渲染）")
+                    "，由模板 trans 分组渲染")
     else:
         _ensure_bound_styles(doc, used_main_styles, set(), log)
     _check_required_styles(doc, used_main_styles)
@@ -1727,7 +1727,7 @@ def _merge(project: dict, params: dict, log) -> tuple[assfile.AssFile, dict]:
                  "fallback_styles": []},
              "play_res": [target_w, target_h],
              "template": str(template_path)}
-    log(f"双行交错：{len(rows)} 行 → {len(dialogues)} 条（含 {len(intros)} 条 Intro）")
+    log(f"双行交错：{len(rows)} 行 → {len(dialogues)} 条，含 {len(intros)} 条 Intro")
     return doc, stats
 
 
@@ -1753,7 +1753,7 @@ def _run_cli(cli: Path, script: Path, src: Path, dst: Path, macro: str,
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.communicate()
-        raise TemplateError(f"aegisub-cli 超时（{timeout}s）：{macro}")
+        raise TemplateError(f"aegisub-cli 超时 {timeout}s：{macro}")
     if cancelled():
         raise Cancelled()
     text = _decode(out or b"")
@@ -1763,7 +1763,7 @@ def _run_cli(cli: Path, script: Path, src: Path, dst: Path, macro: str,
             log(line[:300])
     if proc.returncode != 0:
         tail = "\n".join(text.strip().splitlines()[-4:])
-        raise TemplateError(f"aegisub-cli 失败（{proc.returncode}）：{macro}\n{tail}")
+        raise TemplateError(f"aegisub-cli 失败，退出码 {proc.returncode}：{macro}\n{tail}")
     if not dst.is_file():
         raise TemplateError(f"aegisub-cli 没有输出文件：{dst.name}")
 
@@ -1835,7 +1835,7 @@ def _validate(main_path: Path, log) -> dict:
     furi = sorted(st.name for st in doc.styles if st.name.endswith("-furigana"))
     missing_fonts = _missing_fonts(doc.styles)
     if missing_fonts:
-        log("可能缺字体（渲染时会 fallback）：" + "、".join(missing_fonts))
+        log("可能缺字体，渲染时会 fallback：" + "、".join(missing_fonts))
     return {"events": len(dialogues), "styles": len(doc.styles),
             "furigana_styles": furi, "missing_fonts": missing_fonts,
             "size": main_path.stat().st_size if main_path.is_file() else 0}
@@ -1952,14 +1952,14 @@ def preview_time_ms(meta: dict | None, project: dict) -> int:
 
 def preview_frame(project: dict, workdir: Path, at_ms: int | None = None,
                   ass_name: str = "main.ass") -> Path:
-    """用 ffmpeg + libass 渲染一帧（有视频用视频，没有就黑底）。"""
+    """用 ffmpeg + libass 渲染一帧，有视频用视频，没有就黑底。"""
     workdir = Path(workdir)
     ass = workdir / ass_name
     if not ass.is_file():
         raise TemplateError("还没有 main.ass，先生成")
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
-        raise TemplateError("找不到 ffmpeg（PATH 里没有）")
+        raise TemplateError("PATH 里找不到 ffmpeg")
     if at_ms is None:
         at_ms = preview_time_ms(None, project)
     out = workdir / PREVIEW_NAME

@@ -2,7 +2,7 @@
 
 用法：
     python main.py             正常启动
-    python main.py --self-test 离屏自检（打包后用来验证运行时完整）
+    python main.py --self-test 离屏自检，打包后用来验证运行时完整
 """
 from __future__ import annotations
 
@@ -17,12 +17,7 @@ if str(ROOT) not in sys.path:
 
 
 def _install_qt_message_filter() -> None:
-    """过滤 Qt 6.10 + 像素字号 QSS 产生的无害 QFont 提示。
-
-    Qt 6.10 / PySide6 6.10 在 Windows 上处理由样式表指定的像素字号字体时，
-    可能向控制台刷出 "QFont::setPointSize: Point size <= 0 (-1)"（字号被忽略，
-    不影响界面与渲染）。这里只拦这一条已知噪音，其余 Qt 消息照常输出。
-    """
+    """过滤 Qt 6.10 在 Windows 上的无害 QFont 像素字号提示。"""
     from PySide6.QtCore import qInstallMessageHandler
 
     def _handler(_mode, context, message) -> None:

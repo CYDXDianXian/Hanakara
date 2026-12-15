@@ -156,7 +156,7 @@ FUNCTIONAL_STYLES: frozenset[str] = frozenset(
 
 
 def is_functional_style(name: str) -> bool:
-    """判断样式是否属于受保护的功能性样式（名称锁定、禁止删除）。"""
+    """判断样式是否属于受保护的功能性样式，这类样式名称锁定、禁止删除。"""
     return str(name or "").strip() in FUNCTIONAL_STYLES
 
 
@@ -169,7 +169,7 @@ def functional_group(name: str) -> str:
 
 
 def builtin_style_map() -> dict[str, dict]:
-    """返回内置模板中的默认样式字典（按 Name 索引），用于恢复默认。"""
+    """返回内置模板中的默认样式字典，按 Name 索引，用于恢复默认。"""
     return {
         str(st.get("Name") or "").strip(): dict(st)
         for st in _builtin_styles()
@@ -178,7 +178,7 @@ def builtin_style_map() -> dict[str, dict]:
 
 
 def mirror_alignment(align: int) -> int:
-    """ASS 九宫格水平镜像：1↔3、4↔6、7↔9，其余（2/5/8）保持居中。"""
+    """ASS 九宫格水平镜像：1↔3、4↔6、7↔9，其余 2/5/8 保持居中。"""
     mapping = {1: 3, 3: 1, 4: 6, 6: 4, 7: 9, 9: 7}
     try:
         a = int(align)
@@ -188,11 +188,11 @@ def mirror_alignment(align: int) -> int:
 
 
 def resolve_horizontal_margins(align: int, near: int = 340, far: int = 30) -> tuple[int, int]:
-    """根据九宫格对齐（1-9）计算 (MarginL, MarginR)。
+    """根据九宫格对齐 1-9 计算 (MarginL, MarginR)。
 
-    - 左列 (1/4/7): (near, far)
-    - 右列 (3/6/9): (far, near)
-    - 中列 (2/5/8): (far, far)
+    - 左列 1/4/7 → (near, far)
+    - 右列 3/6/9 → (far, near)
+    - 中列 2/5/8 → (far, far)
     """
     n = max(0, int(near))
     f = max(0, int(far))
@@ -262,11 +262,11 @@ def build_style_group(
     base_main: dict | None = None,
     base_trans: dict | None = None,
 ) -> list[dict]:
-    """按排版模式生成歌词样式组（默认无翻译 1/2 套；开启翻译套组时生成 3/6 套）。
+    """按排版模式生成歌词样式组。默认无翻译生成 1/2 套，开启翻译套组时生成 3/6 套。
 
-    - 双行模式（pair）：第 1 行锁定 Alignment=1（左下：MarginL=near, MarginR=far），
-      第 2 行锁定 Alignment=3（右下：MarginL=far, MarginR=near）；
-      无翻译原词与有翻译原词共用字体、对齐与水平边距，字号与离底高度（MarginV）独立配置。
+    - 双行交错模式 pair：第 1 行锁定 Alignment=1，左下 MarginL=near、MarginR=far；
+      第 2 行锁定 Alignment=3，右下 MarginL=far、MarginR=near；
+      无翻译原词与有翻译原词共用字体、对齐与水平边距，字号与离底高度 MarginV 独立配置。
     """
     n1 = str(name1 or "").strip()
     if not n1:

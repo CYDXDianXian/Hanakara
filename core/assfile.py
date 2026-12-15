@@ -1,4 +1,4 @@
-"""ASS 读写与卡拉OK音节解析（③④共用）。
+"""ASS 读写与卡拉OK音节解析，③④共用。
 
 只保留本工具需要的字段：Script Info、样式表、事件表；
 行内其余未知标签原样保留。
@@ -159,7 +159,7 @@ def load(path: str | Path) -> AssFile:
 
 
 def read_play_res(path: str | Path) -> tuple[int, int] | None:
-    """快速读取 ASS [Script Info] 的 PlayResX / PlayResY（仅扫头部，不加载全部事件）。"""
+    """快速读取 ASS [Script Info] 的 PlayResX / PlayResY，仅扫头部，不加载全部事件。"""
     p = Path(path)
     if not p.is_file():
         return None

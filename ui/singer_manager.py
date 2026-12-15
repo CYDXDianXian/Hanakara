@@ -33,7 +33,6 @@ class SingerManagerDialog(dialogs.MiuixDialog):
         super().__init__(
             parent,
             title="演唱者管理器",
-            subtitle="管理全局演唱者配色与当前工程说话人列表",
             surface="root",
             resizable=True,
         )
@@ -55,7 +54,6 @@ class SingerManagerDialog(dialogs.MiuixDialog):
     def _build(self) -> None:
         body = QHBoxLayout()
         body.setSpacing(10)
-        # 左全局
         left_card = Card("全局演唱者库")
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("搜索演唱者 / 别名...")
@@ -77,12 +75,11 @@ class SingerManagerDialog(dialogs.MiuixDialog):
         left_card.v.addWidget(self.btn_to_local)
         body.addWidget(left_card, 3)
 
-        # 中编辑
         mid_card = Card("演唱者数据")
         mid_card.v.addWidget(QLabel("名字"))
         self.name_edit = QLineEdit()
         mid_card.v.addWidget(self.name_edit)
-        mid_card.v.addWidget(QLabel("别名 / 匹配关键词（逗号分隔）"))
+        mid_card.v.addWidget(QLabel("别名 / 匹配关键词，用逗号分隔"))
         self.alias_edit = QLineEdit()
         mid_card.v.addWidget(self.alias_edit)
         mid_card.v.addWidget(QLabel("代表色"))
@@ -104,7 +101,6 @@ class SingerManagerDialog(dialogs.MiuixDialog):
         mid_card.v.addStretch(1)
         body.addWidget(mid_card, 4)
 
-        # 右本地
         right_card = Card("当前工程演唱者")
         self.right = QListWidget()
         self.right.currentRowChanged.connect(lambda r: self._select("local", r))
@@ -310,7 +306,7 @@ class SingerManagerDialog(dialogs.MiuixDialog):
         self._select_row("global", min(self._index, len(self.global_records) - 1))
 
     def _import_from_ass(self) -> None:
-        choices = ["内置模板（template_k1k2.ass）", "选择其他 ASS 模板文件..."]
+        choices = ["内置模板 template_k1k2.ass", "选择其他 ASS 模板文件..."]
         picked = dialogs.ask_choice(
             self, "从 ASS 模板导入演唱者",
             "选择要解析 color_table 的模板来源：", choices,

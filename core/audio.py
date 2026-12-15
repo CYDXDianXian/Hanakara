@@ -1,6 +1,6 @@
 """③ 用音频工具：定位工程媒体、ffmpeg 抽波形、缓存。
 
-波形用 20ms 一格的峰值（0~100），足够画 1500px 宽的编辑器；
+波形用 20ms 一格的峰值，范围 0~100，足够画 1500px 宽的编辑器；
 缓存写到 <project>/work/waveform.json，再次打开秒开。
 """
 from __future__ import annotations
@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import projects
 
-try:  # 波形金字塔优先走 numpy（C 速度）；没有 numpy 时退回纯 Python。
+try:  # 波形金字塔优先走 numpy，没有 numpy 时退回纯 Python。
     import numpy as _np
 except Exception:  # noqa: BLE001
     _np = None  # type: ignore
@@ -152,7 +152,7 @@ def pcm_paths(project: dict) -> tuple[Path, Path]:
 
 
 def load_pcm(project: dict, media: Path) -> tuple[array, int]:
-    """返回完整单声道 int16 PCM（48kHz），带线程锁与原子磁盘缓存。"""
+    """返回完整单声道 48kHz int16 PCM，带线程锁与原子磁盘缓存。"""
     raw_path, meta_path = pcm_paths(project)
     with _lock_for(raw_path):
         try:
@@ -205,9 +205,9 @@ def load_pcm(project: dict, media: Path) -> tuple[array, int]:
 
 
 # ---------------------------------------------------------------- 波形金字塔
-# ④ 编辑时轴的波形不再每次进页面都从头扫 1200 万采样（纯 Python 约 6 秒），
-# 改成：按块算 min/max/rms 金字塔 → 存进 <project>/work/pcm48.wave.*，
-# 下次进页面直接读缓存（约 10ms）。没有缓存时用 numpy 现算（约 0.13 秒）。
+# ④ 编辑时轴的波形不再每次进页面都从头扫 1200 万采样，纯 Python 约 6 秒；
+# 改为按块算 min/max/rms 金字塔，存进 <project>/work/pcm48.wave.*，
+# 下次进页面直接读缓存约 10ms。没有缓存时用 numpy 现算约 0.13 秒。
 def pyramid_paths(project: dict) -> tuple[Path, Path]:
     work = projects.workdir(project)
     return work / PYRAMID_META, work / PYRAMID_BIN
@@ -220,16 +220,16 @@ def _int16(data) -> array:
 
 
 def numpy_available() -> bool:
-    """波形金字塔是否走 numpy 快路径（打包后应恒为 True）。"""
+    """波形金字塔是否走 numpy 快路径，打包后应恒为 True。"""
     return _np is not None
 
 
 def _rms_of(segment) -> int:
-    """一段 int16 采样的 RMS（C 速度的 audioop 优先）。"""
+    """一段 int16 采样的 RMS，优先用 C 速度的 audioop。"""
     try:
         import audioop  # noqa: PLC0415
         return int(audioop.rms(segment.tobytes(), 2))
-    except Exception:  # noqa: BLE001  (Python 3.13 移除 audioop)
+    except Exception:  # noqa: BLE001  Python 3.13 已移除 audioop
         if not segment:
             return 0
         return int(math.sqrt(sum(v * v for v in segment) / len(segment)))

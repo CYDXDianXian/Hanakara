@@ -1,7 +1,7 @@
-"""歌词编辑页：顶部标签页，每页三个框 —— 原词 / 翻译 / 合成。
+"""歌词编辑页：顶部标签页，每页包含原词、翻译、合成三个框。
 
 命名约定：<模块>.<角色>，例如 LyricEditorPage.OriginalEditor。
-第一页的「原词」是管线输入；其余页（对唱 / 和声 / 自定义）只做编辑辅助。
+第一页的「原词」是管线输入；其余页如对唱、和声、自定义只做编辑辅助。
 """
 from __future__ import annotations
 
@@ -94,7 +94,7 @@ def overlay_timestamps(reference: str, target: str) -> str:
 
 
 class NameDialog(QDialog):
-    """通用命名对话框（重命名标签页等）。"""
+    """重命名歌词页等场景的通用命名对话框。"""
 
     def __init__(self, parent, title: str, hint: str, initial: str = ""):
         super().__init__(parent)
@@ -199,7 +199,7 @@ class ImportModeDialog(QDialog):
 
         t = QLabel("导入方式")
         t.setObjectName("DialogTitle")
-        h = QLabel("单语歌词直接进「原词」；双语歌词（原词+翻译交叉）进「合成」。")
+        h = QLabel("单语歌词进「原词」，双语歌词进「合成」。")
         h.setObjectName("DialogHint")
         h.setWordWrap(True)
         lay.addWidget(t)
@@ -207,8 +207,8 @@ class ImportModeDialog(QDialog):
 
         row = QHBoxLayout()
         row.setSpacing(8)
-        single = button("单语（原词）", "Secondary")
-        dual = button("双语（合成）", "Primary")
+        single = button("单语 → 原词", "Secondary")
+        dual = button("双语 → 合成", "Primary")
         single.clicked.connect(lambda: self._pick("single"))
         dual.clicked.connect(lambda: self._pick("dual"))
         row.addWidget(single)
@@ -248,7 +248,7 @@ class ImportModeDialog(QDialog):
 
 
 class ChoiceDialog(QDialog):
-    """只给选项按钮的对话框（覆盖方向 / 清除目标）。"""
+    """覆盖方向、清除目标等场景的选项对话框。"""
 
     def __init__(self, parent, title: str, hint: str, options: list[str]):
         super().__init__(parent)
@@ -353,7 +353,7 @@ class EffectiveLinesDialog(QDialog):
         col.setSpacing(3)
         t = QLabel("有效行")
         t.setObjectName("DialogTitle")
-        h = QLabel(f"共 {len(rows)} 行（不含空行、头标签、只有时间戳的行）")
+        h = QLabel(f"共 {len(rows)} 行，不含空行、头标签和纯时间戳行")
         h.setObjectName("DialogHint")
         col.addWidget(t)
         col.addWidget(h)
@@ -559,7 +559,7 @@ class LyricEditorPage(QWidget):
         self.import_button = button("导入文件", "Secondary")
         self.verbatim_import_button = button("导入逐字歌词", "Secondary")
         self.verbatim_import_button.setToolTip(
-            "导入逐字歌词（增强 LRC / YRC / QRC / KRC / ASS \\k），自动提取逐字轴并保留标准 LRC")
+            "支持增强 LRC / YRC / QRC / KRC / ASS \\k，自动提取逐字轴并保留标准 LRC")
         self.sample_button = button("载入示例", "Secondary")
         self.combine_button = button("合成", "Secondary")
         self.split_button = button("分解", "Secondary")
@@ -899,7 +899,7 @@ class LyricEditorPage(QWidget):
             page["translation"] = self.translation_editor.toPlainText()
             page["combined"] = self.combined_editor.toPlainText()
 
-        # 仅在原词框中逐行识别逐字歌词并弹窗询问转换；翻译框保持原样不做逐字识别
+        # 只在原词框识别逐字歌词，翻译框不识别
         if sender is self.original_editor:
             check_text = page["original"] if self.view_mode == "friendly" else self.original_editor.toPlainText()
             n_verb = lyric_search.count_verbatim_lines(check_text)
@@ -907,9 +907,9 @@ class LyricEditorPage(QWidget):
                 if dialogs.ask_confirm(
                     self,
                     "检测到逐字歌词",
-                    f"在原词中检测到 {n_verb} 行逐字歌词（支持混合格式逐行识别）。\n"
+                    f"在原词中检测到 {n_verb} 行逐字歌词，支持混合格式逐行识别。\n"
                     "是否自动提取逐字时间轴并转换为标准 LRC 显示？\n"
-                    "（转换后逐字句将以浅蓝底色标出）",
+                    "转换后逐字句将以浅蓝底色标出。",
                     ok_text="转换并保留逐字轴",
                     cancel_text="保持原样",
                 ):
@@ -939,7 +939,7 @@ class LyricEditorPage(QWidget):
             label.setText(f"{n} 行")
 
     def _rebuild_tab_buttons(self) -> None:
-        """主词页没有关闭键；其它页像资源管理器一样在标签内带 ×。"""
+        """主词页不带关闭键，其余页在标签内显示 ×。"""
         for i in range(self.tabs.count()):
             old = self.tabs.tabButton(i, QTabBar.RightSide)
             if old is not None:
@@ -986,7 +986,7 @@ class LyricEditorPage(QWidget):
             self._delete_page_confirmed(index)
 
     def _delete_page(self, index: int) -> None:
-        """点标签里的 × 直接删（和资源管理器一致，主词不可删）。"""
+        """点标签里的 × 直接删除，主词不可删。"""
         if index <= 0 or index >= len(self.pages):
             return
         self._close_page(index)
@@ -1209,7 +1209,7 @@ class LyricEditorPage(QWidget):
         self._set_field("original", converted)
         self._refresh_verbatim_highlights()
         self.notified.emit(
-            f"已导入逐字歌词（{len(vlines)} 行）" if vlines
+            f"已导入逐字歌词，共 {len(vlines)} 行" if vlines
             else "未检测到逐字标签，已按普通歌词导入")
 
     def _import(self) -> None:

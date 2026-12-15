@@ -75,7 +75,7 @@ def _is_ascii_word_char(ch: str) -> bool:
 
 
 def _validate_item(item: object) -> tuple[str, str, str]:
-    """校验一条映射，返回 (surface, ruby, error)。error 为空表示通过。"""
+    """校验一条映射，返回 surface、ruby 与 error；error 为空表示通过。"""
     if not isinstance(item, dict):
         return "", "", "item 不是 JSON 对象"
     surface = item.get("surface", item.get("text", item.get("word", "")))
@@ -154,7 +154,7 @@ def _apply_line(original: str, items: list) -> tuple[str, list[str]]:
         if KANJI_RE.match(original[pos]) and not any(
                 start <= pos < end for start, end in covered):
             errors.append(
-                f"汉字“{original[pos]}”没有逐字注音（不允许漏注音或吞字）")
+                f"汉字“{original[pos]}”没有逐字注音，不允许漏注音或吞字")
             return original, errors
     if strip_ruby(result) != original:
         errors.append("回填后原文自动校验失败")
@@ -256,7 +256,7 @@ def _parse_mappings(content: str, line_count: int) -> tuple[dict[int, list], lis
             errors.append("有 items 缺少 line 编号")
             continue
         if not (1 <= line_no <= line_count):
-            errors.append(f"line {line_no} 超出范围（共 {line_count} 行）")
+            errors.append(f"line {line_no} 超出范围，共 {line_count} 行")
             continue
         if line_no in mappings:
             errors.append(f"line {line_no} 重复返回")
@@ -459,7 +459,7 @@ def validate_output(source: str, output: str) -> dict:
                       min(len(src), len(got)))
             excerpt = src[max(0, at - 6):at + 8]
             issues.append({"level": "error", "line": i,
-                           "msg": f"去注音后与原文不一致（第 {at + 1} 字附近：{excerpt!r}）"})
+                           "msg": f"去注音后与原文不一致，第 {at + 1} 字附近：{excerpt!r}"})
         if len(issues) >= 30:
             break
     return {"ok": not issues, "issues": issues}

@@ -1,7 +1,7 @@
-"""③ 原时轴：把①原词 + ②注音转换成 Aegisub 作业 ASS，并做双层交错转换。
+"""③ 原时轴：把①原词 + ②注音转换成 Aegisub 作业 ASS，并做双行交错转换。
 
-双层交错逻辑按 karaoke-helper.lua 的「转换为双层交错形式」(set_style) 复刻：
-  - 行依次交替 K1/K2（或指定样式对，如 K3/K4、和声K1/和声K2）
+双行交错逻辑按 karaoke-helper.lua 的 set_style 复刻：
+  - 行依次交替 K1/K2，或使用指定样式对，如 K3/K4、和声K1/和声K2
   - 每行前补 `{\\kX}` 引导、尾部补 `{\\k20}`
   - 首行提前 advance、末行延后 extend，间隔超过 sep 视为新小节
   - 可选生成 Intro 倒计时行
@@ -52,7 +52,7 @@ def is_kana(ch: str) -> bool:
 
 
 def line_to_units(line: str) -> list[dict]:
-    """一行原词 → 音（假名）单位：{base, furi}；base 为 '#' 表示隐藏。"""
+    """一行原词 → 音单位：{base, furi}；base 为 '#' 表示隐藏。"""
     text = strip_timestamp(line)
     units: list[dict] = []
     pending_prefix = ""
@@ -114,7 +114,7 @@ def line_to_karaoke(line: str) -> str:
     return units_to_karaoke(line_to_units(line))
 
 
-# ---------------------------------------------------------------- 双层交错
+# ---------------------------------------------------------------- 双行交错
 def _interleave_single(rows: list[dict], style: str,
                        advance: int, extend: int, sep: int,
                        countdown: bool, countdown_text: str,
@@ -327,7 +327,7 @@ STYLE_TRANS_MAP = {
 
 
 def import_translation(path: str | Path, main_events: list[dict]) -> list[dict]:
-    """导入翻译 ASS，把每行时间同步到对应主歌词行（双层交错后的时间）。"""
+    """导入翻译 ASS，把每行时间同步到对应主歌词行，使用双行交错后的时间。"""
     doc = assfile.load(path)
     trans = [ev for ev in doc.events if not ev.comment]
     result: list[dict] = []

@@ -125,7 +125,7 @@ _LDDC_STATUS_CACHE: dict[str, dict[str, Any]] = {}
 
 
 def lddc_status(lddc_dir: str = "", force: bool = False) -> dict[str, Any]:
-    """探测 chenmozhijin/LDDC 是否可用（带路径缓存，避免打开页面重复探测）。"""
+    """探测 chenmozhijin/LDDC 是否可用；带路径缓存，避免打开页面重复探测。"""
     key = str(lddc_dir or "").strip()
     if not force and key in _LDDC_STATUS_CACHE:
         return dict(_LDDC_STATUS_CACHE[key])
@@ -135,13 +135,13 @@ def lddc_status(lddc_dir: str = "", force: bool = False) -> dict[str, Any]:
         res = {
             "available": True,
             "path": str(Path(getattr(pkg, "__file__", "")).parent),
-            "reason": f"已就绪（{api.__name__}）",
+            "reason": f"已就绪：{api.__name__}",
         }
     except Exception as exc:  # noqa: BLE001
         res = {
             "available": False,
             "path": "",
-            "reason": f"未检测到 LDDC（{type(exc).__name__}）",
+            "reason": f"未检测到 LDDC：{type(exc).__name__}",
         }
     _LDDC_STATUS_CACHE[key] = res
     return dict(res)
@@ -168,7 +168,7 @@ def _parse_lrc_ms(mins: str, secs: str, frac: str | None) -> int:
 
 
 def decode_krc_bytes(raw: bytes) -> str:
-    """解密酷狗 KRC 二进制数据（krc1 头 + 16 字节 XOR + zlib）；非加密则按 UTF-8 解码。"""
+    """解密酷狗 KRC 二进制数据：krc1 头 + 16 字节 XOR + zlib；非加密则按 UTF-8 解码。"""
     if not raw:
         return ""
     if raw.startswith(b"krc1"):
@@ -408,9 +408,9 @@ def parse_enhanced_lrc(text: str) -> list[dict[str, Any]]:
 
 
 def parse_mixed_verbatim(text: str, *, keep_timestamps: bool = True) -> tuple[str, list[dict[str, Any]]]:
-    """逐行检查文本并识别混合逐字格式（YRC / KRC / QRC / 增强 LRC / ASS \\k）。
+    """逐行检查文本并识别混合逐字格式：YRC / KRC / QRC / 增强 LRC / ASS \\k。
 
-    命中的行提取逐字毫秒时间并转为标准 `[mm:ss.xx]歌词`（或纯文本），
+    命中的行提取逐字毫秒时间并转为标准 `[mm:ss.xx]歌词` 或纯文本，
     未命中的普通行原样保留。返回 `(converted_text, verbatim_lines)`。
     """
     raw_lines = (text or "").replace("\r\n", "\n").split("\n")
@@ -649,7 +649,7 @@ def _lddc_fetch(item: SearchResult, lddc_dir: str, *, prefer_verbatim: bool = Tr
     )
 
 
-# ------------------------------------------------------------------ 内置多源客户端（httpx）
+# ------------------------------------------------------------------ 内置多源客户端，基于 httpx
 def _client():
     import httpx
     return httpx.Client(
@@ -710,7 +710,7 @@ def _fetch_lrclib(item: SearchResult) -> LyricPayload:
     )
 
 
-# ------------------------------------------------------------------ 网易云 EAPI AES-128-ECB（零依赖）
+# ------------------------------------------------------------------ 网易云 EAPI AES-128-ECB，零依赖
 _AES_SBOX = (
     0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5, 0x30, 0x01, 0x67, 0x2B, 0xFE, 0xD7, 0xAB, 0x76,
     0xCA, 0x82, 0xC9, 0x7D, 0xFA, 0x59, 0x47, 0xF0, 0xAD, 0xD4, 0xA2, 0xAF, 0x9C, 0xA4, 0x72, 0xC0,
@@ -756,7 +756,7 @@ def _aes128_ecb_encrypt(data: bytes, key: bytes) -> bytes:
         s = [padded[off + i] ^ rkeys[0][i] for i in range(16)]
         for rnd in range(1, 11):
             s = [_AES_SBOX[b] for b in s]
-            # ShiftRows（列主序）
+            # ShiftRows：列主序
             s = [
                 s[0], s[5], s[10], s[15],
                 s[4], s[9], s[14], s[3],
@@ -1120,7 +1120,7 @@ def search_songs(keyword: str, source: str = "all", *,
         elif engine == "lddc":
             raise RuntimeError(info["reason"])
 
-    # 内置多源并发搜索（单源超时/异常不影响其它源返回）
+    # 内置多源并发搜索，单源超时/异常不影响其它源返回
     grouped: dict[str, list[SearchResult]] = {s: [] for s in target_sources}
     with ThreadPoolExecutor(max_workers=max(1, min(4, len(target_sources)))) as pool:
         futs = {
@@ -1193,7 +1193,7 @@ def _clean_lrc_lines(text: str, *, keep_timestamps: bool, filter_credits: bool) 
         if filter_credits and _CREDIT_RE.match(body):
             continue
         if keep_timestamps and stamp:
-            # 若同一行有多个重复时间戳，仅取首个或保留全量
+            # 同一行有多个时间戳时只取首个
             first_ts = _LRC_TIME_RE.search(stamp)
             ts_str = first_ts.group(0) if first_ts else stamp
             out.append(f"{ts_str}{body}")
@@ -1203,7 +1203,7 @@ def _clean_lrc_lines(text: str, *, keep_timestamps: bool, filter_credits: bool) 
 
 
 def clean_raw_verbatim_source(text: str, *, filter_credits: bool = True) -> str:
-    """保留下载源文本与逐字标签，仅剔除 JSON 元数据行（如网易云 {t/c}）、头标签与制作人信息。"""
+    """保留下载源文本与逐字标签，仅剔除 JSON 元数据行、头标签与制作人信息。"""
     out: list[str] = []
     for raw_line in (text or "").replace("\r\n", "\n").split("\n"):
         line = raw_line.strip()

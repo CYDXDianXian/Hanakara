@@ -1,4 +1,4 @@
-"""首页：工作区（项目列表 + 新建）。"""
+"""首页：工作区，包含项目列表与新建项目。"""
 from __future__ import annotations
 
 import time
@@ -22,7 +22,7 @@ DEFAULT_COVER_RATIO = 9 / 16.0     # 没有封面时按 16:9 占位
 
 
 class CoverLabel(QWidget):
-    """圆角封面：按封面原始比例完整显示（不裁切），没图画渐变占位。"""
+    """圆角封面：按原始比例完整显示，不裁切；没图时画渐变占位。"""
 
     def __init__(self):
         super().__init__()
@@ -114,7 +114,6 @@ class ProjectCard(QFrame):
         meta.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         lay.addWidget(meta)
 
-        # 宽度变化时把封面高度同步成「宽 × 封面原始比例」，整张封面完整显示。
         self._cover_ratio = self.cover.ratio
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._context_menu)

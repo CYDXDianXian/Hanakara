@@ -37,7 +37,7 @@ def _blend_color(base: str | None, target: str, t: float) -> QColor | None:
 
 
 class PillButton(QPushButton):
-    """自绘圆角矩形按钮（带平滑悬停渐变动画）。"""
+    """自绘圆角矩形按钮，带平滑悬停渐变动画。"""
 
     KINDS = {
         # bg, fg, border, hover, pressed, disabled_bg, disabled_fg
@@ -713,7 +713,6 @@ class Toast(QWidget):
         parent = self.parentWidget()
         if parent is None:
             return
-        # 标题栏中央，像 HyperOS 3 的焦点通知；标题会按剩余宽度省略
         self.move(max(16, (parent.width() - self.width()) // 2), 6)
 
     def paintEvent(self, _e):  # noqa: N802
