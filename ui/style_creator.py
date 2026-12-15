@@ -1,22 +1,29 @@
-"""直观可视化新建歌词样式弹窗：共用基础 + 套组分页 + 右下可编辑测试文本 + K1/K2 交错与翻译渐变预览。"""
+"""歌词样式组编辑弹窗。"""
 from __future__ import annotations
 
 import math
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, QSize, QThread, QTimer, Qt, Signal
+from PySide6.QtCore import QRectF, QThread, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import (
-    QColor, QFont, QFontDatabase, QPainter, QPen, QPixmap, QTextCursor,
-    QTextOption,
+    QColor, QFont, QFontDatabase, QImage, QPainter, QPen,
 )
 from PySide6.QtWidgets import (
-    QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
-    QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
+    QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+    QStackedWidget, QVBoxLayout, QWidget,
 )
+
+try:
+    from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
+    _HAS_MULTIMEDIA = True
+except Exception:  # noqa: BLE001
+    QMediaPlayer = QVideoSink = None  # type: ignore
+    _HAS_MULTIMEDIA = False
 
 from core import (
     assfile, preview as preview_core, styles as style_lib,
@@ -35,12 +42,16 @@ _ALIGN_ROWS = (
     (1, "1 左下"), (2, "2 中下"), (3, "3 右下"),
 )
 
-# 预览动画参数：按 1920×1080 设计稿等比缩小的逐音滚动画面
-_PREVIEW_W = 640
-_PREVIEW_H = 360
-_PREVIEW_FPS = 12
-_SWEEP_TARGET_MS = 2000   # 整行均 k 滚完的目标时长
-_PREVIEW_TAIL_MS = 200    # 与真实交错一致的行尾 \k20（渐出用）
+_PREVIEW_W = 1920
+_PREVIEW_H = 1080
+_PREVIEW_FPS = 60
+_SWEEP_TARGET_MS = 2000
+_PREVIEW_TAIL_MS = 200
+
+_MODE_DUAL = "双行交错"
+_MODE_SINGLE = "单个样式"
+_TRANS_OFF = "无翻译"
+_TRANS_ON = "有翻译"
 
 DEFAULT_TEST_MAIN_1 = "{君|きみ}の{声|こえ}が{聞|き}こえる"
 DEFAULT_TEST_MAIN_2 = "{明日|あした}へ{歌|うた}を{届|とど}けよう"
@@ -61,7 +72,7 @@ def _is_kana(ch: str) -> bool:
 
 
 def _sanitize_test_line(text: str, *, plain: bool = False) -> str:
-    """清理测试文本中的换行/制表符；plain 模式把花括号换成全角避免被当成 ASS 标签。"""
+    """清理换行和制表符，避免测试文本破坏 ASS。"""
     t = str(text or "").replace("\r", " ").replace("\n", " ").replace("\t", " ")
     t = t.strip()
     if plain:
@@ -70,12 +81,7 @@ def _sanitize_test_line(text: str, *, plain: bool = False) -> str:
 
 
 def _parse_test_units(text: str) -> list[str]:
-    """把测试文本拆成均 k 单元。
-
-    - `{汉字|假名}` 或裸写 `汉字|假名` 作为一个单元（带振假名）
-    - 连续 ASCII 字母数字作为一个单元（如 2026）
-    - 其余字符逐字成单元；空格保留到下一个单元前，作为停顿间隙
-    """
+    """拆分测试文本。空格归入下一个单元。"""
     src = _sanitize_test_line(text)
     units: list[str] = []
     pending = ""
@@ -127,7 +133,7 @@ def _parse_test_units(text: str) -> list[str]:
 
 
 def _uniform_k(unit_counts: list[int]) -> int:
-    """给整行所有单元同一个 \\k 值，使高亮均匀滚过（单位：厘秒）。"""
+    """按最长行计算均 k 值。"""
     top = max([c for c in unit_counts if c > 0] or [1])
     k = int(round((_SWEEP_TARGET_MS / 10.0) / top))
     return max(8, min(80, k))
@@ -138,7 +144,7 @@ def _karaoke_text(units: list[str], k: int) -> str:
 
 
 def _preview_line_text(units: list[str], k: int, fill_ms: int) -> str:
-    """均 k 主词文本；比最长行短时末尾补一个空 \\k，把扫字时长补到 fill_ms。"""
+    """补空 k 到目标扫字时长。"""
     text = _karaoke_text(units, k)
     gap = max(0, int(fill_ms) - len(units) * k * 10)
     if gap >= 10:
@@ -152,14 +158,7 @@ def _build_preview_events(
         main_styles: list[str], trans_styles: list[str],
         *, single_mode: bool, k: int, speed: int,
         with_trans: bool) -> dict:
-    """生成预览源事件（主词 + 翻译）与循环播放窗口。
-
-    双行：按真实交错的节奏合成 5 行（K1/K2 交替），播放窗口取 [2D, 4D]，
-    窗口内 K1 扫完接着 K2 扫，两行及翻译全程同屏。
-    翻译：与真实管线共用 _translation_source_from_rows，每字一个 {\\k速度}，
-    按指定模板的 trans 模板逐字淡入淡出（k 即渐变出入场速度）。
-    返回 events / window_start / window_end / doc_end（毫秒）。
-    """
+    """生成主词和翻译预览事件与循环窗口。"""
     dual = not single_mode and len(main_styles) >= 2
     s1 = main_styles[0]
     s2 = main_styles[1] if dual else s1
@@ -200,7 +199,7 @@ def _build_preview_events(
         return {"events": events, "window_start": window_start,
                 "window_end": window_end, "doc_end": window_end}
 
-    # 单行：一条主行事件 + 对应翻译；循环里让翻译的逐字淡出也完整走完
+    # 单行循环包含翻译淡出
     main_text = _preview_line_text(units1, k, fill) + f"{{\\k{_PREVIEW_TAIL_MS // 10}}}"
     main_end = fill + _PREVIEW_TAIL_MS
     events.append(assfile.Event(
@@ -232,15 +231,16 @@ def _forget_worker(worker) -> None:
 
 
 class _RealPreviewWorker(QThread):
-    """后台运行 aegisub-cli + ffmpeg，渲染 K1/K2 交错与翻译渐变的真实样式预览帧。"""
+    """后台生成预览视频。"""
 
-    rendered = Signal(int, object, str)  # seq, list[QPixmap], status_msg
+    rendered = Signal(int, object, str)
 
     def __init__(self, seq: int, styles: list[dict], *,
                  preview_with_trans: bool, single_mode: bool,
                  test_texts: dict | None = None,
                  template_path: str | Path | None = None,
-                 translation_speed: int = 3, parent=None):
+                 translation_speed: int = 3,
+                 video_path: str | Path | None = None, parent=None):
         super().__init__(parent)
         self.seq = int(seq)
         self.styles = [dict(s) for s in styles]
@@ -249,6 +249,7 @@ class _RealPreviewWorker(QThread):
         self.test_texts = dict(test_texts or {})
         self.template_path = str(template_path) if template_path else ""
         self.translation_speed = int(translation_speed or 3)
+        self.video_path = Path(video_path) if video_path else None
         self._cancelled = False
 
     def cancel(self) -> None:
@@ -257,17 +258,26 @@ class _RealPreviewWorker(QThread):
     def run(self) -> None:
         if self._cancelled:
             return
+        if not _HAS_MULTIMEDIA:
+            self.rendered.emit(self.seq, None, "缺少 QtMultimedia，无法播放预览")
+            return
         info = template_core.toolchain_info()
         ff = preview_core.ffmpeg_path()
         if not info.get("ok") or not ff:
-            self.rendered.emit(self.seq, [], "未检测到 aegisub-cli / ffmpeg，已显示排版示意图")
+            self.rendered.emit(self.seq, None, "未检测到 aegisub-cli / ffmpeg，已显示排版示意图")
             return
         cli = Path(info["cli"])
         lua = Path(info["automation"]) / "autoload" / "kara-templater.lua"
         if not cli.is_file() or not lua.is_file():
-            self.rendered.emit(self.seq, [], "缺少 kara-templater.lua，已显示排版示意图")
+            self.rendered.emit(self.seq, None, "缺少 kara-templater.lua，已显示排版示意图")
             return
 
+        video_path = self.video_path
+        if video_path is None:
+            fd, tmp_name = tempfile.mkstemp(prefix="hanakara_style_preview_", suffix=".mp4")
+            os.close(fd)
+            video_path = Path(tmp_name)
+        success = False
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 tmp_dir = Path(tmp)
@@ -319,14 +329,13 @@ class _RealPreviewWorker(QThread):
                         main_names.append(name)
 
                 if not main_names:
-                    self.rendered.emit(self.seq, [], "无可用预览样式")
+                    self.rendered.emit(self.seq, None, "无可用预览样式")
                     return
 
                 template_core._ensure_template_style_hooks(
                     doc, set(main_names), set(trans_names), None, replace=True)
                 if trans_names:
-                    # 与真实渲染一致：翻译样式 Spacing=0 / ScaleX=100 / Encoding=1，
-                    # 保证 aegisub-cli 测量与 libass 实际字宽一致。
+                    # 翻译样式统一 Spacing=0、ScaleX=100、Encoding=1
                     template_core._normalize_translation_metrics(
                         doc, None, set(trans_names))
                 template_core._prune_unused_template_features(
@@ -346,7 +355,7 @@ class _RealPreviewWorker(QThread):
                                     for ev in doc.events)):
                     warnings.append("当前模板没有翻译模板，翻译不会显示")
 
-                # 测试文本 → 主词均 k 单元 + 翻译纯文本（为空时回退默认示例）
+                # 测试文本为空时使用默认示例
                 texts = self.test_texts
                 m1 = _sanitize_test_line(texts.get("main1", ""))
                 m2 = _sanitize_test_line(texts.get("main2", ""))
@@ -376,10 +385,9 @@ class _RealPreviewWorker(QThread):
                 window_start = int(built["window_start"])
                 window_end = int(built["window_end"])
 
+                video_path.parent.mkdir(parents=True, exist_ok=True)
                 src_ass = tmp_dir / "src.ass"
                 out_ass = tmp_dir / "out.ass"
-                frames_dir = tmp_dir / "frames"
-                frames_dir.mkdir()
                 assfile.save(doc, src_ass)
 
                 res_cli = subprocess.run(
@@ -391,7 +399,7 @@ class _RealPreviewWorker(QThread):
                 if self._cancelled:
                     return
                 if res_cli.returncode != 0 or not out_ass.is_file():
-                    self.rendered.emit(self.seq, [], "aegisub-cli 渲染失败，显示排版示意图")
+                    self.rendered.emit(self.seq, None, "aegisub-cli 渲染失败，显示排版示意图")
                     return
 
                 fps = _PREVIEW_FPS
@@ -406,116 +414,142 @@ class _RealPreviewWorker(QThread):
                     vf = (
                         "subtitles=out.ass:original_size=1920x1080,"
                         f"trim=start={trim_start:.6f}:end={trim_end:.6f},"
-                        "setpts=PTS-STARTPTS")
+                        "setpts=PTS-STARTPTS,"
+                        f"fps={fps}")
                 else:
                     total_ms = max(1200, window_end, doc_end)
                     n_frames = max(2, int(round(total_ms * fps / 1000.0)))
                     input_s = n_frames / fps + 0.15
-                    vf = "subtitles=out.ass:original_size=1920x1080"
+                    vf = f"subtitles=out.ass:original_size=1920x1080,fps={fps}"
                 res_ff = subprocess.run(
                     [ff, "-y", "-v", "error", "-f", "lavfi", "-i",
                      f"color=c=#181C24:s={_PREVIEW_W}x{_PREVIEW_H}:r={fps}:d={input_s:.3f}",
                      "-vf", vf,
-                     # trim 后不加 passthrough 会被默认 25fps 补帧，49 帧只能播到半段内容
-                     "-fps_mode", "passthrough",
-                     "-frames:v", str(n_frames), "frames/f_%04d.png"],
+                     "-frames:v", str(n_frames),
+                     "-an", "-sn",
+                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+                     "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                     str(video_path)],
                     cwd=str(tmp_dir), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    creationflags=_CREATE_NO_WINDOW, timeout=90,
+                    creationflags=_CREATE_NO_WINDOW, timeout=180,
                 )
                 if self._cancelled:
                     return
-                if res_ff.returncode != 0:
-                    self.rendered.emit(self.seq, [], "ffmpeg 渲染失败，显示排版示意图")
+                if (res_ff.returncode != 0 or not video_path.is_file()
+                        or video_path.stat().st_size <= 0):
+                    self.rendered.emit(self.seq, None, "ffmpeg 渲染失败，显示排版示意图")
                     return
 
-                frames: list[QPixmap] = []
-                for frame_path in sorted(frames_dir.glob("f_*.png")):
-                    pix = QPixmap(str(frame_path))
-                    if not pix.isNull():
-                        frames.append(pix)
-                if not frames:
-                    self.rendered.emit(self.seq, [], "预览帧加载失败")
-                    return
                 if dual:
-                    mode_text = ("K1/K2 交错 + 翻译逐字 k 渐变" if with_trans
+                    mode_text = ("K1/K2 交错 + 翻译渐变" if with_trans
                                  else "K1/K2 交错逐音滚动")
                 else:
-                    mode_text = ("均 k 逐音滚动 + 翻译逐字 k 渐变" if with_trans
-                                 else "均 k 逐音滚动")
-                status = (f"aegisub-cli 实时渲染 · {mode_text}"
-                          f"（{len(frames)} 帧循环）")
+                    mode_text = ("逐音滚动 + 翻译渐变" if with_trans
+                                 else "逐音滚动")
+                status = f"aegisub-cli 实时渲染 · {mode_text} · 1920×1080 60fps"
                 if warnings:
                     status += "；" + "；".join(dict.fromkeys(warnings))
-                self.rendered.emit(self.seq, frames, status)
+                duration_ms = int(round(n_frames * 1000.0 / fps))
+                success = True
+                self.rendered.emit(self.seq, {
+                    "video": str(video_path),
+                    "duration_ms": duration_ms,
+                    "frames": n_frames,
+                    "fps": fps,
+                    "width": _PREVIEW_W,
+                    "height": _PREVIEW_H,
+                }, status)
         except Exception as exc:  # noqa: BLE001
-            self.rendered.emit(self.seq, [], f"实时预览异常：{exc}")
+            self.rendered.emit(self.seq, None, f"实时预览异常：{exc}")
+        finally:
+            if not success:
+                try:
+                    video_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 class _LayoutPreviewCanvas(QWidget):
-    """16:9 实时预览画布：循环播放逐音滚动帧；失败时兜底显示排版示意图。"""
+    """16:9 预览画布。"""
+
+    playbackFailed = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._styles: list[dict] = []
-        self._pixmap: QPixmap = QPixmap()
-        self._frames: list[QPixmap] = []
-        self._frame_index = 0
-        self._fps = _PREVIEW_FPS
-        self._anim_timer = QTimer(self)
-        self._anim_timer.timeout.connect(self._advance_frame)
+        self._image: QImage | None = None
+        self._video_path = ""
+        self._player = None
+        self._sink = None
         self.setMinimumSize(400, 240)
         self.setFixedHeight(260)
+
+    def _init_player(self) -> None:
+        self._player = QMediaPlayer(self)
+        self._sink = QVideoSink(self)
+        self._player.setVideoOutput(self._sink)
+        self._sink.videoFrameChanged.connect(self._on_video_frame)
+        self._player.errorOccurred.connect(self._on_player_error)
+        self._player.setLoops(QMediaPlayer.Infinite)
 
     def set_styles(self, styles: list[dict]) -> None:
         self._styles = list(styles or [])
         self.update()
 
-    def set_rendered_pixmap(self, pixmap: QPixmap) -> None:
-        """静态单帧（兼容旧调用 / 兜底）。"""
-        self._anim_timer.stop()
-        self._frames = []
-        self._pixmap = pixmap
-        self.update()
-
-    def set_frames(self, frames: list[QPixmap], fps: int = _PREVIEW_FPS) -> None:
-        """设置逐音动画帧并循环播放。"""
-        self._frames = [f for f in (frames or []) if not f.isNull()]
-        self._pixmap = QPixmap()
-        self._frame_index = 0
-        self._fps = max(1, int(fps or _PREVIEW_FPS))
-        if self._frames:
-            self._anim_timer.setInterval(max(20, int(1000 / self._fps)))
-            if self.isVisible():
-                self._anim_timer.start()
+    def set_video(self, path: str | Path) -> None:
+        self._video_path = str(path)
+        self._image = None
+        if self._player is None and _HAS_MULTIMEDIA:
+            self._init_player()
+        if self._player is None:
             self.update()
-        else:
-            self._anim_timer.stop()
-            self.update()
-
-    def clear_frames(self) -> None:
-        self._anim_timer.stop()
-        self._frames = []
-        self._frame_index = 0
-        self._pixmap = QPixmap()
-        self.update()
-
-    def stop_animation(self) -> None:
-        self._anim_timer.stop()
-
-    def _advance_frame(self) -> None:
-        if not self._frames:
-            self._anim_timer.stop()
+            self.playbackFailed.emit("缺少 QtMultimedia，无法播放预览")
             return
-        self._frame_index = (self._frame_index + 1) % len(self._frames)
+        self._player.stop()
+        self._player.setSource(QUrl.fromLocalFile(self._video_path))
+        self._player.setLoops(QMediaPlayer.Infinite)
+        self._player.play()
         self.update()
+
+    def clear_video(self) -> None:
+        self._video_path = ""
+        self._image = None
+        if self._player is not None:
+            self._player.stop()
+            self._player.setSource(QUrl())
+        self.update()
+
+    def stop_playback(self) -> None:
+        if self._player is not None:
+            self._player.pause()
+
+    def _on_video_frame(self, frame) -> None:
+        image = frame.toImage()
+        if not image.isNull():
+            self._image = image
+            self.update()
+
+    def _on_player_error(self, *_args) -> None:
+        if not self._video_path:
+            return
+        message = ""
+        if len(_args) > 1:
+            message = str(_args[1])
+        elif _args:
+            message = str(_args[0])
+        self._video_path = ""
+        self._image = None
+        self.update()
+        self.playbackFailed.emit(message or "预览播放失败")
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        if self._frames and not self._anim_timer.isActive():
-            self._anim_timer.start()
+        if self._player is not None and self._video_path:
+            self._player.play()
 
     def hideEvent(self, event) -> None:  # noqa: N802
-        self._anim_timer.stop()
+        if self._player is not None and self._video_path:
+            self._player.pause()
         super().hideEvent(event)
 
     def paintEvent(self, event) -> None:  # noqa: N802
@@ -529,17 +563,14 @@ class _LayoutPreviewCanvas(QWidget):
         oy = (h - ch) / 2.0
         canvas = QRectF(ox, oy, cw, ch)
 
-        frame: QPixmap | None = None
-        if self._frames:
-            frame = self._frames[self._frame_index % len(self._frames)]
-        elif not self._pixmap.isNull():
-            frame = self._pixmap
-        if frame is not None:
-            scaled = frame.scaled(
-                int(cw), int(ch), Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            px = ox + (cw - scaled.width()) / 2.0
-            py = oy + (ch - scaled.height()) / 2.0
-            p.drawPixmap(int(px), int(py), scaled)
+        image = self._image
+        if image is not None and not image.isNull():
+            iw, ih = image.width(), image.height()
+            scale = min(cw / iw, ch / ih)
+            dw, dh = iw * scale, ih * scale
+            px = ox + (cw - dw) / 2.0
+            py = oy + (ch - dh) / 2.0
+            p.drawImage(QRectF(px, py, dw, dh), image)
             p.setPen(QPen(QColor("#D5DCE8"), 1.2))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(canvas, 8, 8)
@@ -590,81 +621,13 @@ class _LayoutPreviewCanvas(QWidget):
                 Qt.AlignLeft if col == 0 else (Qt.AlignRight if col == 2 else Qt.AlignHCenter)
             ) | Qt.AlignVCenter
             p.drawText(rect.adjusted(6, 0, -6, 0), align_flag,
-                       f"{name} ({st.get('Fontsize')}pt)")
+                       f"{name} {st.get('Fontsize')}pt")
 
         p.end()
 
 
-class _TestTextEdit(QPlainTextEdit):
-    """自动换行、按内容增高的测试文本输入框。
-
-    长翻译/原词在窄栏里也能完整换行显示，并保留旧 QLineEdit 的
-    text()/setText() 调用习惯；回车不插换行，多行只由自动换行产生。
-    """
-
-    def __init__(self, text: str = "", placeholder: str = "", parent=None):
-        super().__init__(parent)
-        self.setObjectName("TestTextEdit")
-        self.setStyleSheet(
-            "QPlainTextEdit#TestTextEdit { background:#F5F6F8;"
-            " border:1px solid #F5F6F8; border-radius:12px;"
-            " padding:3px 10px; font-size:13px; color:#1E2430; }"
-            "QPlainTextEdit#TestTextEdit:focus { border:1px solid #D7E3FF;"
-            " background:#FFFFFF; }")
-        self.document().setDocumentMargin(0)
-        self.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
-        self.setTabChangesFocus(True)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setPlaceholderText(placeholder)
-        self._fit_queued = False
-        self.setPlainText(str(text or ""))
-        self._fit_height()
-        self.textChanged.connect(self._queue_fit)
-
-    # 兼容旧 QLineEdit 调用
-    def text(self) -> str:
-        return self.toPlainText()
-
-    def setText(self, text: str) -> None:
-        self.setPlainText(str(text or ""))
-        self.moveCursor(QTextCursor.Start)
-
-    def setCursorPosition(self, _pos: int = 0) -> None:
-        self.moveCursor(QTextCursor.Start)
-
-    def sizeHint(self) -> QSize:  # noqa: N802
-        return QSize(220, self.height() or 44)
-
-    def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return QSize(60, 36)
-
-    def _queue_fit(self) -> None:
-        if self._fit_queued:
-            return
-        self._fit_queued = True
-        QTimer.singleShot(0, self._fit_height)
-
-    def _fit_height(self) -> None:
-        self._fit_queued = False
-        line_h = max(14, self.fontMetrics().lineSpacing())
-        lines = min(4, max(2, self.document().lineCount()))
-        self.setFixedHeight(lines * line_h + 10)
-
-    def resizeEvent(self, event) -> None:  # noqa: N802
-        super().resizeEvent(event)
-        self._queue_fit()
-
-    def keyPressEvent(self, event) -> None:  # noqa: N802
-        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
-            event.ignore()
-            return
-        super().keyPressEvent(event)
-
-
 class StyleCreatorDialog(dialogs.MiuixDialog):
-    """最直观的新建歌词样式窗口：上方共用基础 + 下方按套组分页联动右侧实时预览。"""
+    """歌词样式组编辑弹窗。"""
 
     def __init__(self, existing_names: set[str] | None = None,
                  base_main: dict | None = None,
@@ -678,7 +641,6 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         super().__init__(
             parent,
             title=dlg_title,
-            subtitle="左侧调字号与离底，右下改测试文本，上方实时查看 K1/K2 交错逐音滚动 + 翻译逐字渐变",
             surface="root",
             resizable=True,
         )
@@ -698,23 +660,25 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         self._worker: _RealPreviewWorker | None = None
         self._preview_pending = False
         self._render_key: tuple | None = None
+        self._preview_dir: Path | None = None
+        self._preview_video_path: Path | None = None
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
         self._preview_timer.setInterval(450)
         self._preview_timer.timeout.connect(self._run_real_preview)
 
-        self.mode_seg = Segmented(["双行交错（两对）", "单个样式"], "双行交错（两对）")
+        self.mode_seg = Segmented([_MODE_DUAL, _MODE_SINGLE], _MODE_DUAL)
         self.mode_seg.changed.connect(self._on_mode_changed)
         self.body.addWidget(self.mode_seg, 0, Qt.AlignLeft)
 
         split = QHBoxLayout()
         split.setSpacing(14)
 
-        # ---------------- 左侧：上下两张清爽卡片 ----------------
+        # 左侧
         left_col = QVBoxLayout()
         left_col.setSpacing(10)
 
-        # Card 1: 共用基础（名称、字体、左右边距、套组开关与绑定）
+        # 共用基础
         base_card = Card("共用基础")
         base_card.v.setContentsMargins(14, 10, 14, 12)
         base_card.v.setSpacing(8)
@@ -722,9 +686,9 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         base_grid.setHorizontalSpacing(10)
         base_grid.setVerticalSpacing(8)
 
-        self.lbl_name1 = QLabel("第1行 (左下)")
+        self.lbl_name1 = QLabel("第1行 左下")
         self.name1_edit = QLineEdit("K5")
-        self.lbl_name2 = QLabel("第2行 (右下)")
+        self.lbl_name2 = QLabel("第2行 右下")
         self.name2_edit = QLineEdit("K6")
         base_grid.addWidget(self.lbl_name1, 0, 0)
         base_grid.addWidget(self.name1_edit, 0, 1)
@@ -748,26 +712,26 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         self.far_spin.setValue(30)
 
         base_grid.addWidget(QLabel("主词字体"), 1, 0)
-        base_grid.addWidget(self.font_main_combo, 1, 1)
+        base_grid.addWidget(self.font_main_combo, 1, 1, 1, 3)
         margin_row = QHBoxLayout()
         margin_row.setSpacing(6)
         margin_row.addWidget(QLabel("靠边"))
         margin_row.addWidget(self.near_spin, 1)
         margin_row.addWidget(QLabel("对向"))
         margin_row.addWidget(self.far_spin, 1)
-        base_grid.addWidget(QLabel("水平边距"), 1, 2)
-        base_grid.addLayout(margin_row, 1, 3)
+        base_grid.addWidget(QLabel("水平边距"), 2, 0)
+        base_grid.addLayout(margin_row, 2, 1, 1, 3)
 
-        self.chk_with_trans = MiuixCheckBox("同时配置翻译套组（共 6 套）")
+        self.chk_with_trans = MiuixCheckBox("配置翻译套组")
         self.chk_with_trans.setChecked(False)
         self.binding_combo = MiuixComboBox()
-        self.binding_combo.addItem("仅加入样式库（暂不绑定）", None)
+        self.binding_combo.addItem("仅加入样式库", None)
         for track_name in ("主词", "和声", "对唱"):
             self.binding_combo.addItem(f"绑定到「{track_name}」歌词组", track_name)
         self.lbl_binding = QLabel("轨道绑定")
-        base_grid.addWidget(self.chk_with_trans, 2, 0, 1, 2)
-        base_grid.addWidget(self.lbl_binding, 2, 2)
-        base_grid.addWidget(self.binding_combo, 2, 3)
+        base_grid.addWidget(self.chk_with_trans, 3, 0, 1, 2)
+        base_grid.addWidget(self.lbl_binding, 3, 2)
+        base_grid.addWidget(self.binding_combo, 3, 3)
 
         self.single_align_box = QWidget()
         ag_grid = QGridLayout(self.single_align_box)
@@ -788,33 +752,30 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
             ag_grid.addWidget(btn, idx // 3, idx % 3)
         self._align_group.idClicked.connect(self._on_single_align_clicked)
         self.single_align_box.hide()
-        base_grid.addWidget(self.single_align_box, 3, 0, 1, 4)
+        base_grid.addWidget(self.single_align_box, 4, 0, 1, 4)
 
         base_grid.setColumnStretch(1, 3)
         base_grid.setColumnStretch(3, 3)
         base_card.v.addLayout(base_grid)
         left_col.addWidget(base_card)
 
-        # Card 2: 套组独立排版（同一时间只看一套，并与右侧实时预览联动）
+        # 套组排版
         set_card = Card()
         set_card.v.setContentsMargins(14, 10, 14, 12)
         set_card.v.setSpacing(10)
 
         set_head = QHBoxLayout()
         set_head.setSpacing(8)
-        self.set_seg = Segmented(["无翻译套组", "有翻译套组"], "无翻译套组")
+        self.set_seg = Segmented([_TRANS_OFF, _TRANS_ON], _TRANS_OFF)
         self.set_seg.changed.connect(self._on_set_switched)
         set_head.addWidget(self.set_seg)
-        self.set_align_hint = QLabel("位置：左下 (1) · 右下 (3)")
-        self.set_align_hint.setStyleSheet("color:#7E8594; font-size:12px;")
         set_head.addStretch(1)
-        set_head.addWidget(self.set_align_hint)
         set_card.v.addLayout(set_head)
 
         self.set_stack = QStackedWidget()
         set_card.v.addWidget(self.set_stack, 1)
 
-        # Page 0: 无翻译套组（极简 3 框）
+        # 无翻译
         page_nt = QWidget()
         nt_grid = QGridLayout(page_nt)
         nt_grid.setContentsMargins(0, 4, 0, 0)
@@ -844,7 +805,7 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         nt_grid.setColumnStretch(3, 1)
         self.set_stack.addWidget(page_nt)
 
-        # Page 1: 有翻译套组
+        # 有翻译
         page_tr = QWidget()
         tr_grid = QGridLayout(page_tr)
         tr_grid.setContentsMargins(0, 4, 0, 0)
@@ -901,56 +862,53 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         left_col.addWidget(set_card, 1)
         split.addLayout(left_col, 5)
 
-        # ---------------- 右侧：真实渲染预览 ----------------
+        # 预览
         right_card = Card()
         right_card.v.setContentsMargins(14, 12, 14, 12)
         right_card.v.setSpacing(8)
 
         preview_bar = QHBoxLayout()
         preview_bar.setSpacing(8)
-        self.preview_title_lbl = QLabel("实时预览 · 无翻译套组 (1920 × 1080)")
+        self.preview_title_lbl = QLabel("实时预览 · 无翻译 · 1920×1080 60fps")
         self.preview_title_lbl.setStyleSheet("color:#1E2430; font-size:13px; font-weight:600;")
         preview_bar.addWidget(self.preview_title_lbl)
         preview_bar.addStretch(1)
         self.btn_refresh_preview = button("刷新预览", "Secondary")
-        self.btn_refresh_preview.setFixedHeight(26)
         self.btn_refresh_preview.clicked.connect(lambda: self._run_real_preview(force=True))
         preview_bar.addWidget(self.btn_refresh_preview)
         right_card.v.addLayout(preview_bar)
 
         self.preview_canvas = _LayoutPreviewCanvas()
+        self.preview_canvas.playbackFailed.connect(self._on_preview_playback_failed)
         right_card.v.addWidget(self.preview_canvas)
 
-        # ---------------- 右下：测试文本（可编辑，驱动上方逐音预览） ----------------
+        # 测试文本
         test_head = QHBoxLayout()
         test_head.setSpacing(8)
-        test_title = QLabel("测试文本（可编辑）")
+        test_title = QLabel("测试文本")
         test_title.setStyleSheet("color:#1E2430; font-size:13px; font-weight:600;")
         test_head.addWidget(test_title)
         test_head.addStretch(1)
         self.btn_test_reset = button("恢复默认", "Ghost")
-        self.btn_test_reset.setFixedHeight(24)
         self.btn_test_reset.clicked.connect(self._reset_test_texts)
         test_head.addWidget(self.btn_test_reset)
         right_card.v.addLayout(test_head)
-        self.test_hint = QLabel(
-            "用 {汉字|假名} 写振假名；空格保留为停顿；"
-            f"翻译逐字 k{self._translation_speed} = 渐变出入场速度，由所选模板渲染")
+        self.test_hint = QLabel("振假名写法 {汉字|假名}，空格为停顿")
         self.test_hint.setWordWrap(True)
         self.test_hint.setStyleSheet("color:#8A909B; font-size:11px;")
         right_card.v.addWidget(self.test_hint)
 
-        self.test_main1 = _TestTextEdit(
-            DEFAULT_TEST_MAIN_1, "第 1 行原词（预览第 1 行）")
-        self.test_main2 = _TestTextEdit(
-            DEFAULT_TEST_MAIN_2, "第 2 行原词（双行模式使用）")
-        self.test_trans1 = _TestTextEdit(
-            DEFAULT_TEST_TRANS_1, "第 1 行翻译（翻译套组生效）")
-        self.test_trans2 = _TestTextEdit(
-            DEFAULT_TEST_TRANS_2, "第 2 行翻译（双行 + 翻译套组）")
+        self.test_main1 = QLineEdit(DEFAULT_TEST_MAIN_1)
+        self.test_main2 = QLineEdit(DEFAULT_TEST_MAIN_2)
+        self.test_trans1 = QLineEdit(DEFAULT_TEST_TRANS_1)
+        self.test_trans2 = QLineEdit(DEFAULT_TEST_TRANS_2)
         for w in (self.test_main1, self.test_main2, self.test_trans1, self.test_trans2):
-            w.setMinimumWidth(120)
-            w.moveCursor(QTextCursor.Start)  # 默认显示开头，确认测试文本完整可见
+            w.setClearButtonEnabled(True)
+            w.setCursorPosition(0)
+        self.test_main1.setPlaceholderText("第 1 行原词")
+        self.test_main2.setPlaceholderText("第 2 行原词")
+        self.test_trans1.setPlaceholderText("第 1 行翻译")
+        self.test_trans2.setPlaceholderText("第 2 行翻译")
         self.lbl_test_main1 = QLabel("原词 1")
         self.lbl_test_main2 = QLabel("原词 2")
         self.lbl_test_trans1 = QLabel("翻译 1")
@@ -967,21 +925,6 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         test_grid.addWidget(self.test_trans1, 2, 1)
         test_grid.addWidget(self.lbl_test_trans2, 3, 0)
         test_grid.addWidget(self.test_trans2, 3, 1)
-        self._test_clear_buttons: list[QPushButton] = []
-        for row, edit in enumerate((self.test_main1, self.test_main2,
-                                    self.test_trans1, self.test_trans2)):
-            clear_btn = QPushButton("×")
-            clear_btn.setCursor(Qt.PointingHandCursor)
-            clear_btn.setFixedSize(22, 22)
-            clear_btn.setToolTip("清空这一项")
-            clear_btn.setStyleSheet(
-                "QPushButton { background:transparent; border:none;"
-                " color:#8A909B; font-size:15px; }"
-                "QPushButton:hover { color:#C93A3F; }")
-            clear_btn.clicked.connect(
-                lambda _checked=False, w=edit: self._clear_test_edit(w))
-            test_grid.addWidget(clear_btn, row, 2, Qt.AlignVCenter)
-            self._test_clear_buttons.append(clear_btn)
         test_grid.setColumnStretch(1, 1)
         right_card.v.addLayout(test_grid)
 
@@ -1019,7 +962,7 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         if self._edit_group is not None:
             self._apply_edit_group(self._edit_group)
         else:
-            self._on_mode_changed("双行交错（两对）")
+            self._on_mode_changed(_MODE_DUAL)
 
     def _apply_edit_group(self, grp: dict) -> None:
         self.lbl_binding.hide()
@@ -1031,7 +974,6 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
 
         n1 = main_names[0] if len(main_names) >= 1 else "K1"
         n2 = main_names[1] if len(main_names) >= 2 else (f"{n1}_2")
-        # 从冲突集合中剔除本组原有样式，允许原地保存
         own_names = set(main_names) | set(nt_names) | {f"{s}翻译" for s in main_names}
         self._existing -= own_names
 
@@ -1080,7 +1022,7 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         if tr2:
             self.mv2_trans_spin.setValue(int(tr2.get("MarginV") or 170))
 
-        self.mode_seg.set_current("单个样式" if mode == "single" else "双行交错（两对）", emit=False)
+        self.mode_seg.set_current(_MODE_SINGLE if mode == "single" else _MODE_DUAL, emit=False)
         self.chk_with_trans.setChecked(has_trans_set)
         self._on_mode_changed(self.mode_seg.current())
 
@@ -1101,14 +1043,14 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         return combo
 
     def _is_pair_mode(self) -> bool:
-        return self.mode_seg.current() == "双行交错（两对）"
+        return self.mode_seg.current() == _MODE_DUAL
 
     def _preview_with_trans(self) -> bool:
-        return self.chk_with_trans.isChecked() and self.set_seg.current() == "有翻译套组"
+        return self.chk_with_trans.isChecked() and self.set_seg.current() == _TRANS_ON
 
     def _on_mode_changed(self, _value: str) -> None:
         is_pair = self._is_pair_mode()
-        self.lbl_name1.setText("第1行 (左下)" if is_pair else "样式名称")
+        self.lbl_name1.setText("第1行 左下" if is_pair else "样式名称")
         self.lbl_name2.setVisible(is_pair)
         self.name2_edit.setVisible(is_pair)
         self.single_align_box.setVisible(not is_pair)
@@ -1118,34 +1060,27 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         self.mv2_spin.setVisible(is_pair)
         self.lbl_mv2_trans.setVisible(is_pair)
         self.mv2_trans_spin.setVisible(is_pair)
-        self.chk_with_trans.setText(
-            "同时配置翻译套组（共 6 套）" if is_pair else "同时配置翻译套组（共 3 套）"
-        )
-        self.set_align_hint.setText(
-            "位置锁定：左下 (1) · 右下 (3)" if is_pair else f"当前位置：{self._single_align}"
-        )
         self._sync_test_fields()
         self._on_trans_toggled(self.chk_with_trans.isChecked())
 
     def _on_trans_toggled(self, checked: bool) -> None:
         self.set_seg.setVisible(checked)
         if not checked:
-            self.set_seg.set_current("无翻译套组", emit=False)
+            self.set_seg.set_current(_TRANS_OFF, emit=False)
             self.set_stack.setCurrentIndex(0)
         else:
-            self.set_seg.set_current("有翻译套组", emit=False)
+            self.set_seg.set_current(_TRANS_ON, emit=False)
             self.set_stack.setCurrentIndex(1)
         self._sync_test_fields()
         self._on_param_changed()
 
     def _on_set_switched(self, value: str) -> None:
-        self.set_stack.setCurrentIndex(1 if value == "有翻译套组" else 0)
+        self.set_stack.setCurrentIndex(1 if value == _TRANS_ON else 0)
         self._sync_test_fields()
         self._on_param_changed()
 
     def _on_single_align_clicked(self, align_id: int) -> None:
         self._single_align = int(align_id)
-        self.set_align_hint.setText(f"当前位置：{self._single_align}")
         self._on_param_changed()
 
     def _build_draft_styles(self) -> list[dict]:
@@ -1178,8 +1113,8 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
 
     def _preview_title_text(self) -> str:
         if self._preview_with_trans():
-            return "实时预览 · 有翻译套组 (1920 × 1080)"
-        return "实时预览 · 无翻译套组 (1920 × 1080)"
+            return "实时预览 · 有翻译 · 1920×1080 60fps"
+        return "实时预览 · 无翻译 · 1920×1080 60fps"
 
     def _on_param_changed(self, *_args) -> None:
         draft = self._build_draft_styles()
@@ -1195,32 +1130,24 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         self._preview_timer.start()
 
     def _sync_test_fields(self) -> None:
-        """按模式 / 翻译开关显示对应的测试文本输入框。"""
+        """显示当前模式对应的测试文本输入框。"""
         is_pair = self._is_pair_mode()
         show_trans = (self.chk_with_trans.isChecked()
-                      and self.set_seg.current() == "有翻译套组")
+                      and self.set_seg.current() == _TRANS_ON)
         self.lbl_test_main2.setVisible(is_pair)
         self.test_main2.setVisible(is_pair)
         self.lbl_test_trans1.setVisible(show_trans)
         self.test_trans1.setVisible(show_trans)
         self.lbl_test_trans2.setVisible(show_trans and is_pair)
         self.test_trans2.setVisible(show_trans and is_pair)
-        for edit, btn in zip(
-                (self.test_main1, self.test_main2,
-                 self.test_trans1, self.test_trans2),
-                self._test_clear_buttons):
-            btn.setVisible(not edit.isHidden())
 
     def _reset_test_texts(self) -> None:
         self.test_main1.setText(DEFAULT_TEST_MAIN_1)
         self.test_main2.setText(DEFAULT_TEST_MAIN_2)
         self.test_trans1.setText(DEFAULT_TEST_TRANS_1)
         self.test_trans2.setText(DEFAULT_TEST_TRANS_2)
-        self._on_param_changed()
-
-    def _clear_test_edit(self, edit: _TestTextEdit) -> None:
-        edit.setText("")
-        edit.setFocus()
+        for w in (self.test_main1, self.test_main2, self.test_trans1, self.test_trans2):
+            w.setCursorPosition(0)
         self._on_param_changed()
 
     def _preview_texts(self) -> dict:
@@ -1242,7 +1169,7 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         )
 
     def _run_real_preview(self, force: bool = False) -> None:
-        """渲染逐音预览；同一时间只跑一个后台任务，期间的新改动排队等它完成。"""
+        """生成预览视频，新改动排队。"""
         self._preview_timer.stop()
         if self._worker is not None and self._worker.isRunning():
             self._preview_pending = True
@@ -1255,6 +1182,7 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         self._preview_seq += 1
         seq = self._preview_seq
         preview_trans = self._preview_with_trans()
+        video_path = self._ensure_preview_dir() / f"preview_{seq}.mp4"
         self.preview_title_lbl.setText(self._preview_title_text() + " · 渲染中…")
         self.preview_title_lbl.setToolTip("")
         self.btn_refresh_preview.setEnabled(False)
@@ -1266,6 +1194,7 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
             test_texts=self._preview_texts(),
             template_path=self._template_path,
             translation_speed=self._translation_speed,
+            video_path=video_path,
             parent=self,
         )
         worker.rendered.connect(self._on_real_preview_done)
@@ -1273,46 +1202,90 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         self._worker = worker
         worker.start()
 
-    def _on_real_preview_done(self, seq: int, frames: object, status: str) -> None:
+    def _ensure_preview_dir(self) -> Path:
+        if self._preview_dir is None:
+            self._preview_dir = Path(tempfile.mkdtemp(prefix="hanakara_style_"))
+        return self._preview_dir
+
+    @staticmethod
+    def _remove_preview_file(path: Path | None) -> None:
+        if path is None:
+            return
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _discard_preview_result(self, result: object) -> None:
+        if isinstance(result, dict):
+            video = str(result.get("video") or "")
+            if video:
+                self._remove_preview_file(Path(video))
+
+    def _cleanup_preview_files(self) -> None:
+        self.preview_canvas.clear_video()
+        self._preview_video_path = None
+        directory = self._preview_dir
+        self._preview_dir = None
+        if directory is not None:
+            shutil.rmtree(directory, ignore_errors=True)
+
+    def _on_real_preview_done(self, seq: int, result: object, status: str) -> None:
         if seq != self._preview_seq:
+            self._discard_preview_result(result)
             return
         self._worker = None
         self.btn_refresh_preview.setEnabled(True)
         self.btn_refresh_preview.setText("刷新预览")
-        self.preview_title_lbl.setText(self._preview_title_text())
-        self.preview_title_lbl.setToolTip(status)
-        frame_list = [f for f in (frames or [])
-                      if isinstance(f, QPixmap) and not f.isNull()]
-        if frame_list:
-            self.preview_canvas.set_frames(frame_list, _PREVIEW_FPS)
+        video = ""
+        if isinstance(result, dict):
+            video = str(result.get("video") or "")
+        video_file = Path(video) if video else None
+        if video_file is not None and video_file.is_file() and _HAS_MULTIMEDIA:
+            old = self._preview_video_path
+            self._preview_video_path = video_file
+            self.preview_canvas.set_video(video_file)
+            self.preview_title_lbl.setText(self._preview_title_text())
+            self.preview_title_lbl.setToolTip(status)
+            if old is not None and old != video_file:
+                self._remove_preview_file(old)
         else:
-            self.preview_canvas.clear_frames()
+            if video_file is not None:
+                self._remove_preview_file(video_file)
+            old = self._preview_video_path
+            self._preview_video_path = None
+            self.preview_canvas.clear_video()
             self.preview_title_lbl.setText(self._preview_title_text() + " · 预览不可用")
+            self.preview_title_lbl.setToolTip(status)
+            if old is not None:
+                self._remove_preview_file(old)
         if self._preview_pending:
             self._preview_pending = False
             self._run_real_preview()
 
+    def _on_preview_playback_failed(self, message: str) -> None:
+        self.preview_title_lbl.setText(self._preview_title_text() + " · 预览不可用")
+        self.preview_title_lbl.setToolTip(message)
+
     def _stop_preview_worker(self) -> None:
         self._preview_timer.stop()
         self._preview_pending = False
-        self._preview_seq += 1  # 让仍在路上的旧预览结果失效
-        self.preview_canvas.stop_animation()
+        self._preview_seq += 1
         worker = self._worker
         self._worker = None
-        if worker is None or not worker.isRunning():
-            return
-        worker.cancel()
-        if not worker.wait(2500):
-            # 极端情况下（ffmpeg 卡住）不再阻塞关闭，交给后台自行收尾
-            try:
-                worker.rendered.disconnect()
-            except (RuntimeError, TypeError):
-                pass
-            worker.setParent(None)
-            _DETACHED_WORKERS.append(worker)
-            worker.finished.connect(lambda w=worker: _forget_worker(w))
-            if not worker.isRunning():
-                _forget_worker(worker)
+        if worker is not None and worker.isRunning():
+            worker.cancel()
+            if not worker.wait(2500):
+                try:
+                    worker.rendered.disconnect()
+                except (RuntimeError, TypeError):
+                    pass
+                worker.setParent(None)
+                _DETACHED_WORKERS.append(worker)
+                worker.finished.connect(lambda w=worker: _forget_worker(w))
+                if not worker.isRunning():
+                    _forget_worker(worker)
+        self._cleanup_preview_files()
 
     def _on_cancel(self) -> None:
         self._stop_preview_worker()
@@ -1338,7 +1311,7 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
                 dialogs.show_warning(self, "新建样式", f"「{nm}」为系统功能性样式保留名称，请换一个名称")
                 return
         if is_pair and n1 == n2:
-            dialogs.show_warning(self, "新建样式", "双行模式下第 1 行和第 2 行样式名称不能相同")
+            dialogs.show_warning(self, "新建样式", "双行交错模式下第 1 行和第 2 行样式名称不能相同")
             return
         self._result_styles = self._build_draft_styles()
         conflicts = [st["Name"] for st in self._result_styles if st["Name"] in self._existing]

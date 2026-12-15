@@ -276,7 +276,7 @@ def build_style_group(
     if mode == "pair":
         n2 = str(name2 or "").strip()
         if not n2 or n2 == n1:
-            raise ValueError("双行模式下两个样式名称必须非空且互不相同")
+            raise ValueError("双行交错模式下两个样式名称必须非空且互不相同")
         l1, r1 = resolve_horizontal_margins(1, near_margin, far_margin)
         l2, r2 = resolve_horizontal_margins(3, near_margin, far_margin)
         if not with_trans:

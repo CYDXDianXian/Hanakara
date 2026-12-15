@@ -22,7 +22,7 @@ _BUILTIN_ORDER = ("主词", "和声", "对唱")
 _DEFAULT_LABEL = "其它自定义页（默认）"
 _NONE_TRANS = "（无）"
 _MODE_BADGE_SINGLE = "单行"
-_MODE_BADGE_DUAL = "双号交错"
+_MODE_BADGE_DUAL = "双行交错"
 
 
 def _collect_style_names(extra: list[str] | None = None) -> list[str]:
@@ -656,7 +656,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         lay.setSpacing(10)
 
         card = Card("模板默认参数")
-        desc = QLabel("这些默认值用于 ⑤「应用模板」双层交错、Intro 倒计时与演唱者卡上色。")
+        desc = QLabel("这些默认值用于 ⑤「应用模板」双行交错、Intro 倒计时与演唱者卡上色。")
         desc.setStyleSheet("color:#7E8594; font-size:12px;")
         card.v.addWidget(desc)
 

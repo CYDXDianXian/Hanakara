@@ -14,7 +14,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 try:
-    from PySide6.QtGui import QPixmap
     from PySide6.QtWidgets import QApplication
     HAS_PYSIDE6 = True
 except Exception:  # noqa: BLE001
@@ -68,6 +67,11 @@ class TestTextParserTests(unittest.TestCase):
 
         self.assertEqual(_parse_test_units("   "), [])
         self.assertEqual(_parse_test_units(""), [])
+
+    def test_preview_source_is_1080p60(self):
+        from ui.style_creator import _PREVIEW_FPS, _PREVIEW_H, _PREVIEW_W
+
+        self.assertEqual((_PREVIEW_W, _PREVIEW_H, _PREVIEW_FPS), (1920, 1080, 60))
 
 
 class PreviewEventTests(unittest.TestCase):
@@ -164,34 +168,6 @@ class PreviewEventTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_PYSIDE6, "需要 PySide6")
-class CanvasAnimationTests(unittest.TestCase):
-    def setUp(self):
-        _app()
-        from ui.style_creator import _LayoutPreviewCanvas
-        self.canvas = _LayoutPreviewCanvas()
-
-    def test_frames_loop_and_stop(self):
-        frames = [QPixmap(16, 9), QPixmap(16, 9), QPixmap(16, 9)]
-        self.canvas.set_frames(frames, 12)
-        self.assertEqual(len(self.canvas._frames), 3)
-        self.assertEqual(self.canvas._fps, 12)
-        self.canvas._advance_frame()
-        self.assertEqual(self.canvas._frame_index, 1)
-        self.canvas._advance_frame()
-        self.canvas._advance_frame()
-        self.assertEqual(self.canvas._frame_index, 0)  # 循环
-        self.canvas.stop_animation()
-        self.assertFalse(self.canvas._anim_timer.isActive())
-        self.canvas.clear_frames()
-        self.assertEqual(self.canvas._frames, [])
-
-    def test_empty_frames_fall_back_to_layout_diagram(self):
-        self.canvas.set_frames([], 12)
-        self.assertEqual(self.canvas._frames, [])
-        self.assertFalse(self.canvas._anim_timer.isActive())
-
-
-@unittest.skipUnless(HAS_PYSIDE6, "需要 PySide6")
 class StyleCreatorTestTextTests(unittest.TestCase):
     def setUp(self):
         _app()
@@ -225,6 +201,8 @@ class StyleCreatorTestTextTests(unittest.TestCase):
 
         self.assertEqual(self.dlg._translation_speed, 3)
         self.assertTrue(self.dlg._template_path)
+        self.assertEqual(
+            self.dlg.test_hint.text(), "振假名写法 {汉字|假名}，空格为停顿")
         other = StyleCreatorDialog(
             existing_names={"K1", "K2"},
             template_path="C:/tmp/custom_template.ass",
@@ -234,29 +212,24 @@ class StyleCreatorTestTextTests(unittest.TestCase):
         try:
             self.assertEqual(other._template_path, "C:/tmp/custom_template.ass")
             self.assertEqual(other._translation_speed, 7)
-            self.assertIn("k7", other.test_hint.text())
         finally:
             other._stop_preview_worker()
             other.close()
 
-    def test_test_text_fields_wrap_and_clear(self):
-        from PySide6.QtGui import QTextOption
-        from PySide6.QtWidgets import QPlainTextEdit
+    def test_test_text_fields_are_standard_line_edits(self):
+        from PySide6.QtWidgets import QLineEdit
 
         edits = (self.dlg.test_main1, self.dlg.test_main2,
                  self.dlg.test_trans1, self.dlg.test_trans2)
         for edit in edits:
-            self.assertIsInstance(edit, QPlainTextEdit)
-            self.assertEqual(edit.wordWrapMode(),
-                             QTextOption.WrapAtWordBoundaryOrAnywhere)
-            # 至少给两行高度，默认长文本能完整换行显示
-            self.assertGreaterEqual(
-                edit.height(),
-                max(2, edit.document().lineCount())
-                * max(14, edit.fontMetrics().lineSpacing()))
+            self.assertIsInstance(edit, QLineEdit)
+            self.assertTrue(edit.isClearButtonEnabled())
+        self.assertEqual(self.dlg.mode_seg.current(), "双行交错")
+        self.assertEqual(self.dlg.set_seg.current(), "无翻译")
+        self.assertEqual(
+            self.dlg.preview_title_lbl.text(), "实时预览 · 无翻译 · 1920×1080 60fps")
         self.dlg.test_main1.setText("测试")
         self.assertEqual(self.dlg.test_main1.text(), "测试")
-        self.assertEqual(self.dlg.test_main1.textCursor().position(), 0)
 
     def test_fields_follow_mode_and_translation(self):
         dlg = self.dlg
@@ -270,12 +243,12 @@ class StyleCreatorTestTextTests(unittest.TestCase):
         self.assertFalse(dlg.test_trans1.isHidden())
         self.assertFalse(dlg.test_trans2.isHidden())
 
-        dlg.set_seg.set_current("无翻译套组", emit=True)
+        dlg.set_seg.set_current("无翻译", emit=True)
         dlg._preview_timer.stop()
         self.assertTrue(dlg.test_trans1.isHidden())
         self.assertFalse(dlg.test_main1.isHidden())
 
-        dlg.set_seg.set_current("有翻译套组", emit=True)
+        dlg.set_seg.set_current("有翻译", emit=True)
         dlg._preview_timer.stop()
         self.assertFalse(dlg.test_trans1.isHidden())
 

@@ -322,7 +322,7 @@ class StyleManagerDialog(dialogs.MiuixDialog):
             title = QLabel(str(info.get("page_name") or "主词"))
             title.setAlignment(Qt.AlignCenter)
             title.setStyleSheet("color:#1E2430; font-size:14px; font-weight:700;")
-            sub = QLabel("双层交错" if info.get("mode") != "single" else "单层")
+            sub = QLabel("双行交错" if info.get("mode") != "single" else "单层")
             sub.setAlignment(Qt.AlignCenter)
             sub.setStyleSheet("color:#8A909C; font-size:11px;")
             rlay.addWidget(title)

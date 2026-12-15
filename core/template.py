@@ -1727,7 +1727,7 @@ def _merge(project: dict, params: dict, log) -> tuple[assfile.AssFile, dict]:
                  "fallback_styles": []},
              "play_res": [target_w, target_h],
              "template": str(template_path)}
-    log(f"双层交错：{len(rows)} 行 → {len(dialogues)} 条（含 {len(intros)} 条 Intro）")
+    log(f"双行交错：{len(rows)} 行 → {len(dialogues)} 条（含 {len(intros)} 条 Intro）")
     return doc, stats
 
 
