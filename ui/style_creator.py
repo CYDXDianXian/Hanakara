@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, QThread, QTimer, Qt, QUrl, Signal
@@ -15,7 +16,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-    QStackedWidget, QVBoxLayout, QWidget,
+    QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 try:
@@ -45,6 +46,7 @@ _ALIGN_ROWS = (
 _PREVIEW_W = 1920
 _PREVIEW_H = 1080
 _PREVIEW_FPS = 60
+_PREVIEW_PARTS = 4
 _SWEEP_TARGET_MS = 2000
 _PREVIEW_TAIL_MS = 200
 
@@ -152,6 +154,32 @@ def _preview_line_text(units: list[str], k: int, fill_ms: int) -> str:
     return text
 
 
+def _preview_chunks(start_frame: int, n_frames: int,
+                    parts: int = _PREVIEW_PARTS) -> list[tuple[int, int]]:
+    """按帧切分预览渲染任务。"""
+    n_frames = max(1, int(n_frames))
+    parts = max(1, min(int(parts), n_frames))
+    base, extra = divmod(n_frames, parts)
+    chunks: list[tuple[int, int]] = []
+    cursor = int(start_frame)
+    for index in range(parts):
+        count = base + (1 if index < extra else 0)
+        chunks.append((cursor, count))
+        cursor += count
+    return chunks
+
+
+def _preview_filter(start_frame: int, n_frames: int) -> str:
+    """生成只渲染目标时间段的滤镜链。"""
+    start = start_frame / _PREVIEW_FPS
+    end = (start_frame + n_frames) / _PREVIEW_FPS
+    return (
+        f"trim=start={start:.6f}:end={end:.6f},"
+        f"subtitles=out.ass:original_size={_PREVIEW_W}x{_PREVIEW_H},"
+        "setpts=PTS-STARTPTS,"
+        f"fps={_PREVIEW_FPS}")
+
+
 def _build_preview_events(
         units1: list[str], units2: list[str],
         trans1: str, trans2: str,
@@ -251,9 +279,19 @@ class _RealPreviewWorker(QThread):
         self.translation_speed = int(translation_speed or 3)
         self.video_path = Path(video_path) if video_path else None
         self._cancelled = False
+        self._proc_lock = threading.Lock()
+        self._procs: list[subprocess.Popen] = []
 
     def cancel(self) -> None:
         self._cancelled = True
+        with self._proc_lock:
+            procs = list(self._procs)
+        for proc in procs:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
 
     def run(self) -> None:
         if self._cancelled:
@@ -408,45 +446,81 @@ class _RealPreviewWorker(QThread):
                 if dual and window_end > window_start:
                     start_frame = int(math.ceil(window_start / frame_ms - 1e-9))
                     n_frames = max(2, int(round((window_end - window_start) / frame_ms)))
-                    trim_start = start_frame / fps
-                    trim_end = (start_frame + n_frames) / fps
-                    input_s = trim_end + 0.15
-                    vf = (
-                        "subtitles=out.ass:original_size=1920x1080,"
-                        f"trim=start={trim_start:.6f}:end={trim_end:.6f},"
-                        "setpts=PTS-STARTPTS,"
-                        f"fps={fps}")
                 else:
                     total_ms = max(1200, window_end, doc_end)
+                    start_frame = 0
                     n_frames = max(2, int(round(total_ms * fps / 1000.0)))
-                    input_s = n_frames / fps + 0.15
-                    vf = f"subtitles=out.ass:original_size=1920x1080,fps={fps}"
-                res_ff = subprocess.run(
-                    [ff, "-y", "-v", "error", "-f", "lavfi", "-i",
-                     f"color=c=#181C24:s={_PREVIEW_W}x{_PREVIEW_H}:r={fps}:d={input_s:.3f}",
-                     "-vf", vf,
-                     "-frames:v", str(n_frames),
-                     "-an", "-sn",
-                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
-                     "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+
+                chunks = _preview_chunks(start_frame, n_frames)
+                commands: list[list[str]] = []
+                for index, (chunk_start, chunk_frames) in enumerate(chunks):
+                    input_s = (chunk_start + chunk_frames) / fps + 0.15
+                    commands.append([
+                        ff, "-y", "-v", "error", "-f", "lavfi", "-i",
+                        f"color=c=#181C24:s={_PREVIEW_W}x{_PREVIEW_H}:r={fps}:d={input_s:.3f}",
+                        "-vf", _preview_filter(chunk_start, chunk_frames),
+                        "-frames:v", str(chunk_frames),
+                        "-an", "-sn",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+                        "-pix_fmt", "yuv420p",
+                        f"part_{index}.mp4",
+                    ])
+                procs: list[tuple[subprocess.Popen, int]] = []
+                for index, command in enumerate(commands):
+                    if self._cancelled:
+                        return
+                    proc = subprocess.Popen(
+                        command, cwd=str(tmp_dir),
+                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                        creationflags=_CREATE_NO_WINDOW)
+                    with self._proc_lock:
+                        self._procs.append(proc)
+                    procs.append((proc, index))
+                    if self._cancelled:
+                        proc.terminate()
+                        return
+                errors: list[str] = []
+                for proc, index in procs:
+                    try:
+                        _out, err = proc.communicate(timeout=180)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.communicate()
+                        errors.append(f"分块 {index} 超时")
+                        continue
+                    if proc.returncode != 0:
+                        text = err.decode("utf-8", "replace").strip()
+                        errors.append(text[-200:] or f"分块 {index} 失败")
+                if self._cancelled:
+                    return
+                if errors:
+                    self.rendered.emit(self.seq, None, "ffmpeg 渲染失败，显示排版示意图")
+                    return
+                parts_list = tmp_dir / "parts.txt"
+                parts_list.write_text(
+                    "\n".join(f"file 'part_{index}.mp4'" for index in range(len(chunks))),
+                    encoding="utf-8")
+                res_concat = subprocess.run(
+                    [ff, "-y", "-v", "error", "-f", "concat", "-safe", "0",
+                     "-i", str(parts_list), "-c", "copy", "-movflags", "+faststart",
                      str(video_path)],
                     cwd=str(tmp_dir), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    creationflags=_CREATE_NO_WINDOW, timeout=180,
+                    creationflags=_CREATE_NO_WINDOW, timeout=60,
                 )
                 if self._cancelled:
                     return
-                if (res_ff.returncode != 0 or not video_path.is_file()
+                if (res_concat.returncode != 0 or not video_path.is_file()
                         or video_path.stat().st_size <= 0):
                     self.rendered.emit(self.seq, None, "ffmpeg 渲染失败，显示排版示意图")
                     return
 
                 if dual:
-                    mode_text = ("K1/K2 交错 + 翻译渐变" if with_trans
-                                 else "K1/K2 交错逐音滚动")
+                    mode_text = ("双行交错 + 翻译渐变" if with_trans
+                                 else "双行交错逐音滚动")
                 else:
                     mode_text = ("逐音滚动 + 翻译渐变" if with_trans
                                  else "逐音滚动")
-                status = f"aegisub-cli 实时渲染 · {mode_text} · 1920×1080 60fps"
+                status = f"libass 渲染 · {mode_text} · 1920×1080 60fps"
                 if warnings:
                     status += "；" + "；".join(dict.fromkeys(warnings))
                 duration_ms = int(round(n_frames * 1000.0 / fps))
@@ -473,16 +547,22 @@ class _LayoutPreviewCanvas(QWidget):
     """16:9 预览画布。"""
 
     playbackFailed = Signal(str)
+    clicked = Signal()
+    doubleClicked = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, compact: bool = True):
         super().__init__(parent)
         self._styles: list[dict] = []
         self._image: QImage | None = None
         self._video_path = ""
         self._player = None
         self._sink = None
-        self.setMinimumSize(400, 240)
-        self.setFixedHeight(260)
+        if compact:
+            self.setMinimumSize(400, 240)
+            self.setFixedHeight(260)
+        else:
+            self.setMinimumSize(480, 270)
+            self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
     def _init_player(self) -> None:
         self._player = QMediaPlayer(self)
@@ -523,7 +603,33 @@ class _LayoutPreviewCanvas(QWidget):
         if self._player is not None:
             self._player.pause()
 
+    def resume_playback(self) -> None:
+        if self._player is not None and self._video_path:
+            self._player.play()
+
+    def toggle_playback(self) -> None:
+        if self._player is None or not self._video_path:
+            return
+        if self._player.playbackState() == QMediaPlayer.PlayingState:
+            self._player.pause()
+        else:
+            self._player.play()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit()
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self.doubleClicked.emit()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
     def _on_video_frame(self, frame) -> None:
+        if not self._video_path:
+            return
         image = frame.toImage()
         if not image.isNull():
             self._image = image
@@ -626,6 +732,33 @@ class _LayoutPreviewCanvas(QWidget):
         p.end()
 
 
+class _PreviewViewerDialog(dialogs.MiuixDialog):
+    """独立预览窗口。"""
+
+    def __init__(self, parent, video_path: str | Path):
+        super().__init__(
+            parent,
+            title="预览",
+            subtitle="1920×1080 60fps",
+            surface="root",
+            resizable=True,
+        )
+        self.resize(1440, 900)
+        self.canvas = _LayoutPreviewCanvas(self, compact=False)
+        self.canvas.setToolTip("单击暂停")
+        self.canvas.clicked.connect(self.canvas.toggle_playback)
+        self.canvas.playbackFailed.connect(self._on_playback_failed)
+        self.finished.connect(self._on_finished)
+        self.body.addWidget(self.canvas, 1)
+        self.canvas.set_video(video_path)
+
+    def _on_playback_failed(self, message: str) -> None:
+        self.set_header("预览", message or "预览播放失败")
+
+    def _on_finished(self, _result: int = 0) -> None:
+        self.canvas.clear_video()
+
+
 class StyleCreatorDialog(dialogs.MiuixDialog):
     """歌词样式组编辑弹窗。"""
 
@@ -658,13 +791,12 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         self._single_align = 2
         self._preview_seq = 0
         self._worker: _RealPreviewWorker | None = None
-        self._preview_pending = False
         self._render_key: tuple | None = None
         self._preview_dir: Path | None = None
         self._preview_video_path: Path | None = None
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
-        self._preview_timer.setInterval(450)
+        self._preview_timer.setInterval(300)
         self._preview_timer.timeout.connect(self._run_real_preview)
 
         self.mode_seg = Segmented([_MODE_DUAL, _MODE_SINGLE], _MODE_DUAL)
@@ -879,7 +1011,9 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         right_card.v.addLayout(preview_bar)
 
         self.preview_canvas = _LayoutPreviewCanvas()
+        self.preview_canvas.setToolTip("双击打开独立预览")
         self.preview_canvas.playbackFailed.connect(self._on_preview_playback_failed)
+        self.preview_canvas.doubleClicked.connect(self._open_preview_viewer)
         right_card.v.addWidget(self.preview_canvas)
 
         # 测试文本
@@ -1072,16 +1206,16 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
             self.set_seg.set_current(_TRANS_ON, emit=False)
             self.set_stack.setCurrentIndex(1)
         self._sync_test_fields()
-        self._on_param_changed()
+        self._on_param_changed(immediate=True)
 
     def _on_set_switched(self, value: str) -> None:
         self.set_stack.setCurrentIndex(1 if value == _TRANS_ON else 0)
         self._sync_test_fields()
-        self._on_param_changed()
+        self._on_param_changed(immediate=True)
 
     def _on_single_align_clicked(self, align_id: int) -> None:
         self._single_align = int(align_id)
-        self._on_param_changed()
+        self._on_param_changed(immediate=True)
 
     def _build_draft_styles(self) -> list[dict]:
         n1 = self.name1_edit.text().strip() or "新样式1"
@@ -1116,7 +1250,7 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
             return "实时预览 · 有翻译 · 1920×1080 60fps"
         return "实时预览 · 无翻译 · 1920×1080 60fps"
 
-    def _on_param_changed(self, *_args) -> None:
+    def _on_param_changed(self, *_args, immediate: bool = False) -> None:
         draft = self._build_draft_styles()
         preview_trans = self._preview_with_trans()
         self.preview_title_lbl.setText(self._preview_title_text())
@@ -1127,7 +1261,11 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
             nt = [s for s in draft if str(s.get("Name") or "").endswith("无翻译")]
             shown = nt or draft
         self.preview_canvas.set_styles(shown)
-        self._preview_timer.start()
+        if immediate and self.isVisible():
+            self._preview_timer.stop()
+            self._run_real_preview()
+        else:
+            self._preview_timer.start()
 
     def _sync_test_fields(self) -> None:
         """显示当前模式对应的测试文本输入框。"""
@@ -1148,7 +1286,7 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         self.test_trans2.setText(DEFAULT_TEST_TRANS_2)
         for w in (self.test_main1, self.test_main2, self.test_trans1, self.test_trans2):
             w.setCursorPosition(0)
-        self._on_param_changed()
+        self._on_param_changed(immediate=True)
 
     def _preview_texts(self) -> dict:
         return {
@@ -1169,15 +1307,13 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         )
 
     def _run_real_preview(self, force: bool = False) -> None:
-        """生成预览视频，新改动排队。"""
+        """生成预览视频。"""
         self._preview_timer.stop()
-        if self._worker is not None and self._worker.isRunning():
-            self._preview_pending = True
-            return
         draft = self._build_draft_styles()
         key = self._render_key_now(draft)
         if not force and key == self._render_key:
             return
+        self._stop_preview_worker()
         self._render_key = key
         self._preview_seq += 1
         seq = self._preview_seq
@@ -1259,17 +1395,31 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
             self.preview_title_lbl.setToolTip(status)
             if old is not None:
                 self._remove_preview_file(old)
-        if self._preview_pending:
-            self._preview_pending = False
-            self._run_real_preview()
 
     def _on_preview_playback_failed(self, message: str) -> None:
         self.preview_title_lbl.setText(self._preview_title_text() + " · 预览不可用")
         self.preview_title_lbl.setToolTip(message)
 
+    def _open_preview_viewer(self) -> None:
+        video = self._preview_video_path
+        if not _HAS_MULTIMEDIA or video is None or not video.is_file():
+            return
+        if self._worker is not None:
+            return
+        draft = self._build_draft_styles()
+        if self._render_key_now(draft) != self._render_key:
+            return
+        self._preview_timer.stop()
+        self.preview_canvas.stop_playback()
+        viewer = _PreviewViewerDialog(self, video)
+        try:
+            viewer.exec()
+        finally:
+            viewer.deleteLater()
+            self.preview_canvas.resume_playback()
+
     def _stop_preview_worker(self) -> None:
         self._preview_timer.stop()
-        self._preview_pending = False
         self._preview_seq += 1
         worker = self._worker
         self._worker = None
@@ -1286,6 +1436,7 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
                 if not worker.isRunning():
                     _forget_worker(worker)
         self._cleanup_preview_files()
+        self._render_key = None
 
     def _on_cancel(self) -> None:
         self._stop_preview_worker()

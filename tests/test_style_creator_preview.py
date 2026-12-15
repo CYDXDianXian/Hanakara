@@ -1,4 +1,4 @@
-"""样式组编辑弹窗：测试文本解析、逐音滚动帧与界面联动回归测试（离屏）。"""
+"""样式组编辑弹窗：测试文本解析、预览分块计划和界面联动回归测试（离屏）。"""
 from __future__ import annotations
 
 import os
@@ -72,6 +72,29 @@ class TestTextParserTests(unittest.TestCase):
         from ui.style_creator import _PREVIEW_FPS, _PREVIEW_H, _PREVIEW_W
 
         self.assertEqual((_PREVIEW_W, _PREVIEW_H, _PREVIEW_FPS), (1920, 1080, 60))
+
+    def test_chunks_cover_all_frames(self):
+        from ui.style_creator import _preview_chunks
+
+        self.assertEqual(
+            _preview_chunks(240, 240),
+            [(240, 60), (300, 60), (360, 60), (420, 60)],
+        )
+        chunks = _preview_chunks(0, 143)
+        self.assertEqual(len(chunks), 4)
+        self.assertEqual(chunks[0][0], 0)
+        self.assertEqual(sum(count for _, count in chunks), 143)
+        self.assertEqual(chunks[-1][0] + chunks[-1][1], 143)
+
+    def test_filter_trims_before_libass(self):
+        from ui.style_creator import _preview_filter
+
+        vf = _preview_filter(240, 60)
+        self.assertTrue(vf.startswith("trim=start=4.000000:end=5.000000,"))
+        self.assertLess(vf.index("trim="), vf.index("subtitles="))
+        self.assertIn("subtitles=out.ass:original_size=1920x1080", vf)
+        self.assertIn("setpts=PTS-STARTPTS", vf)
+        self.assertTrue(vf.endswith("fps=60"))
 
 
 class PreviewEventTests(unittest.TestCase):
@@ -230,6 +253,17 @@ class StyleCreatorTestTextTests(unittest.TestCase):
             self.dlg.preview_title_lbl.text(), "实时预览 · 无翻译 · 1920×1080 60fps")
         self.dlg.test_main1.setText("测试")
         self.assertEqual(self.dlg.test_main1.text(), "测试")
+
+    def test_preview_canvas_has_double_click_viewer(self):
+        self.assertEqual(self.dlg.preview_canvas.toolTip(), "双击打开独立预览")
+        self.assertTrue(hasattr(self.dlg.preview_canvas, "doubleClicked"))
+
+    def test_cleared_preview_ignores_late_video_frames(self):
+        canvas = self.dlg.preview_canvas
+        canvas._image = None
+        canvas._video_path = ""
+        canvas._on_video_frame(object())
+        self.assertIsNone(canvas._image)
 
     def test_fields_follow_mode_and_translation(self):
         dlg = self.dlg
