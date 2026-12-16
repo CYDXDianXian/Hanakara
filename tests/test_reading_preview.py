@@ -123,6 +123,33 @@ class ReadingPageAlignWiringTests(unittest.TestCase):
         self.assertEqual(self.page.preview_view._align,
                          self.page._config.get("reading_preview_align", "left"))
 
+    def test_switching_project_clears_previous_annotations(self):
+        old_project = {
+            "id": "old",
+            "stages": {"reading": {"status": "done"}},
+            "lyrics": {"reading_reference": ""},
+        }
+        new_project = {
+            "id": "new",
+            "stages": {"reading": {"status": "pending"}},
+            "lyrics": {"reading_reference": ""},
+        }
+        self.page.set_project(
+            old_project,
+            [{"name": "主词", "original": "雨"}],
+            {"pages": [{"name": "主词", "text": "[00:00.00]{雨|あめ}"}]},
+        )
+        self.assertIn("雨", self.page.result_view.toPlainText())
+
+        self.page.set_project(
+            new_project,
+            [{"name": "主词", "original": "新しい歌"}],
+            None,
+        )
+        self.assertEqual(self.page.result_view.toPlainText(), "")
+        self.assertEqual(self.page.pages[0]["result"], "")
+        self.assertIsNone(self.page._build_artifact())
+
 
 if __name__ == "__main__":
     unittest.main()

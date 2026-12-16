@@ -19,7 +19,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox,
-    QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
+    QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMenu,
     QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy,
     QSlider, QSpinBox, QStackedWidget, QStyledItemDelegate, QTableWidget,
@@ -299,7 +299,6 @@ class TemplatePage(QWidget):
     QLabel#TransTitle {
         color: #14161A; font-size: 13.5px; font-weight: 600;
     }
-    QLabel#TransDesc { color: #5F6673; font-size: 12px; }
     QPushButton#TransToggle {
         background: #FFFFFF; border: 1px solid #D1D5DB; border-radius: 6px;
         color: #374151; font-size: 12px; padding: 1px 8px;
@@ -349,6 +348,7 @@ class TemplatePage(QWidget):
         self._checked: set[int] = set()
         self._current_row: int | None = None
         self._mode = MODE_ROWS
+        self._extras_raw: dict = {}
         self._ruby_source = "original"
         self._anchor_row: int | None = None
         self._syncing = False
@@ -702,10 +702,6 @@ class TemplatePage(QWidget):
         title = QLabel("翻译设置")
         title.setObjectName("TransTitle")
         panel.v.addWidget(title)
-        desc = QLabel("样式/演唱者色沿用 1.ASS；翻译逐字 k 渐变")
-        desc.setObjectName("TransDesc")
-        desc.setWordWrap(True)
-        panel.v.addWidget(desc)
 
         self.translation_toggle = QPushButton("启用翻译")
         self.translation_toggle.setObjectName("TransToggle")
@@ -796,22 +792,6 @@ class TemplatePage(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
 
-        # ---------------- 特效叠加层：演唱者显示卡 / 音乐播放器模式，直接使用外层 Card 作为底框
-        ov_head = QHBoxLayout()
-        ov_head.setSpacing(8)
-        self.overlay_seg = Segmented(["演唱者显示卡", "音乐播放器"], "演唱者显示卡")
-        self.overlay_seg.setFixedHeight(30)
-        ov_head.addWidget(self.overlay_seg)
-        ov_head.addStretch(1)
-        lay.addLayout(ov_head)
-
-        self.overlay_stack = QStackedWidget()
-        self.overlay_stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
-        # 子页 0：演唱者显示卡
-        sc_page = QWidget()
-        sc_lay = QVBoxLayout(sc_page)
-        sc_lay.setContentsMargins(0, 2, 0, 0)
-        sc_lay.setSpacing(8)
         sc_top = QHBoxLayout()
         sc_top.setSpacing(8)
         self.chk_singer_card = MiuixCheckBox("启用演唱者显示卡")
@@ -822,7 +802,8 @@ class TemplatePage(QWidget):
         self.btn_fill_singer_card.setFixedHeight(28)
         self.btn_fill_singer_card.clicked.connect(self._fill_singer_card_from_project)
         sc_top.addWidget(self.btn_fill_singer_card)
-        sc_lay.addLayout(sc_top)
+        lay.addLayout(sc_top)
+
         self.singer_card_edit = QLineEdit()
         self.singer_card_edit.setPlaceholderText(
             "如：白上吹雪=白上フブキ, 大神澪=大神ミオ；留空自动收集并联动上色")
@@ -834,72 +815,11 @@ class TemplatePage(QWidget):
         self.singer_card_edit.textChanged.connect(
             lambda _t: self._sync_singer_card_availability())
         self.singer_card_edit.editingFinished.connect(self._on_extras_changed)
-        sc_lay.addWidget(self.singer_card_edit)
+        lay.addWidget(self.singer_card_edit)
+
         self.sc_note = QLabel("停止时间取字幕最晚结束时间 · 自动联动「演唱者卡上色」")
         self.sc_note.setStyleSheet("color:#6E7480; font-size:12px;")
-        sc_lay.addWidget(self.sc_note)
-        self.overlay_stack.addWidget(sc_page)
-
-        # 子页 1：音乐播放器模式
-        mp_page = QWidget()
-        mp_lay = QVBoxLayout(mp_page)
-        mp_lay.setContentsMargins(0, 2, 0, 0)
-        mp_lay.setSpacing(7)
-        mp_top = QHBoxLayout()
-        mp_top.setSpacing(8)
-        self.chk_music_player = MiuixCheckBox("启用音乐播放器模式")
-        self.chk_music_player.toggled.connect(self._on_extras_changed)
-        mp_top.addWidget(self.chk_music_player)
-        mp_top.addStretch(1)
-        self.btn_fill_player = button("填入当前曲目", "Secondary")
-        self.btn_fill_player.setFixedHeight(28)
-        self.btn_fill_player.clicked.connect(self._fill_player_from_project)
-        mp_top.addWidget(self.btn_fill_player)
-        mp_lay.addLayout(mp_top)
-
-        mp_grid = QGridLayout()
-        mp_grid.setContentsMargins(0, 0, 0, 0)
-        mp_grid.setHorizontalSpacing(8)
-        mp_grid.setVerticalSpacing(6)
-        inp_qss = (
-            "QLineEdit { background:#FFFFFF; border:1px solid #E3E7F0;"
-            " border-radius:8px; padding:0 8px; font-size:12px; color:#1E2430; }"
-            "QLineEdit:focus { border-color:#C7D9FF; }")
-        def mplab(t: str) -> QLabel:
-            lb = QLabel(t)
-            lb.setStyleSheet("color:#6B7280; font-size:12px;")
-            return lb
-        def mpedit(ph: str) -> QLineEdit:
-            ed = QLineEdit()
-            ed.setPlaceholderText(ph)
-            ed.setFixedHeight(28)
-            ed.setStyleSheet(inp_qss)
-            ed.editingFinished.connect(self._on_extras_changed)
-            return ed
-        self.player_title_edit = mpedit("标题，如 Last|<ラスト-resort|<リゾート")
-        self.player_artist_edit = mpedit("歌手，如 天音かなた")
-        self.player_album_edit = mpedit("专辑，可选")
-        self.player_actor_edit = mpedit("配色名，如 天音彼方")
-        self.player_progress_edit = mpedit("————————————")
-        mp_grid.addWidget(mplab("标题"), 0, 0)
-        mp_grid.addWidget(self.player_title_edit, 0, 1)
-        mp_grid.addWidget(mplab("歌手"), 0, 2)
-        mp_grid.addWidget(self.player_artist_edit, 0, 3)
-        mp_grid.addWidget(mplab("专辑"), 1, 0)
-        mp_grid.addWidget(self.player_album_edit, 1, 1)
-        mp_grid.addWidget(mplab("演员"), 1, 2)
-        mp_grid.addWidget(self.player_actor_edit, 1, 3)
-        mp_grid.addWidget(mplab("进度"), 2, 0)
-        mp_grid.addWidget(self.player_progress_edit, 2, 1, 1, 3)
-        mp_grid.setColumnStretch(1, 1)
-        mp_grid.setColumnStretch(3, 1)
-        mp_lay.addLayout(mp_grid)
-        self.overlay_stack.addWidget(mp_page)
-
-        self.overlay_seg.changed.connect(
-            lambda lbl: self.overlay_stack.setCurrentIndex(
-                1 if lbl == "音乐播放器" else 0))
-        lay.addWidget(self.overlay_stack)
+        lay.addWidget(self.sc_note)
         lay.addStretch(1)
         return page
 
@@ -1201,36 +1121,19 @@ class TemplatePage(QWidget):
         if self._mode == MODE_SINGERS:
             QTimer.singleShot(0, self._sync_ruby_position)
 
-    def _default_player_actor(self) -> str:
-        items = template.collect_project_singer_card_items(self.project)
-        if items:
-            return str(items[0].get("actor") or "")
-        return ""
-
     def _extras_config(self) -> dict:
-        return {
-            "singer_card": {
-                "enabled": bool(self.chk_singer_card.isChecked()),
-                "spec": self.singer_card_edit.text().strip(),
-            },
-            "music_player": {
-                "enabled": bool(self.chk_music_player.isChecked()),
-                "title": self.player_title_edit.text().strip(),
-                "artist": self.player_artist_edit.text().strip(),
-                "album": self.player_album_edit.text().strip(),
-                "actor": self.player_actor_edit.text().strip(),
-                "progress": self.player_progress_edit.text().strip() or "————————————",
-            },
+        cfg = dict(self._extras_raw)
+        cfg["singer_card"] = {
+            "enabled": bool(self.chk_singer_card.isChecked()),
+            "spec": self.singer_card_edit.text().strip(),
         }
+        return cfg
 
     def _load_extras_settings(self) -> None:
         raw = ((self.project or {}).get("template_extras") or {}) if self.project else {}
-        sc = raw.get("singer_card") or {}
-        mp = raw.get("music_player") or {}
-        for w in (self.chk_singer_card, self.singer_card_edit,
-                  self.chk_music_player, self.player_title_edit,
-                  self.player_artist_edit, self.player_album_edit,
-                  self.player_actor_edit, self.player_progress_edit):
+        self._extras_raw = dict(raw) if isinstance(raw, dict) else {}
+        sc = self._extras_raw.get("singer_card") or {}
+        for w in (self.chk_singer_card, self.singer_card_edit):
             w.blockSignals(True)
         try:
             self.chk_singer_card.setChecked(bool(sc.get("enabled", False)))
@@ -1243,17 +1146,8 @@ class TemplatePage(QWidget):
                     for it in sc.get("items") if isinstance(it, dict) and it.get("actor")
                 )
             self.singer_card_edit.setText(spec)
-            self.chk_music_player.setChecked(bool(mp.get("enabled", False)))
-            self.player_title_edit.setText(str(mp.get("title") or (self.project or {}).get("title") or ""))
-            self.player_artist_edit.setText(str(mp.get("artist") or (self.project or {}).get("artist") or ""))
-            self.player_album_edit.setText(str(mp.get("album") or ""))
-            self.player_actor_edit.setText(str(mp.get("actor") or self._default_player_actor()))
-            self.player_progress_edit.setText(str(mp.get("progress") or "————————————"))
         finally:
-            for w in (self.chk_singer_card, self.singer_card_edit,
-                      self.chk_music_player, self.player_title_edit,
-                      self.player_artist_edit, self.player_album_edit,
-                      self.player_actor_edit, self.player_progress_edit):
+            for w in (self.chk_singer_card, self.singer_card_edit):
                 w.blockSignals(False)
         self._sync_singer_card_availability()
 
@@ -1298,19 +1192,6 @@ class TemplatePage(QWidget):
             self.notified.emit(f"已填充 {len(items)} 位演唱者到显示卡")
         else:
             self.notified.emit("当前字幕还没有标注演唱者")
-
-    def _fill_player_from_project(self) -> None:
-        if not self.project:
-            return
-        if not self.player_title_edit.text().strip():
-            self.player_title_edit.setText(str(self.project.get("title") or ""))
-        if not self.player_artist_edit.text().strip():
-            self.player_artist_edit.setText(str(self.project.get("artist") or ""))
-        if not self.player_actor_edit.text().strip():
-            self.player_actor_edit.setText(self._default_player_actor())
-        if not self.player_progress_edit.text().strip():
-            self.player_progress_edit.setText("————————————")
-        self._on_extras_changed()
 
     def _restore_params(self, params: dict) -> None:
         if "sweep" in params:

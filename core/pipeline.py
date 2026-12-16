@@ -62,10 +62,10 @@ def stage_after(stage_id: str) -> list[str]:
 
 # ---------------------------------------------------------------- 工程模型
 
-def new_project(title: str = "未命名", artist: str = "") -> dict:
+def new_project(title: str = "未命名", artist: str = "", album: str = "") -> dict:
     return {
         "schema": 2,
-        "meta": {"title": title, "artist": artist, "lang": "ja"},
+        "meta": {"title": title, "artist": artist, "album": album, "lang": "ja"},
         "lyrics": {"raw": "", "mode": "auto"},
         "source": {"video": None, "audio": None, "vocals": None},
         "stages": {s["id"]: {"status": "pending", "rev": 0, "at": None}

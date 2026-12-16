@@ -1,6 +1,8 @@
-"""新建项目对话框：歌名 / 歌手 / 本地或 YouTube。"""
+"""新建项目对话框：歌名 / 歌手 / 本地、图片一图流或 YouTube。"""
 from __future__ import annotations
 
+import shutil
+import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -9,8 +11,9 @@ from PySide6.QtWidgets import (
     QProgressBar, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from core import downloader, projects, settings, singers
+from core import downloader, oneimage, projects, settings, singers, template
 from . import theme
+from .oneimage import OneImageJob, compose_still, write_cover
 from .theme import C
 from .widgets import Segmented, button
 
@@ -21,12 +24,18 @@ class NewProjectDialog(QDialog):
         self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setModal(True)
-        self.resize(560, 500)
+        self.resize(560, 585)
 
         self.project: dict | None = None
-        self.job: downloader.DownloadJob | None = None
+        self.job: downloader.DownloadJob | OneImageJob | None = None
         self.matched_singer: str | None = None
         self._drag = None
+        self._closing = False
+        self._oneimage_job: OneImageJob | None = None
+        self._oneimage_tmp: Path | None = None
+        self._oneimage_image: Path | None = None
+        self._oneimage_audio: Path | None = None
+        self._oneimage_meta: dict[str, str] = {}
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(18, 18, 18, 18)
@@ -56,7 +65,7 @@ class NewProjectDialog(QDialog):
         head.addLayout(col, 1)
         close = button("✕", "Ghost")
         close.setFixedSize(30, 30)
-        close.clicked.connect(self.reject)
+        close.clicked.connect(self._cancel)
         head.addWidget(close, 0, Qt.AlignTop)
         lay.addLayout(head)
 
@@ -71,21 +80,22 @@ class NewProjectDialog(QDialog):
 
     def _build_form(self, lay: QVBoxLayout) -> None:
         self.title_edit = QLineEdit()
-        self.title_edit.setPlaceholderText("比如：雨")
         self.artist_edit = QLineEdit()
-        self.artist_edit.setPlaceholderText("比如：傘村トータ")
+        self.album_edit = QLineEdit()
+        self.album_edit.setPlaceholderText("可选")
         self._field(lay, "歌名", self.title_edit)
         self._field(lay, "歌手", self.artist_edit)
+        self._field(lay, "专辑", self.album_edit)
 
-        src_lab = QLabel("视频来源")
+        src_lab = QLabel("素材来源")
         src_lab.setStyleSheet(f"color:{C['sub']}; font-size:11.5px;")
         lay.addWidget(src_lab)
-        self.seg = Segmented(["本地视频", "网络视频"], "本地视频")
+        self.seg = Segmented(["本地视频", "图片一图流", "网络视频"], "本地视频")
         self.seg.changed.connect(self._on_source)
         lay.addWidget(self.seg)
 
         self.stack = QStackedWidget()
-        self.stack.setFixedHeight(96)
+        self.stack.setFixedHeight(142)
 
         local = QWidget()
         l_lay = QVBoxLayout(local)
@@ -107,6 +117,39 @@ class NewProjectDialog(QDialog):
         l_lay.addWidget(tip)
         l_lay.addStretch(1)
         self.stack.addWidget(local)
+
+        still = QWidget()
+        s_lay = QVBoxLayout(still)
+        s_lay.setContentsMargins(0, 0, 0, 0)
+        s_lay.setSpacing(6)
+        image_row = QHBoxLayout()
+        image_row.setSpacing(8)
+        self.image_edit = QLineEdit()
+        self.image_edit.setObjectName("PathEdit")
+        self.image_edit.setReadOnly(True)
+        self.image_edit.setPlaceholderText("选择图片 jpg / png / webp …")
+        image_btn = button("选择图片", "Secondary")
+        image_btn.clicked.connect(self._browse_image)
+        image_row.addWidget(self.image_edit, 1)
+        image_row.addWidget(image_btn)
+        s_lay.addLayout(image_row)
+        audio_row = QHBoxLayout()
+        audio_row.setSpacing(8)
+        self.audio_edit = QLineEdit()
+        self.audio_edit.setObjectName("PathEdit")
+        self.audio_edit.setReadOnly(True)
+        self.audio_edit.setPlaceholderText("选择音频 flac / wav / mp3 …")
+        audio_btn = button("选择音频", "Secondary")
+        audio_btn.clicked.connect(self._browse_audio)
+        audio_row.addWidget(self.audio_edit, 1)
+        audio_row.addWidget(audio_btn)
+        s_lay.addLayout(audio_row)
+        tip3 = QLabel("生成 1920×1080 30fps 一图流源视频，并自动启用音乐播放器模式。")
+        tip3.setObjectName("DialogHint")
+        tip3.setWordWrap(True)
+        s_lay.addWidget(tip3)
+        s_lay.addStretch(1)
+        self.stack.addWidget(still)
 
         net = QWidget()
         n_lay = QVBoxLayout(net)
@@ -149,10 +192,14 @@ class NewProjectDialog(QDialog):
 
     # ------------------------------------------------------------ 逻辑
     def _is_network(self) -> bool:
+        return self.stack.currentIndex() == 2
+
+    def _is_image(self) -> bool:
         return self.stack.currentIndex() == 1
 
     def _on_source(self, value: str) -> None:
-        self.stack.setCurrentIndex(1 if value == "网络视频" else 0)
+        self.stack.setCurrentIndex(
+            {"本地视频": 0, "图片一图流": 1, "网络视频": 2}.get(value, 0))
         self.status.setText("")
 
     def _browse(self) -> None:
@@ -162,8 +209,36 @@ class NewProjectDialog(QDialog):
         if path:
             self.path_edit.setText(path)
 
+    def _browse_image(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择图片", "",
+            "图片 (*.jpg *.jpeg *.png *.webp *.bmp);;所有文件 (*)")
+        if path:
+            self.image_edit.setText(path)
+
+    def _browse_audio(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择音频", "",
+            "音频 (*.flac *.wav *.mp3 *.m4a *.aac *.ogg *.opus);;所有文件 (*)")
+        if path:
+            self.audio_edit.setText(path)
+            self._autofill_audio_meta(path)
+
+    def _autofill_audio_meta(self, path: str) -> None:
+        try:
+            info = oneimage.audio_info(Path(path))
+        except Exception:  # noqa: BLE001
+            return
+        for edit, key in ((self.title_edit, "title"),
+                          (self.artist_edit, "artist"),
+                          (self.album_edit, "album")):
+            value = str(info.get(key) or "").strip()
+            if value and not edit.text().strip():
+                edit.setText(value)
+
     def _busy(self, busy: bool) -> None:
-        for w in (self.title_edit, self.artist_edit, self.seg, self.stack,
+        for w in (self.title_edit, self.artist_edit, self.album_edit,
+                  self.seg, self.stack,
                   self.btn_create, self.btn_cancel):
             w.setEnabled(not busy)
         self.progress.setVisible(busy)
@@ -182,19 +257,30 @@ class NewProjectDialog(QDialog):
         projects.save(project)
 
     def _create(self) -> None:
+        if self._is_image():
+            audio = self.audio_edit.text().strip()
+            if audio:
+                self._autofill_audio_meta(audio)
         title = self.title_edit.text().strip()
         if not title:
             self.status.setText("先填歌名")
             self.title_edit.setFocus()
             return
         artist = self.artist_edit.text().strip()
+        album = self.album_edit.text().strip()
+
+        if self._is_image():
+            self._create_one_image(title, artist, album)
+            return
 
         if not self._is_network():
             path = self.path_edit.text().strip()
             if not path or not Path(path).is_file():
                 self.status.setText("选择一个存在的视频文件")
                 return
-            p = projects.create(title, artist, {"kind": "local", "path": path, "status": "ready"})
+            p = projects.create(
+                title, artist, {"kind": "local", "path": path, "status": "ready"},
+                album=album)
             self._apply_singer_match(p, Path(path).name)
             name = self._copy_local(p, path)
             if not name:
@@ -218,7 +304,9 @@ class NewProjectDialog(QDialog):
         if not base:
             self.status.setText("找不到 yt-dlp：把它放到程序目录或 data/bin 下")
             return
-        p = projects.create(title, artist, {"kind": "youtube", "url": url, "status": "downloading"})
+        p = projects.create(
+            title, artist, {"kind": "youtube", "url": url, "status": "downloading"},
+            album=album)
         self._apply_singer_match(p, url)
         self.project = p
         outdir = projects.project_dir(p)
@@ -227,12 +315,136 @@ class NewProjectDialog(QDialog):
         self._busy(True)
         self.status.setText("准备下载…")
 
-        job.progressed.connect(
-            lambda v, m: (self.progress.setValue(v), self.status.setText(f"{m} {v}%")))
+        job.progressed.connect(self._on_download_progress)
         job.succeeded.connect(self._download_ok)
         job.failed.connect(self._download_fail)
-        job.finished.connect(lambda: setattr(self, "job", None))
+        job.finished.connect(lambda j=job: self._clear_job(j))
         job.start()
+
+    def _create_one_image(self, title: str, artist: str, album: str) -> None:
+        image_path = Path(self.image_edit.text().strip())
+        audio_path = Path(self.audio_edit.text().strip())
+        if not image_path.is_file() or not audio_path.is_file():
+            self.status.setText("选择图片和音频文件")
+            return
+        tmp = Path(tempfile.mkdtemp(prefix="hanakara_oneimage_"))
+        self._oneimage_tmp = tmp
+        self._oneimage_image = image_path
+        self._oneimage_audio = audio_path
+        self._oneimage_meta = {"title": title, "artist": artist, "album": album}
+        self._busy(True)
+        self.progress.setValue(0)
+        self.status.setText("正在生成一图流背景…")
+        QApplication.processEvents()
+        try:
+            compose_still(image_path, tmp / "still.png")
+        except Exception as exc:  # noqa: BLE001
+            self._cleanup_oneimage()
+            self._busy(False)
+            self.status.setText(f"生成一图流背景失败：{exc}")
+            return
+        self.progress.setValue(2)
+        self.status.setText("正在生成一图流视频…")
+        job = OneImageJob(tmp / "still.png", audio_path, tmp / "video.mp4", self)
+        self.job = job
+        self._oneimage_job = job
+        job.progressed.connect(self._on_oneimage_progress)
+        job.succeeded.connect(self._oneimage_ok)
+        job.failed.connect(self._oneimage_fail)
+        job.finished.connect(lambda j=job: self._clear_job(j))
+        job.start()
+
+    def _on_download_progress(self, value: int, msg: str) -> None:
+        if self._closing:
+            return
+        self.progress.setValue(value)
+        self.status.setText(f"{msg} {value}%")
+
+    def _on_oneimage_progress(self, value: int, msg: str) -> None:
+        if self._closing:
+            return
+        self.progress.setValue(value)
+        self.status.setText(f"{msg} {value}%")
+
+    def _clear_job(self, job) -> None:
+        if self.job is job:
+            self.job = None
+        if self._oneimage_job is job:
+            self._oneimage_job = None
+
+    def _cleanup_oneimage(self) -> None:
+        job = self.job
+        if isinstance(job, OneImageJob):
+            self.job = None
+        self._oneimage_job = None
+        tmp = self._oneimage_tmp
+        self._oneimage_tmp = None
+        self._oneimage_image = None
+        self._oneimage_audio = None
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def _enable_music_player(self, project: dict, meta: dict[str, str]) -> None:
+        items = template.collect_project_singer_card_items(project)
+        actor = str(items[0].get("actor") or "") if items else ""
+        extras = project.setdefault("template_extras", {})
+        extras["music_player"] = {
+            "enabled": True,
+            "title": meta.get("title") or "",
+            "artist": meta.get("artist") or "",
+            "album": meta.get("album") or "",
+            "actor": actor,
+            "progress": "————————————",
+        }
+
+    def _oneimage_ok(self, res: dict) -> None:
+        if self._closing:
+            return
+        meta = dict(self._oneimage_meta)
+        image = self._oneimage_image
+        audio = self._oneimage_audio
+        tmp = self._oneimage_tmp
+        video = Path(str(res.get("video") or ""))
+        if not image or not audio or not tmp or not video.is_file():
+            self._oneimage_fail("生成结果丢失")
+            return
+        self.status.setText("正在建立项目…")
+        QApplication.processEvents()
+        project = None
+        try:
+            source = {"kind": "image", "video": "video.mp4",
+                      "image": "cover.jpg", "status": "ready"}
+            project = projects.create(
+                meta.get("title") or "未命名", meta.get("artist") or "",
+                source, album=meta.get("album") or "")
+            self._apply_singer_match(project, audio.name)
+            outdir = projects.project_dir(project)
+            write_cover(image, outdir / "cover.jpg")
+            shutil.move(str(video), str(outdir / "video.mp4"))
+            project["cover"] = "cover.jpg"
+            project["source"]["video"] = "video.mp4"
+            project["source"]["status"] = "ready"
+            self._enable_music_player(project, meta)
+            projects.save(project)
+            self.project = project
+            self.progress.setValue(100)
+            self.status.setText("完成")
+            self._cleanup_oneimage()
+            self._busy(False)
+            self.accept()
+        except Exception as exc:  # noqa: BLE001
+            if project and project.get("id"):
+                projects.delete(project["id"])
+            self._cleanup_oneimage()
+            self._busy(False)
+            self.status.setText(f"建立项目失败：{exc}")
+
+    def _oneimage_fail(self, err: str) -> None:
+        if self._closing:
+            return
+        self._cleanup_oneimage()
+        self._busy(False)
+        self.status.setText(f"失败：{err}")
 
     def _copy_progress(self, done: int, total: int) -> None:
         value = int(done * 100 / max(1, total))
@@ -259,6 +471,8 @@ class NewProjectDialog(QDialog):
         return name
 
     def _download_ok(self, res: dict) -> None:
+        if self._closing:
+            return
         p = self.project
         if not p:
             return
@@ -277,6 +491,8 @@ class NewProjectDialog(QDialog):
         self.accept()
 
     def _download_fail(self, err: str) -> None:
+        if self._closing:
+            return
         if self.project:
             self.project["source"]["status"] = "failed"
             self.project["source"]["error"] = err
@@ -285,15 +501,30 @@ class NewProjectDialog(QDialog):
         self.status.setText(f"失败：{err}")
 
     def _cancel(self) -> None:
-        if self.job:
-            self.job.cancel()
-            self.job.wait(4000)
-        self.reject()
+        if self._closing:
+            return
+        self._closing = True
+        job = self.job
+        self.job = None
+        self._oneimage_job = None
+        if job:
+            job.cancel()
+            job.wait(4000)
+        self._cleanup_oneimage()
+        super().reject()
+
+    def reject(self) -> None:
+        self._cancel()
 
     def closeEvent(self, e):  # noqa: N802
-        if self.job:
-            self.job.cancel()
-            self.job.wait(4000)
+        self._closing = True
+        job = self.job
+        self.job = None
+        self._oneimage_job = None
+        if job:
+            job.cancel()
+            job.wait(4000)
+        self._cleanup_oneimage()
         super().closeEvent(e)
 
     # ------------------------------------------------------------ 拖动

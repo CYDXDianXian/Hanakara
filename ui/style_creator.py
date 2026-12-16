@@ -27,7 +27,7 @@ except Exception:  # noqa: BLE001
     _HAS_MULTIMEDIA = False
 
 from core import (
-    assfile, preview as preview_core, styles as style_lib,
+    assfile, preview as preview_core, settings, styles as style_lib,
     template as template_core, template_library, timing as timing_core,
 )
 from . import dialogs
@@ -54,6 +54,22 @@ _MODE_DUAL = "双行交错"
 _MODE_SINGLE = "单个样式"
 _TRANS_OFF = "无翻译"
 _TRANS_ON = "有翻译"
+_GROUP_NO_TRANS = "no_trans"
+_GROUP_WITH_TRANS = "with_trans"
+_GROUP_LABELS = {
+    _GROUP_NO_TRANS: _TRANS_OFF,
+    _GROUP_WITH_TRANS: _TRANS_ON,
+}
+_ENCODER_LABELS = {"nvenc": "NVENC", "amf": "AMD AMF", "cpu": "CPU"}
+_PREVIEW_ENCODER_ARGS = {
+    "cpu": ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+            "-pix_fmt", "yuv420p"],
+    "nvenc": ["-c:v", "h264_nvenc", "-preset", "p1", "-rc", "vbr",
+              "-cq", "20", "-b:v", "0", "-pix_fmt", "yuv420p"],
+    "amf": ["-c:v", "h264_amf", "-quality", "speed", "-rc", "qvbr",
+            "-qvbr_quality_level", "20", "-b:v", "10M",
+            "-pix_fmt", "yuv420p"],
+}
 
 DEFAULT_TEST_MAIN_1 = "{君|きみ}の{声|こえ}が{聞|き}こえる"
 DEFAULT_TEST_MAIN_2 = "{明日|あした}へ{歌|うた}を{届|とど}けよう"
@@ -61,6 +77,39 @@ DEFAULT_TEST_TRANS_1 = "听见你的声音"
 DEFAULT_TEST_TRANS_2 = "把歌声送到明天"
 
 _FURI_GROUP_RE = re.compile(r"\{([^{}|]+)\|([^{}|]+)\}")
+
+
+def _preview_encoder() -> str:
+    """读取设置中的默认编码器；仅 CPU 设备设置时强制 CPU。"""
+    try:
+        selected = str(settings.load_render_defaults().get("encoder") or "cpu").strip().lower()
+        vendor, _index = settings.parse_gpu_device(settings.load_gpu_device())
+    except Exception:  # noqa: BLE001
+        return "cpu"
+    if vendor == "cpu" or selected not in ("nvenc", "amf"):
+        return "cpu"
+    return selected
+
+
+def _preview_encoder_args(encoder: str) -> list[str]:
+    return list(_PREVIEW_ENCODER_ARGS.get(encoder, _PREVIEW_ENCODER_ARGS["cpu"]))
+
+
+def _run_preview_encoders(primary: str, attempt, *,
+                          cancelled=None, fallback=None) -> bool:
+    """先试显卡编码，失败后只回退一次 CPU。"""
+    first = primary if primary in ("nvenc", "amf") else "cpu"
+    order = [first] if first == "cpu" else [first, "cpu"]
+    for encoder in order:
+        if cancelled is not None and cancelled():
+            return False
+        if attempt(encoder):
+            return True
+        if cancelled is not None and cancelled():
+            return False
+        if encoder != "cpu" and fallback is not None:
+            fallback(encoder)
+    return False
 
 
 def _is_kana(ch: str) -> bool:
@@ -258,6 +307,23 @@ def _forget_worker(worker) -> None:
         pass
 
 
+def _unlink_preview_file(path: Path, attempts: int = 4) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    if path.exists() and attempts > 0:
+        QTimer.singleShot(
+            250, lambda: _unlink_preview_file(path, attempts - 1))
+
+
+def _remove_preview_dir(path: Path, attempts: int = 4) -> None:
+    shutil.rmtree(path, ignore_errors=True)
+    if path.exists() and attempts > 0:
+        QTimer.singleShot(
+            250, lambda: _remove_preview_dir(path, attempts - 1))
+
+
 class _RealPreviewWorker(QThread):
     """后台生成预览视频。"""
 
@@ -268,7 +334,8 @@ class _RealPreviewWorker(QThread):
                  test_texts: dict | None = None,
                  template_path: str | Path | None = None,
                  translation_speed: int = 3,
-                 video_path: str | Path | None = None, parent=None):
+                 video_path: str | Path | None = None,
+                 encoder: str | None = None, parent=None):
         super().__init__(parent)
         self.seq = int(seq)
         self.styles = [dict(s) for s in styles]
@@ -278,6 +345,7 @@ class _RealPreviewWorker(QThread):
         self.template_path = str(template_path) if template_path else ""
         self.translation_speed = int(translation_speed or 3)
         self.video_path = Path(video_path) if video_path else None
+        self.encoder = str(encoder or "").strip().lower()
         self._cancelled = False
         self._proc_lock = threading.Lock()
         self._procs: list[subprocess.Popen] = []
@@ -451,67 +519,28 @@ class _RealPreviewWorker(QThread):
                     start_frame = 0
                     n_frames = max(2, int(round(total_ms * fps / 1000.0)))
 
-                chunks = _preview_chunks(start_frame, n_frames)
-                commands: list[list[str]] = []
-                for index, (chunk_start, chunk_frames) in enumerate(chunks):
-                    input_s = (chunk_start + chunk_frames) / fps + 0.15
-                    commands.append([
-                        ff, "-y", "-v", "error", "-f", "lavfi", "-i",
-                        f"color=c=#181C24:s={_PREVIEW_W}x{_PREVIEW_H}:r={fps}:d={input_s:.3f}",
-                        "-vf", _preview_filter(chunk_start, chunk_frames),
-                        "-frames:v", str(chunk_frames),
-                        "-an", "-sn",
-                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
-                        "-pix_fmt", "yuv420p",
-                        f"part_{index}.mp4",
-                    ])
-                procs: list[tuple[subprocess.Popen, int]] = []
-                for index, command in enumerate(commands):
-                    if self._cancelled:
-                        return
-                    proc = subprocess.Popen(
-                        command, cwd=str(tmp_dir),
-                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                        creationflags=_CREATE_NO_WINDOW)
-                    with self._proc_lock:
-                        self._procs.append(proc)
-                    procs.append((proc, index))
-                    if self._cancelled:
-                        proc.terminate()
-                        return
-                errors: list[str] = []
-                for proc, index in procs:
-                    try:
-                        _out, err = proc.communicate(timeout=180)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.communicate()
-                        errors.append(f"分块 {index} 超时")
-                        continue
-                    if proc.returncode != 0:
-                        text = err.decode("utf-8", "replace").strip()
-                        errors.append(text[-200:] or f"分块 {index} 失败")
+                encoder = (
+                    self.encoder if self.encoder in _PREVIEW_ENCODER_ARGS
+                    else _preview_encoder())
+
+                def attempt(enc: str) -> bool:
+                    return self._encode_chunks(
+                        ff, tmp_dir, start_frame, n_frames, video_path, enc)
+
+                def fallback(enc: str) -> None:
+                    label = _ENCODER_LABELS.get(enc, enc.upper())
+                    warnings.append(f"{label} 编码失败，已回退 CPU")
+
+                encoded = _run_preview_encoders(
+                    encoder, attempt, cancelled=lambda: self._cancelled,
+                    fallback=fallback)
                 if self._cancelled:
                     return
-                if errors:
-                    self.rendered.emit(self.seq, None, "ffmpeg 渲染失败，显示排版示意图")
-                    return
-                parts_list = tmp_dir / "parts.txt"
-                parts_list.write_text(
-                    "\n".join(f"file 'part_{index}.mp4'" for index in range(len(chunks))),
-                    encoding="utf-8")
-                res_concat = subprocess.run(
-                    [ff, "-y", "-v", "error", "-f", "concat", "-safe", "0",
-                     "-i", str(parts_list), "-c", "copy", "-movflags", "+faststart",
-                     str(video_path)],
-                    cwd=str(tmp_dir), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    creationflags=_CREATE_NO_WINDOW, timeout=60,
-                )
-                if self._cancelled:
-                    return
-                if (res_concat.returncode != 0 or not video_path.is_file()
-                        or video_path.stat().st_size <= 0):
-                    self.rendered.emit(self.seq, None, "ffmpeg 渲染失败，显示排版示意图")
+                if not encoded:
+                    status = "ffmpeg 渲染失败，显示排版示意图"
+                    if warnings:
+                        status += "；" + "；".join(dict.fromkeys(warnings))
+                    self.rendered.emit(self.seq, None, status)
                     return
 
                 if dual:
@@ -541,6 +570,69 @@ class _RealPreviewWorker(QThread):
                     video_path.unlink(missing_ok=True)
                 except OSError:
                     pass
+
+    def _encode_chunks(self, ff: str, tmp_dir: Path, start_frame: int,
+                       n_frames: int, video_path: Path, encoder: str) -> bool:
+        fps = _PREVIEW_FPS
+        chunks = _preview_chunks(start_frame, n_frames)
+        encoder_args = _preview_encoder_args(encoder)
+        commands: list[list[str]] = []
+        for index, (chunk_start, chunk_frames) in enumerate(chunks):
+            input_s = (chunk_start + chunk_frames) / fps + 0.15
+            commands.append([
+                ff, "-y", "-v", "error", "-f", "lavfi", "-i",
+                f"color=c=#181C24:s={_PREVIEW_W}x{_PREVIEW_H}:r={fps}:d={input_s:.3f}",
+                "-vf", _preview_filter(chunk_start, chunk_frames),
+                "-frames:v", str(chunk_frames),
+                "-an", "-sn",
+                *encoder_args,
+                f"part_{encoder}_{index}.mp4",
+            ])
+        procs: list[tuple[subprocess.Popen, int]] = []
+        for index, command in enumerate(commands):
+            if self._cancelled:
+                return False
+            proc = subprocess.Popen(
+                command, cwd=str(tmp_dir),
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                creationflags=_CREATE_NO_WINDOW)
+            with self._proc_lock:
+                self._procs.append(proc)
+            procs.append((proc, index))
+            if self._cancelled:
+                proc.terminate()
+                return False
+        errors: list[str] = []
+        for proc, index in procs:
+            try:
+                _out, err = proc.communicate(timeout=180)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                errors.append(f"分块 {index} 超时")
+                continue
+            if proc.returncode != 0:
+                text = err.decode("utf-8", "replace").strip()
+                errors.append(text[-200:] or f"分块 {index} 失败")
+        if self._cancelled or errors:
+            return False
+        parts_list = tmp_dir / f"parts_{encoder}.txt"
+        parts_list.write_text(
+            "\n".join(
+                f"file 'part_{encoder}_{index}.mp4'"
+                for index in range(len(chunks))),
+            encoding="utf-8")
+        res_concat = subprocess.run(
+            [ff, "-y", "-v", "error", "-f", "concat", "-safe", "0",
+             "-i", str(parts_list), "-c", "copy", "-movflags", "+faststart",
+             str(video_path)],
+            cwd=str(tmp_dir), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            creationflags=_CREATE_NO_WINDOW, timeout=60,
+        )
+        if self._cancelled:
+            return False
+        return (res_concat.returncode == 0 and video_path.is_file()
+                and video_path.stat().st_size > 0)
 
 
 class _LayoutPreviewCanvas(QWidget):
@@ -790,14 +882,16 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         self._result_styles: list[dict] = []
         self._single_align = 2
         self._preview_seq = 0
-        self._worker: _RealPreviewWorker | None = None
-        self._render_key: tuple | None = None
+        self._workers: dict[str, _RealPreviewWorker] = {}
         self._preview_dir: Path | None = None
-        self._preview_video_path: Path | None = None
-        self._preview_timer = QTimer(self)
-        self._preview_timer.setSingleShot(True)
-        self._preview_timer.setInterval(300)
-        self._preview_timer.timeout.connect(self._run_real_preview)
+        self._videos: dict[str, Path] = {}
+        self._statuses: dict[str, str] = {}
+        self._ready_groups: set[str] = set()
+        self._pending_groups: set[str] = set()
+        self._errors: dict[str, str] = {}
+        self._displayed_group = _GROUP_NO_TRANS
+        self._displayed_video_path: Path | None = None
+        self._initial_preview_started = False
 
         self.mode_seg = Segmented([_MODE_DUAL, _MODE_SINGLE], _MODE_DUAL)
         self.mode_seg.changed.connect(self._on_mode_changed)
@@ -1005,13 +1099,9 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         self.preview_title_lbl.setStyleSheet("color:#1E2430; font-size:13px; font-weight:600;")
         preview_bar.addWidget(self.preview_title_lbl)
         preview_bar.addStretch(1)
-        self.btn_refresh_preview = button("刷新预览", "Secondary")
-        self.btn_refresh_preview.clicked.connect(lambda: self._run_real_preview(force=True))
-        preview_bar.addWidget(self.btn_refresh_preview)
         right_card.v.addLayout(preview_bar)
 
         self.preview_canvas = _LayoutPreviewCanvas()
-        self.preview_canvas.setToolTip("双击打开独立预览")
         self.preview_canvas.playbackFailed.connect(self._on_preview_playback_failed)
         self.preview_canvas.doubleClicked.connect(self._open_preview_viewer)
         right_card.v.addWidget(self.preview_canvas)
@@ -1023,14 +1113,10 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         test_title.setStyleSheet("color:#1E2430; font-size:13px; font-weight:600;")
         test_head.addWidget(test_title)
         test_head.addStretch(1)
-        self.btn_test_reset = button("恢复默认", "Ghost")
-        self.btn_test_reset.clicked.connect(self._reset_test_texts)
-        test_head.addWidget(self.btn_test_reset)
+        self.btn_apply_preview = button("应用修改", "Primary")
+        self.btn_apply_preview.clicked.connect(self._apply_preview_changes)
+        test_head.addWidget(self.btn_apply_preview)
         right_card.v.addLayout(test_head)
-        self.test_hint = QLabel("振假名写法 {汉字|假名}，空格为停顿")
-        self.test_hint.setWordWrap(True)
-        self.test_hint.setStyleSheet("color:#8A909B; font-size:11px;")
-        right_card.v.addWidget(self.test_hint)
 
         self.test_main1 = QLineEdit(DEFAULT_TEST_MAIN_1)
         self.test_main2 = QLineEdit(DEFAULT_TEST_MAIN_2)
@@ -1079,24 +1165,16 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         bottom.addWidget(self.btn_ok)
         self.body.addLayout(bottom)
 
-        for w in (self.name1_edit, self.name2_edit):
-            w.textChanged.connect(self._on_param_changed)
-        for w in (self.font_main_combo, self.font_trans_combo):
-            w.currentTextChanged.connect(self._on_param_changed)
-        for sp in (self.size_main_nt_spin, self.size_main_spin, self.size_trans_spin,
-                   self.near_spin, self.far_spin,
-                   self.mv1_nt_spin, self.mv2_nt_spin,
-                   self.mv1_spin, self.mv1_trans_spin,
-                   self.mv2_spin, self.mv2_trans_spin):
-            sp.valueChanged.connect(self._on_param_changed)
-        for w in (self.test_main1, self.test_main2, self.test_trans1, self.test_trans2):
-            w.textChanged.connect(self._on_param_changed)
         self.chk_with_trans.toggled.connect(self._on_trans_toggled)
 
         if self._edit_group is not None:
             self._apply_edit_group(self._edit_group)
         else:
             self._on_mode_changed(_MODE_DUAL)
+        self._displayed_group = self._selected_group()
+        self.preview_canvas.set_styles(
+            self._styles_for_group(self._build_draft_styles(), self._displayed_group))
+        self._refresh_preview_display()
 
     def _apply_edit_group(self, grp: dict) -> None:
         self.lbl_binding.hide()
@@ -1179,8 +1257,25 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
     def _is_pair_mode(self) -> bool:
         return self.mode_seg.current() == _MODE_DUAL
 
-    def _preview_with_trans(self) -> bool:
-        return self.chk_with_trans.isChecked() and self.set_seg.current() == _TRANS_ON
+    def _selected_group(self) -> str:
+        if (self.chk_with_trans.isChecked()
+                and self.set_seg.current() == _TRANS_ON):
+            return _GROUP_WITH_TRANS
+        return _GROUP_NO_TRANS
+
+    @staticmethod
+    def _group_label(group: str) -> str:
+        return _GROUP_LABELS.get(group, _TRANS_OFF)
+
+    @staticmethod
+    def _styles_for_group(styles: list[dict], group: str) -> list[dict]:
+        if group == _GROUP_WITH_TRANS:
+            return [st for st in styles
+                    if not str(st.get("Name") or "").endswith("无翻译")]
+        no_trans = [st for st in styles
+                    if str(st.get("Name") or "").endswith("无翻译")]
+        return no_trans or [st for st in styles
+                            if not str(st.get("Name") or "").endswith("翻译")]
 
     def _on_mode_changed(self, _value: str) -> None:
         is_pair = self._is_pair_mode()
@@ -1194,28 +1289,36 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         self.mv2_spin.setVisible(is_pair)
         self.lbl_mv2_trans.setVisible(is_pair)
         self.mv2_trans_spin.setVisible(is_pair)
+        self._sync_translation_controls()
+
+    def _sync_translation_controls(self) -> None:
+        checked = self.chk_with_trans.isChecked()
+        self.set_seg.setVisible(checked)
+        if checked:
+            current = _TRANS_ON if self.set_seg.current() == _TRANS_ON else _TRANS_OFF
+            self.set_stack.setCurrentIndex(1 if current == _TRANS_ON else 0)
+        else:
+            self.set_stack.setCurrentIndex(0)
         self._sync_test_fields()
-        self._on_trans_toggled(self.chk_with_trans.isChecked())
 
     def _on_trans_toggled(self, checked: bool) -> None:
-        self.set_seg.setVisible(checked)
-        if not checked:
-            self.set_seg.set_current(_TRANS_OFF, emit=False)
-            self.set_stack.setCurrentIndex(0)
-        else:
-            self.set_seg.set_current(_TRANS_ON, emit=False)
-            self.set_stack.setCurrentIndex(1)
-        self._sync_test_fields()
-        self._on_param_changed(immediate=True)
+        self.set_seg.set_current(_TRANS_ON if checked else _TRANS_OFF, emit=False)
+        self._sync_translation_controls()
+        if self.isVisible():
+            self._displayed_group = self._selected_group()
+            self._maybe_load_group(self._displayed_group)
+            self._refresh_preview_display()
 
     def _on_set_switched(self, value: str) -> None:
         self.set_stack.setCurrentIndex(1 if value == _TRANS_ON else 0)
         self._sync_test_fields()
-        self._on_param_changed(immediate=True)
+        self._displayed_group = (
+            _GROUP_WITH_TRANS if value == _TRANS_ON else _GROUP_NO_TRANS)
+        self._maybe_load_group(self._displayed_group)
+        self._refresh_preview_display()
 
     def _on_single_align_clicked(self, align_id: int) -> None:
         self._single_align = int(align_id)
-        self._on_param_changed(immediate=True)
 
     def _build_draft_styles(self) -> list[dict]:
         n1 = self.name1_edit.text().strip() or "新样式1"
@@ -1245,28 +1348,6 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
             base_trans=self._base_trans,
         )
 
-    def _preview_title_text(self) -> str:
-        if self._preview_with_trans():
-            return "实时预览 · 有翻译 · 1920×1080 60fps"
-        return "实时预览 · 无翻译 · 1920×1080 60fps"
-
-    def _on_param_changed(self, *_args, immediate: bool = False) -> None:
-        draft = self._build_draft_styles()
-        preview_trans = self._preview_with_trans()
-        self.preview_title_lbl.setText(self._preview_title_text())
-        self.preview_title_lbl.setToolTip("")
-        if preview_trans:
-            shown = [s for s in draft if not str(s.get("Name") or "").endswith("无翻译")]
-        else:
-            nt = [s for s in draft if str(s.get("Name") or "").endswith("无翻译")]
-            shown = nt or draft
-        self.preview_canvas.set_styles(shown)
-        if immediate and self.isVisible():
-            self._preview_timer.stop()
-            self._run_real_preview()
-        else:
-            self._preview_timer.start()
-
     def _sync_test_fields(self) -> None:
         """显示当前模式对应的测试文本输入框。"""
         is_pair = self._is_pair_mode()
@@ -1279,15 +1360,6 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         self.lbl_test_trans2.setVisible(show_trans and is_pair)
         self.test_trans2.setVisible(show_trans and is_pair)
 
-    def _reset_test_texts(self) -> None:
-        self.test_main1.setText(DEFAULT_TEST_MAIN_1)
-        self.test_main2.setText(DEFAULT_TEST_MAIN_2)
-        self.test_trans1.setText(DEFAULT_TEST_TRANS_1)
-        self.test_trans2.setText(DEFAULT_TEST_TRANS_2)
-        for w in (self.test_main1, self.test_main2, self.test_trans1, self.test_trans2):
-            w.setCursorPosition(0)
-        self._on_param_changed(immediate=True)
-
     def _preview_texts(self) -> dict:
         return {
             "main1": self.test_main1.text(),
@@ -1296,46 +1368,80 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
             "trans2": self.test_trans2.text(),
         }
 
-    def _render_key_now(self, draft: list[dict]) -> tuple:
-        return (
-            not self._is_pair_mode(),
-            self._preview_with_trans(),
-            tuple(self._preview_texts().values()),
-            tuple((st.get("Name"), st.get("Fontname"), st.get("Fontsize"),
-                   st.get("Alignment"), st.get("MarginL"), st.get("MarginR"),
-                   st.get("MarginV")) for st in draft),
-        )
-
-    def _run_real_preview(self, force: bool = False) -> None:
-        """生成预览视频。"""
-        self._preview_timer.stop()
-        draft = self._build_draft_styles()
-        key = self._render_key_now(draft)
-        if not force and key == self._render_key:
-            return
-        self._stop_preview_worker()
-        self._render_key = key
+    def _apply_preview_changes(self) -> None:
+        """按当前表单同时渲染有翻译和无翻译组。"""
         self._preview_seq += 1
         seq = self._preview_seq
-        preview_trans = self._preview_with_trans()
-        video_path = self._ensure_preview_dir() / f"preview_{seq}.mp4"
-        self.preview_title_lbl.setText(self._preview_title_text() + " · 渲染中…")
-        self.preview_title_lbl.setToolTip("")
-        self.btn_refresh_preview.setEnabled(False)
-        self.btn_refresh_preview.setText("渲染中…")
+        self._cancel_preview_workers()
+        draft = self._build_draft_styles()
+        texts = self._preview_texts()
+        targets = [_GROUP_NO_TRANS]
+        if self.chk_with_trans.isChecked():
+            targets.append(_GROUP_WITH_TRANS)
+        self._pending_groups = set(targets)
+        self._ready_groups.clear()
+        self._errors.clear()
+        self._displayed_group = self._selected_group()
+        self.preview_canvas.set_styles(
+            self._styles_for_group(draft, self._displayed_group))
+        self._refresh_preview_display()
+
+        obsolete = [g for g in self._videos if g not in targets]
+        for group in obsolete:
+            path = self._videos.pop(group, None)
+            self._statuses.pop(group, None)
+            if path is not None and path != self._displayed_video_path:
+                self._remove_preview_file(path)
+
+        encoder = _preview_encoder()
+        single = not self._is_pair_mode()
+        jobs: list[_RealPreviewWorker] = []
+        for group in targets:
+            worker = self._create_group_worker(
+                group, seq, draft, texts, encoder, single)
+            self._workers[group] = worker
+            jobs.append(worker)
+        for worker in jobs:
+            worker.start()
+
+    def _create_group_worker(self, group: str, seq: int, draft: list[dict],
+                             texts: dict, encoder: str,
+                             single: bool) -> _RealPreviewWorker:
+        video_path = self._ensure_preview_dir() / f"preview_{seq}_{group}.mp4"
         worker = _RealPreviewWorker(
             seq, draft,
-            preview_with_trans=preview_trans,
-            single_mode=not self._is_pair_mode(),
-            test_texts=self._preview_texts(),
+            preview_with_trans=(group == _GROUP_WITH_TRANS),
+            single_mode=single,
+            test_texts=texts,
             template_path=self._template_path,
             translation_speed=self._translation_speed,
             video_path=video_path,
+            encoder=encoder,
             parent=self,
         )
-        worker.rendered.connect(self._on_real_preview_done)
+        worker.rendered.connect(
+            lambda s, r, m, g=group, w=worker:
+                self._on_preview_rendered(g, s, r, m, w))
         worker.finished.connect(worker.deleteLater)
-        self._worker = worker
+        return worker
+
+    def _maybe_load_group(self, group: str) -> None:
+        """切到还没有结果的组时补一轮渲染，不影响已有结果。"""
+        if not self.isVisible() or not self._initial_preview_started:
+            return
+        if group in self._pending_groups or self._errors.get(group):
+            return
+        if self._videos.get(group) is not None:
+            return
+        if group == _GROUP_WITH_TRANS and not self.chk_with_trans.isChecked():
+            return
+        draft = self._build_draft_styles()
+        self.preview_canvas.set_styles(self._styles_for_group(draft, group))
+        worker = self._create_group_worker(
+            group, self._preview_seq, draft, self._preview_texts(),
+            _preview_encoder(), not self._is_pair_mode())
+        self._workers[group] = worker
+        self._pending_groups.add(group)
         worker.start()
 
     def _ensure_preview_dir(self) -> Path:
@@ -1347,10 +1453,7 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
     def _remove_preview_file(path: Path | None) -> None:
         if path is None:
             return
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        _unlink_preview_file(path)
 
     def _discard_preview_result(self, result: object) -> None:
         if isinstance(result, dict):
@@ -1360,56 +1463,108 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
 
     def _cleanup_preview_files(self) -> None:
         self.preview_canvas.clear_video()
-        self._preview_video_path = None
+        self._displayed_video_path = None
+        self._videos.clear()
+        self._statuses.clear()
+        self._ready_groups.clear()
+        self._pending_groups.clear()
+        self._errors.clear()
         directory = self._preview_dir
         self._preview_dir = None
         if directory is not None:
-            shutil.rmtree(directory, ignore_errors=True)
+            _remove_preview_dir(directory)
 
-    def _on_real_preview_done(self, seq: int, result: object, status: str) -> None:
-        if seq != self._preview_seq:
+    def _refresh_preview_display(self) -> None:
+        group = self._displayed_group
+        label = self._group_label(group)
+        pending = group in self._pending_groups
+        error = self._errors.get(group, "")
+        ready = group in self._ready_groups and not pending and not error
+        video = self._videos.get(group)
+        if video is not None and not video.is_file():
+            video = None
+            if ready:
+                ready = False
+                error = "预览文件不存在"
+        if pending:
+            title = f"实时预览 · {label} · 渲染中…"
+            tip = ""
+        elif error:
+            title = f"实时预览 · {label} · 渲染失败"
+            tip = error
+        elif ready and video is not None:
+            title = f"实时预览 · {label} · 1920×1080 60fps"
+            tip = self._statuses.get(group, "")
+        elif video is not None:
+            title = f"实时预览 · {label} · 尚未应用"
+            tip = self._statuses.get(group, "")
+        else:
+            title = f"实时预览 · {label} · 尚未生成"
+            tip = "点击应用修改后生成预览"
+        self.preview_title_lbl.setText(title)
+        self.preview_title_lbl.setToolTip(tip)
+        if video is not None:
+            if self._displayed_video_path != video:
+                self.preview_canvas.set_video(video)
+                self._displayed_video_path = video
+        elif self._displayed_video_path is not None:
+            self.preview_canvas.clear_video()
+            self._displayed_video_path = None
+        self.preview_canvas.setToolTip(
+            "双击打开独立预览" if ready and video is not None
+            else "完整预览生成后可双击")
+
+    def _can_open_preview_viewer(self) -> bool:
+        group = self._displayed_group
+        video = self._videos.get(group)
+        return (group in self._ready_groups
+                and group not in self._pending_groups
+                and group not in self._errors
+                and video is not None and video.is_file())
+
+    def _on_preview_rendered(self, group: str, seq: int, result: object,
+                             status: str, worker=None) -> None:
+        if worker is not None and self._workers.get(group) is worker:
+            self._workers.pop(group, None)
+        if seq != self._preview_seq or group not in self._pending_groups:
             self._discard_preview_result(result)
             return
-        self._worker = None
-        self.btn_refresh_preview.setEnabled(True)
-        self.btn_refresh_preview.setText("刷新预览")
+        self._pending_groups.discard(group)
         video = ""
         if isinstance(result, dict):
             video = str(result.get("video") or "")
         video_file = Path(video) if video else None
-        if video_file is not None and video_file.is_file() and _HAS_MULTIMEDIA:
-            old = self._preview_video_path
-            self._preview_video_path = video_file
-            self.preview_canvas.set_video(video_file)
-            self.preview_title_lbl.setText(self._preview_title_text())
-            self.preview_title_lbl.setToolTip(status)
-            if old is not None and old != video_file:
+        if video_file is not None and video_file.is_file():
+            old = self._videos.get(group)
+            self._videos[group] = video_file
+            self._statuses[group] = status
+            self._errors.pop(group, None)
+            self._ready_groups.add(group)
+            if group == self._displayed_group:
+                self._refresh_preview_display()
+            if (old is not None and old != video_file
+                    and old != self._displayed_video_path):
                 self._remove_preview_file(old)
         else:
             if video_file is not None:
                 self._remove_preview_file(video_file)
-            old = self._preview_video_path
-            self._preview_video_path = None
-            self.preview_canvas.clear_video()
-            self.preview_title_lbl.setText(self._preview_title_text() + " · 预览不可用")
-            self.preview_title_lbl.setToolTip(status)
-            if old is not None:
-                self._remove_preview_file(old)
+            self._statuses.pop(group, None)
+            self._ready_groups.discard(group)
+            self._errors[group] = status or "渲染失败"
+            if group == self._displayed_group:
+                self._refresh_preview_display()
 
     def _on_preview_playback_failed(self, message: str) -> None:
-        self.preview_title_lbl.setText(self._preview_title_text() + " · 预览不可用")
+        label = self._group_label(self._displayed_group)
+        self.preview_title_lbl.setText(f"实时预览 · {label} · 预览不可用")
         self.preview_title_lbl.setToolTip(message)
 
     def _open_preview_viewer(self) -> None:
-        video = self._preview_video_path
-        if not _HAS_MULTIMEDIA or video is None or not video.is_file():
+        if not _HAS_MULTIMEDIA or not self._can_open_preview_viewer():
             return
-        if self._worker is not None:
+        video = self._videos.get(self._displayed_group)
+        if video is None:
             return
-        draft = self._build_draft_styles()
-        if self._render_key_now(draft) != self._render_key:
-            return
-        self._preview_timer.stop()
         self.preview_canvas.stop_playback()
         viewer = _PreviewViewerDialog(self, video)
         try:
@@ -1418,12 +1573,13 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
             viewer.deleteLater()
             self.preview_canvas.resume_playback()
 
-    def _stop_preview_worker(self) -> None:
-        self._preview_timer.stop()
-        self._preview_seq += 1
-        worker = self._worker
-        self._worker = None
-        if worker is not None and worker.isRunning():
+    def _cancel_preview_workers(self) -> None:
+        workers = list(self._workers.values())
+        self._workers.clear()
+        self._pending_groups.clear()
+        for worker in workers:
+            if not worker.isRunning():
+                continue
             worker.cancel()
             if not worker.wait(2500):
                 try:
@@ -1435,8 +1591,11 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
                 worker.finished.connect(lambda w=worker: _forget_worker(w))
                 if not worker.isRunning():
                     _forget_worker(worker)
+
+    def _stop_preview_worker(self) -> None:
+        self._preview_seq += 1
+        self._cancel_preview_workers()
         self._cleanup_preview_files()
-        self._render_key = None
 
     def _on_cancel(self) -> None:
         self._stop_preview_worker()
@@ -1445,6 +1604,12 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
     def closeEvent(self, event) -> None:  # noqa: N802
         self._stop_preview_worker()
         super().closeEvent(event)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if not self._initial_preview_started:
+            self._initial_preview_started = True
+            self._apply_preview_changes()
 
     def _on_accept(self) -> None:
         n1 = self.name1_edit.text().strip()

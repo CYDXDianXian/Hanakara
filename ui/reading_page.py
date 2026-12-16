@@ -688,6 +688,8 @@ class ReadingPage(QWidget):
     # ------------------------------------------------------------ 页面数据
     def set_project(self, project: dict | None, pages: list[dict],
                     artifact: dict | None = None) -> None:
+        if self._save_timer.isActive():
+            self._save_timer.stop()
         self.project = project
         if project:
             self._status = project["stages"]["reading"]["status"]
@@ -699,7 +701,8 @@ class ReadingPage(QWidget):
         else:
             for page in self.pages:
                 page["result"] = ""
-            self._store_current()
+                page["warnings"] = []
+            self._load_current()
         self._rebuild_tabs()
         self._refresh_stage_status()
 

@@ -358,6 +358,34 @@ class TrackBindingAndTemplateTests(unittest.TestCase):
                 self.assertIn("base_trans", trans_names)
                 self.assertIn("sweep", trans_names)
 
+                # 音乐播放器事件跟随素材总时长，而不是只到最晚字幕
+                with mock.patch.object(template, "_project_media_end_ms", return_value=9000):
+                    player_doc, _ = template._merge(
+                        proj,
+                        {
+                            "countdown": False,
+                            "sweep": False,
+                            "translation": {"enabled": False, "auto": False},
+                            "extras": {
+                                "music_player": {
+                                    "enabled": True,
+                                    "title": "T",
+                                    "artist": "A",
+                                    "album": "Al",
+                                    "progress": "————————————",
+                                },
+                            },
+                        },
+                        lambda _m: None,
+                    )
+                player_events = {
+                    ev.style: ev for ev in player_doc.events
+                    if not ev.comment and ev.style in ("标题", "歌手", "专辑", "进度")
+                }
+                self.assertEqual(set(player_events), {"标题", "歌手", "专辑", "进度"})
+                self.assertEqual(player_events["标题"].end, 9000)
+                self.assertEqual(player_events["进度"].end, 9000)
+
     def test_style_category_classification(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Path(tmp) / "settings.json"
@@ -1101,7 +1129,6 @@ class ReadingDeconjugationAndShiftHistoryTests(unittest.TestCase):
             template.format_player_title_text("Last|<ラスト-resort|<リゾート"),
             "{\\k100000}{\\k100000}Last|<ラスト{\\k100000}-{\\k100000}resort|<リゾート",
         )
-
         project = {
             "id": "ov1",
             "title": "Last|<ラスト-resort|<リゾート",
@@ -1130,26 +1157,34 @@ class ReadingDeconjugationAndShiftHistoryTests(unittest.TestCase):
         self.assertFalse(settings.load_render_defaults({"render_defaults": {"keep_audio": False}})["keep_audio"])
 
         # 只有 1 位演唱者时不生成演唱者显示卡
+        player_extras = {
+            "singer_card": {"enabled": True, "spec": ""},
+            "music_player": {
+                "enabled": True,
+                "title": "Last|<ラスト-resort|<リゾート",
+                "artist": "天音かなた",
+                "album": "Trigger",
+                "actor": "天音彼方",
+                "progress": "————————————",
+            },
+        }
         events = template.build_overlay_events(
             project,
-            {
-                "extras": {
-                    "singer_card": {"enabled": True, "spec": ""},
-                    "music_player": {
-                        "enabled": True,
-                        "title": "Last|<ラスト-resort|<リゾート",
-                        "artist": "天音かなた",
-                        "album": "Trigger",
-                        "actor": "天音彼方",
-                        "progress": "————————————",
-                    },
-                },
-            },
+            {"extras": player_extras},
             206760,
             doc=doc,
         )
         by_style = {ev.style: ev for ev in events}
         self.assertEqual(set(by_style), {"标题", "歌手", "专辑", "进度"})
+        # 媒体比最后一句长时播放器延长到媒体结束；媒体较短时不缩短
+        long_events = template.build_overlay_events(
+            project, {"extras": {"music_player": player_extras["music_player"]}},
+            5500, doc=doc, media_end_ms=193533)
+        self.assertEqual({ev.end for ev in long_events}, {193533})
+        short_events = template.build_overlay_events(
+            project, {"extras": {"music_player": player_extras["music_player"]}},
+            5500, doc=doc, media_end_ms=1000)
+        self.assertEqual({ev.end for ev in short_events}, {5500})
 
         # 至少 2 位演唱者时才生成演唱者显示卡
         duet_project = {

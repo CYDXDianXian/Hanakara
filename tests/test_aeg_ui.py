@@ -650,7 +650,6 @@ class StyleAndColorUITests(unittest.TestCase):
         self.assertFalse(ev.isAccepted())
 
         creator = StyleCreatorDialog(existing_names={"K1", "K2"})
-        creator._preview_timer.stop()
         self.assertFalse(creator.chk_with_trans.isChecked())
         creator._on_accept()
         created_default = creator.result_styles()
@@ -661,7 +660,6 @@ class StyleAndColorUITests(unittest.TestCase):
         self.assertEqual((created_default[1]["MarginL"], created_default[1]["MarginR"]), ("30", "340"))
 
         creator.chk_with_trans.setChecked(True)
-        creator._preview_timer.stop()
         creator._on_accept()
         created_six = creator.result_styles()
         self.assertEqual(
@@ -682,7 +680,6 @@ class StyleAndColorUITests(unittest.TestCase):
                 "style_map": smap,
             },
         )
-        editor._preview_timer.stop()
         self.assertEqual(editor.name1_edit.text(), "K5")
         self.assertEqual(editor.name2_edit.text(), "K6")
         self.assertTrue(editor.chk_with_trans.isChecked())
@@ -1337,6 +1334,16 @@ class StyleAndColorUITests(unittest.TestCase):
                     "id": "ov_ui",
                     "title": "Last|<ラスト-resort|<リゾート",
                     "artist": "天音かなた",
+                    "template_extras": {
+                        "music_player": {
+                            "enabled": True,
+                            "title": "Last|<ラスト-resort|<リゾート",
+                            "artist": "天音かなた",
+                            "album": "Trigger",
+                            "actor": "天音彼方",
+                            "progress": "————————————",
+                        },
+                    },
                     "singers": [{"name": "大神ミオ", "aliases": ["大神澪"]}],
                     "lyrics": {"pages": [{"name": "主词", "original": "[00:01.00]あ"}]},
                     "artifacts": {
@@ -1357,6 +1364,8 @@ class StyleAndColorUITests(unittest.TestCase):
                 from ui.timing_editor import TimingPage
 
                 tp.set_project(project)
+                self.assertFalse(hasattr(tp, "chk_music_player"))
+                self.assertFalse(hasattr(tp, "overlay_seg"))
                 tp._fill_singer_card_from_project()
                 self.assertEqual(tp.singer_card_edit.text(), "大神澪=大神ミオ")
                 # 仅 1 位演唱者时演唱者显示卡不可启用
@@ -1367,13 +1376,12 @@ class StyleAndColorUITests(unittest.TestCase):
                 tp.singer_card_edit.setText("大神澪=大神ミオ, 白上吹雪=白上フブキ")
                 self.assertTrue(tp.chk_singer_card.isEnabled())
                 tp.chk_singer_card.setChecked(True)
-                tp.chk_music_player.setChecked(True)
-                tp.player_album_edit.setText("Trigger")
-                tp.player_actor_edit.setText("天音彼方")
                 tp._on_extras_changed()
                 extras = tp._params()["extras"]
                 self.assertTrue(extras["singer_card"]["enabled"])
                 self.assertTrue(extras["music_player"]["enabled"])
+                self.assertEqual(extras["music_player"]["album"], "Trigger")
+                self.assertEqual(extras["music_player"]["actor"], "天音彼方")
 
                 # 验证所有预渲染视图（RubyLyricsView / RubyPreview / RealPreview）按 ASS K1 比例统一换算 furigana_offset
                 from ui.timing_widgets import RealPreview
@@ -1431,6 +1439,8 @@ class StyleAndColorUITests(unittest.TestCase):
                 QApplication.processEvents()
                 self.assertEqual(tp.mode_card.height(), h_mode_rows)
                 self.assertEqual(tp.player.height(), h_player_rows)
+                self.assertGreater(tp.singer_card_edit.height(), 0)
+                self.assertGreater(tp.chk_singer_card.height(), 0)
 
                 self.assertEqual(render_player.SEEK_DEBOUNCE_MS, 35)
                 player = tp.player
@@ -1468,8 +1478,6 @@ class StyleAndColorUITests(unittest.TestCase):
                     self.assertEqual(t_hdr.sectionResizeMode(col), QHeaderView.ResizeToContents)
                 self.assertEqual(t_hdr.sectionResizeMode(3), QHeaderView.Stretch)
                 timing_page.close()
-                self.assertEqual(extras["music_player"]["album"], "Trigger")
-                self.assertEqual(project["template_extras"]["music_player"]["actor"], "天音彼方")
                 tp.close()
 
 

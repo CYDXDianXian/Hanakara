@@ -32,12 +32,12 @@ def new_id() -> str:
     return pid
 
 
-def create(title: str, artist: str, source: dict) -> dict:
+def create(title: str, artist: str, source: dict, album: str = "") -> dict:
     pid = new_id()
     d = _dir(pid)
     (d / "work").mkdir(parents=True, exist_ok=True)
 
-    p = new_project(title=title or "未命名", artist=artist or "")
+    p = new_project(title=title or "未命名", artist=artist or "", album=album or "")
     p["schema"] = 3
     p["id"] = pid
     p["created"] = time.time()

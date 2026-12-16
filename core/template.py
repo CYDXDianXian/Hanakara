@@ -277,8 +277,12 @@ def format_player_meta_text(text: str) -> str:
 
 def build_overlay_events(project: dict, params: dict, max_end_ms: int,
                          doc: assfile.AssFile | None = None,
-                         log=None) -> list[assfile.Event]:
-    """构造「演唱者显示卡」与「音乐播放器模式」事件，持续 0 到最晚字幕结束时间。"""
+                         log=None, media_end_ms: int = 0) -> list[assfile.Event]:
+    """构造「演唱者显示卡」与「音乐播放器模式」事件。
+
+    演唱者显示卡持续到最晚字幕结束；音乐播放器连同进度条持续到字幕结束
+    与素材结束中较晚的那个，避免整曲结尾没有播放器信息。
+    """
     if max_end_ms <= 0:
         return []
     raw_extras = params.get("extras")
@@ -289,6 +293,7 @@ def build_overlay_events(project: dict, params: dict, max_end_ms: int,
 
     available_styles = ({s.name for s in doc.styles} if doc is not None else None)
     events: list[assfile.Event] = []
+    player_end_ms = max(max_end_ms, int(media_end_ms or 0))
 
     def can_use_style(style_name: str) -> bool:
         if available_styles is None or style_name in available_styles:
@@ -334,7 +339,7 @@ def build_overlay_events(project: dict, params: dict, max_end_ms: int,
                              ("专辑", album_txt),
                              ("进度", progress_txt)):
             if txt and can_use_style(st_name):
-                events.append(_event(0, 0, max_end_ms, st_name, "karaoke", txt, name=actor))
+                events.append(_event(0, 0, player_end_ms, st_name, "karaoke", txt, name=actor))
     return events
 
 
@@ -1241,6 +1246,16 @@ def _target_play_res(project: dict, params: dict, log) -> tuple[int, int]:
     return fallback
 
 
+def _project_media_end_ms(project: dict) -> int:
+    """工程素材总时长（毫秒）。素材缺失或探测失败时返回 0。"""
+    try:
+        from . import render
+        info = render.media_info(project)
+        return int(round(float(info.get("duration_s") or 0) * 1000))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 _THEME_DEFAULT_RE = re.compile(
     r'(remember\("default_color"\s*,\s*")&H[0-9A-Fa-f]{6,8}&("\))')
 
@@ -1653,10 +1668,14 @@ def _merge(project: dict, params: dict, log) -> tuple[assfile.AssFile, dict]:
                                 ev.get("text", ""),
                                 name=str(ev.get("actor") or "")))
     max_end_ms = max((e.end for e in dialogues), default=0)
-    overlay_events = build_overlay_events(project, params, max_end_ms, doc=doc, log=log)
+    overlay_events = build_overlay_events(
+        project, params, max_end_ms, doc=doc, log=log,
+        media_end_ms=_project_media_end_ms(project))
     if overlay_events:
         dialogues.extend(overlay_events)
-        log(f"已附加显示卡/播放器事件：{len(overlay_events)} 行，结束于 {assfile.format_time(max_end_ms)}")
+        overlay_end_ms = max((e.end for e in overlay_events), default=max_end_ms)
+        log(f"已附加显示卡/播放器事件：{len(overlay_events)} 行，"
+            f"结束于 {assfile.format_time(overlay_end_ms)}")
     trans_cfg = params.get("translation") or {}
     if not isinstance(trans_cfg, dict):
         trans_cfg = {}
