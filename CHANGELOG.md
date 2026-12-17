@@ -39,7 +39,6 @@
   - `Hanakara.exe`、`_internal\`、`tools\`（NVEncC、aegisub-cli、automation、FA-Kara 源码）
   - `data\reading_dict_full.json.gz`（本地注音词典）
   - `portable.flag`（数据保存在程序目录 `data\`）
-- 未包含（纯净程序包）：任何用户个人设置、API 配置、样式库、歌手库、工程文件，以及 MiliKara 运行时 / FA-Kara Python 依赖
 - 升级：解压新包覆盖程序目录即可，保留自己的 `data\projects`、`settings.json`、`singers.json` 等个人数据；不要覆盖运行中的 `data\`
 - SHA256：`5887A4BE9F445DA69A088263A57C1CC3A34F71BAA9DADFB100A76911CC1D6566`
 
