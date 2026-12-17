@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QStandardItemModel
 from PySide6.QtWidgets import (
     QButtonGroup, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QPlainTextEdit, QProgressBar, QVBoxLayout, QWidget,
@@ -27,12 +27,19 @@ from .theme import C
 from .widgets import Card, Chip, button
 
 ENCODERS = [("NVENC", "nvenc"), ("AMD AMF", "amf"), ("CPU", "cpu")]
-CODECS = [("HEVC", "hevc"), ("H.264", "h264"), ("AV1", "av1")]
+CODECS = [("AV1", "av1"), ("H.265 (HEVC)", "hevc"), ("H.264", "h264")]
 PRESETS = [("质量优先", "quality"), ("均衡", "default"), ("速度优先", "performance")]
 DEPTHS = [("8 bit", 8), ("10 bit", 10)]
 AUDIO_FORMATS = [("复制", "copy"), ("自定义", "wav"), ("导入文件", "import")]
-AUDIO_DEPTHS = [("16 bits", 16), ("24 bits", 24)]
-AUDIO_RATES = [("48000 Hz", 48000), ("44100 Hz", 44100)]
+AUDIO_CODECS = [
+    ("WAV", "wav"), ("FLAC", "flac"), ("ALAC", "alac"),
+    ("AAC", "aac"), ("Opus", "opus"), ("MP3", "mp3"),
+]
+AUDIO_DEPTHS = [("16 bits", 16), ("24 bits", 24), ("32 bits", 32)]
+AUDIO_RATES = [
+    ("44100 Hz", 44100), ("48000 Hz", 48000),
+    ("88200 Hz", 88200), ("96000 Hz", 96000), ("192000 Hz", 192000),
+]
 TAGS = list(settings.DEFAULT_EXPORT_TAGS)
 TRACKS = {
     "orig": ("复制音频流", "原唱", "视频音轨"),
@@ -243,7 +250,7 @@ class RenderPage(QWidget):
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(7)
         self.cmb_encoder = self._combo(ENCODERS, 180)
-        self.cmb_codec = self._combo(CODECS, 102)
+        self.cmb_codec = self._combo(CODECS, 122)
         self.cmb_depth = self._combo(DEPTHS, 88)
         self.cmb_preset = self._combo(PRESETS, 116)
 
@@ -406,12 +413,13 @@ class RenderPage(QWidget):
         prow = QHBoxLayout(params)
         prow.setContentsMargins(24, 0, 0, 0)
         prow.setSpacing(6)
-        codec = self._combo([("WAV", "wav"), ("AAC", "aac")], 78)
-        depth = self._combo(AUDIO_DEPTHS, 86)
+        codec = self._combo(AUDIO_CODECS, 88)
+        depth = self._combo(AUDIO_DEPTHS, 92)
         depth.setCurrentIndex(1)
-        rate = self._combo(AUDIO_RATES, 106)
+        rate = self._combo(AUDIO_RATES, 114)
+        rate.setCurrentIndex(1)
         bitrate = MiuixSpinBox()
-        bitrate.setRange(32, 4096)
+        bitrate.setRange(64, 15000)
         bitrate.setSingleStep(16)
         bitrate.setValue(320)
         bitrate.setSuffix(" kbps")
@@ -520,17 +528,17 @@ class RenderPage(QWidget):
         for w in widgets:
             w.blockSignals(True)
         self._set_combo_data(self.cmb_encoder, defs.get("encoder", "nvenc"))
-        self._set_combo_data(self.cmb_codec, defs.get("codec", "hevc"))
+        self._set_combo_data(self.cmb_codec, defs.get("codec", "av1"))
         self._set_combo_data(self.cmb_depth, int(defs.get("depth", 8)))
         self._set_combo_data(self.cmb_preset, defs.get("preset", "quality"))
         if defs.get("rate_mode") == "cbr":
             self.radio_cbr.setChecked(True)
-            self.spin_cbr_bitrate.setValue(int(defs.get("bitrate", 1500)))
+            self.spin_cbr_bitrate.setValue(int(defs.get("bitrate", 5500)))
         else:
             self.radio_vbr.setChecked(True)
-            self.spin_bitrate.setValue(int(defs.get("bitrate", 800)))
+            self.spin_bitrate.setValue(int(defs.get("bitrate", 5500)))
         self.spin_vbr_quality.setValue(int(defs.get("vbr_quality", 0)))
-        self.chk_cover.setChecked(bool(defs.get("export_cover", False)))
+        self.chk_cover.setChecked(bool(defs.get("export_cover", True)))
         for box in keep_boxes:
             box.setChecked(keep_audio)
         for w in widgets:
@@ -560,7 +568,14 @@ class RenderPage(QWidget):
                 self.cmb_encoder.blockSignals(True)
                 self._set_combo_data(self.cmb_encoder, fallback)
                 self.cmb_encoder.blockSignals(False)
-                self._on_video_option()
+        cur_enc = str(self.cmb_encoder.currentData() or "nvenc").lower()
+        pref = settings.load_render_defaults().get("codec", "av1")
+        best = render.preferred_codec_for_encoder(cur_enc, pref, info=self.tool)
+        self.cmb_codec.blockSignals(True)
+        self._set_combo_data(self.cmb_codec, best)
+        self.cmb_codec.blockSignals(False)
+        self._sync_encoder_codecs()
+        self._on_video_option()
         ver = self.tool.get("version") or ""
         amf_encs = " / ".join(
             render.CODEC_NAMES[k] for k in (self.tool.get("amf_encoders") or {})
@@ -1023,15 +1038,34 @@ class RenderPage(QWidget):
             tr["import_btn"].setEnabled(enabled)
             codec = tr["codec"].currentData() if custom else "wav"
             tr["codec"].setEnabled(custom)
-            tr["rate"].setEnabled(custom)
-            tr["depth"].setEnabled(custom and codec == "wav")
-            tr["bitrate"].setEnabled(custom and codec == "aac")
-            if custom and codec == "wav":
+            tr["rate"].setEnabled(custom and codec != "opus")
+            lossless = codec in ("wav", "flac", "alac")
+            lossy = codec in ("aac", "opus", "mp3")
+            tr["depth"].setEnabled(custom and lossless)
+            tr["bitrate"].setEnabled(custom and lossy)
+            if custom and codec in ("flac", "alac") and int(tr["depth"].currentData() or 24) >= 32:
+                tr["depth"].blockSignals(True)
+                self._set_combo_data(tr["depth"], 24)
+                tr["depth"].blockSignals(False)
+            if custom and codec == "opus" and int(tr["rate"].currentData() or 48000) != 48000:
+                tr["rate"].blockSignals(True)
+                self._set_combo_data(tr["rate"], 48000)
+                tr["rate"].blockSignals(False)
+            if custom and codec == "mp3" and int(tr["rate"].currentData() or 48000) > 48000:
+                tr["rate"].blockSignals(True)
+                self._set_combo_data(tr["rate"], 48000)
+                tr["rate"].blockSignals(False)
+            if custom and lossless:
                 depth = int(tr["depth"].currentData() or 24)
                 rate = int(tr["rate"].currentData() or 48000)
-                tr["bitrate"].setValue(rate * depth * 2 // 1000)
-            elif custom and codec == "aac" and tr["bitrate"].value() > 512:
-                tr["bitrate"].setValue(320)
+                factor = 0.55 if codec in ("flac", "alac") else 1.0
+                tr["bitrate"].setValue(int(rate * depth * 2 * factor // 1000))
+            elif custom and lossy:
+                max_br = 320 if codec == "mp3" else 512
+                if tr["bitrate"].value() > max_br:
+                    tr["bitrate"].setValue(max_br)
+                elif tr["bitrate"].value() < 64:
+                    tr["bitrate"].setValue(192)
         self._refresh_source_labels()
 
     def _pick_import(self, kind: str) -> None:
@@ -1058,7 +1092,28 @@ class RenderPage(QWidget):
         self.spin_cbr_bitrate.setEnabled(not vbr)
         self._refresh_preview()
 
+    def _sync_encoder_codecs(self) -> None:
+        tinfo = getattr(self, "tool", None)
+        if not tinfo:
+            return
+        enc = str(self.cmb_encoder.currentData() or "nvenc").lower()
+        sup = render.supported_codecs_for_encoder(enc, info=tinfo)
+        model = self.cmb_codec.model()
+        if isinstance(model, QStandardItemModel):
+            for idx in range(self.cmb_codec.count()):
+                c = str(self.cmb_codec.itemData(idx) or "").lower()
+                item = model.item(idx)
+                if item is not None:
+                    item.setEnabled(bool(sup.get(c, True)))
+        cur = str(self.cmb_codec.currentData() or "av1").lower()
+        if not sup.get(cur, False):
+            best = render.preferred_codec_for_encoder(enc, cur, info=getattr(self, "tool", None) or None)
+            self.cmb_codec.blockSignals(True)
+            self._set_combo_data(self.cmb_codec, best)
+            self.cmb_codec.blockSignals(False)
+
     def _on_video_option(self, _index: int = 0) -> None:
+        self._sync_encoder_codecs()
         codec = self.cmb_codec.currentData()
         enc = self.cmb_encoder.currentData()
         self.cmb_depth.setEnabled(codec in ("hevc", "av1"))

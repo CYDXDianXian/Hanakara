@@ -113,7 +113,7 @@ class SingerOrderDialog(dialogs.MiuixDialog):
     def __init__(self, records: list[dict], current: list[str], parent=None):
         super().__init__(
             parent,
-            title="更改演唱者",
+            title="更改歌手",
             subtitle="拖动调整顺序，× 移除，+ 追加",
             surface="card",
             resizable=False,
@@ -151,7 +151,7 @@ class SingerOrderDialog(dialogs.MiuixDialog):
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
-        self.btn_add = button("＋ 追加演唱者", "Secondary")
+        self.btn_add = button("＋ 追加歌手", "Secondary")
         self.btn_add.clicked.connect(self._show_add_menu)
         actions.addWidget(self.btn_add)
         actions.addStretch(1)
@@ -182,7 +182,7 @@ class SingerOrderDialog(dialogs.MiuixDialog):
         self._clear_chips()
         missing = [n for n in self._order if n not in self._records]
         if not self._order:
-            empty = QLabel("还没有分配演唱者，点下方「+ 追加演唱者」添加。")
+            empty = QLabel("还没有分配歌手，点下方「+ 追加歌手」添加。")
             empty.setStyleSheet("color:#9AA1AD; font-size:11.5px;")
             self.chip_lay.addWidget(empty)
         else:
@@ -193,7 +193,7 @@ class SingerOrderDialog(dialogs.MiuixDialog):
                     name, _record_color(record), self))
         self.chip_lay.addStretch(1)
         if missing:
-            self.status.setText("工程里找不到这些演唱者的配色，将使用默认颜色：" +
+            self.status.setText("工程里找不到这些歌手的配色，将使用默认颜色：" +
                                 "、".join(missing))
         else:
             self.status.setText("")
@@ -222,7 +222,7 @@ class SingerOrderDialog(dialogs.MiuixDialog):
             action.triggered.connect(
                 lambda _checked=False, n=name: self._add_singer(n))
         if not menu.actions():
-            action = menu.addAction("工程演唱者已全部加入")
+            action = menu.addAction("工程歌手已全部加入")
             action.setEnabled(False)
         menu.exec(self.btn_add.mapToGlobal(QPoint(0, self.btn_add.height())))
 

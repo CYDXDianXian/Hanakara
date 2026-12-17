@@ -78,6 +78,8 @@ class RubyLyricsView(QWidget):
         self._issue_mode = False
         self._issue_units: dict[int, set[int]] = {}
         self._issue_messages: dict[tuple[int, int], str] = {}
+        self._align = "left"
+        self._align_explicit = False
         self._checkboxes_visible = True
         self._selection_enabled = True
         self._long_press = QTimer(self)
@@ -126,12 +128,24 @@ class RubyLyricsView(QWidget):
         self._relayout()
         self.update()
 
+    def set_alignment(self, mode: str) -> None:
+        if mode not in ("left", "center", "right"):
+            mode = "left"
+        self._align_explicit = True
+        if mode == self._align:
+            return
+        self._align = mode
+        self._relayout()
+        self.update()
+
     def set_issue_mode(self, enabled: bool) -> None:
         """问题音节只读视图：隐藏勾选框，禁用划选，双击定位。"""
         enabled = bool(enabled)
         if enabled == self._issue_mode:
             return
         self._issue_mode = enabled
+        if enabled and not self._align_explicit:
+            self._align = "center"
         self._checkboxes_visible = not enabled
         self._selection_enabled = not enabled
         self._selected.clear()
@@ -359,15 +373,17 @@ class RubyLyricsView(QWidget):
                     self.PAD_X + 4.0, row_top + (line_h - 14.0) / 2.0,
                     14.0, 14.0)
             y = line_bottom + self.ROW_GAP
-        if self._issue_mode:
-            # 问题音节视图：每行歌词整体水平居中，长行换行后每一段也居中
-            self._center_issue_rows(left, width - right)
+        if self._align in ("center", "right"):
+            # 按当前对齐模式整体对齐每行歌词，长行换行后每一段也同步对齐
+            self._align_rows(left, width - right)
         total = int(y + self.PAD_Y)
         if self.minimumHeight() != total:
             self.setMinimumHeight(total)
             self.updateGeometry()
 
-    def _center_issue_rows(self, left: float, right_edge: float) -> None:
+    def _align_rows(self, left: float, right_edge: float) -> None:
+        if self._align not in ("center", "right"):
+            return
         avail = max(1.0, right_edge - left)
         groups: dict[tuple[int, float], list[dict]] = {}
         for visual in self._visuals:
@@ -378,7 +394,11 @@ class RubyLyricsView(QWidget):
                 continue
             x0 = min(float(v["rect"].left()) for v in items)
             x1 = max(float(v["rect"].right()) for v in items)
-            shift = left + max(0.0, (avail - (x1 - x0)) / 2.0) - x0
+            span = x1 - x0
+            if self._align == "center":
+                shift = left + max(0.0, (avail - span) / 2.0) - x0
+            else:
+                shift = max(left, right_edge - span) - x0
             if abs(shift) < 0.5:
                 continue
             for visual in items:

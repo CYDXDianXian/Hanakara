@@ -379,14 +379,15 @@ class TimingWidgetsUITests(unittest.TestCase):
             with mock.patch.object(projects, "PROJECTS", root), \
                     mock.patch.object(settings, "SETTINGS_PATH", cfg):
                 data = settings.load()
-                data["track_bindings"]["主词"]["styles"] = ["S_Main"]
-                data["track_bindings"]["对唱"]["styles"] = ["S_Duet"]
+                data["style_groups"]["主词"]["styles"] = ["S_Main"]
+                data["style_groups"]["对唱组"] = settings.normalize_style_group({"styles": ["S_Duet"]})
                 settings.save(data)
 
                 page = TimingPage()
                 project = {
                     "id": "font_test",
                     "template": {"path": str(tpl)},
+                    "page_style_groups": {"对唱": "对唱组"},
                     "lyrics": {"pages": [
                         {"name": "主词", "original": "[00:01.00]あいう"},
                         {"name": "对唱", "original": "[00:03.00]かきく"},
@@ -471,7 +472,7 @@ class StyleAndColorUITests(unittest.TestCase):
                     mock.patch.object(settings, "detect_gpus", return_value=[{"id": "0", "name": "Test GPU"}]):
                 dlg = SettingsDialog()
                 self.assertTrue(bool(dlg.windowFlags() & Qt.FramelessWindowHint))
-                self.assertEqual(len(dlg.nav_items), 4)
+                self.assertEqual(len(dlg.nav_items), 5)
 
                 # Page 0: 常规与硬件（验证容器不泄漏透明样式，且 Combo 使用 Miuix 悬浮弹窗）
                 for sb in dlg.findChildren(QWidget, "SettingsScrollBody"):
@@ -485,10 +486,10 @@ class StyleAndColorUITests(unittest.TestCase):
                 dlg._set_combo_data(dlg.cmb_gpu_device, "cpu")
                 dlg._set_combo_data(dlg.cmb_decode, "sw")
 
-                # Page 1: ① 歌词搜索
+                # Page 1: ① 歌词搜索（已精简 LDDC，固定使用内置多源）
                 dlg.set_section(1)
                 self.assertEqual(dlg.stack.currentIndex(), 1)
-                dlg._set_combo_data(dlg.cmb_ls_engine, "builtin")
+                self.assertFalse(hasattr(dlg, "cmb_ls_engine"))
                 dlg.chk_ls_sources["kg"].setChecked(False)
                 dlg._set_combo_data(dlg.cmb_ls_default_src, "ne")
                 dlg.spin_ls_limit.setValue(15)
@@ -498,7 +499,8 @@ class StyleAndColorUITests(unittest.TestCase):
                 dlg.set_section(2)
                 self.assertEqual(dlg.stack.currentIndex(), 2)
                 dlg.set_style_subtab("歌词样式组")
-                self.assertTrue(len(dlg._rule_rows) >= 3)
+                self.assertEqual(len(dlg._rule_rows), 1)
+                self.assertEqual(dlg._rule_rows[0]["name_edit"].text(), "主词")
                 # 模拟新增一条自定义单层组“伴唱”并保存
                 rules_now = dlg._collect_bindings(validate=False)
                 rules_now["伴唱"] = {
@@ -516,14 +518,23 @@ class StyleAndColorUITests(unittest.TestCase):
                 dlg.set_style_subtab("模板参数")
                 dlg.spins["advance"].setValue(2500)
 
-                # Page 3: ⑥ 压制与导出
+                # Page 3: 歌手管理（不含 ASS 导入）
                 dlg.set_section(3)
                 self.assertEqual(dlg.stack.currentIndex(), 3)
+                self.assertFalse(hasattr(dlg, "btn_import_ass"))
+                self.assertTrue(hasattr(dlg, "btn_singer_manual_import"))
+
+                # Page 4: ⑥ 压制与导出
+                dlg.set_section(4)
+                self.assertEqual(dlg.stack.currentIndex(), 4)
+                self.assertEqual(
+                    [dlg.cmb_def_codec.itemData(i) for i in range(dlg.cmb_def_codec.count())],
+                    ["av1", "hevc", "h264"],
+                )
                 dlg._set_combo_data(dlg.cmb_def_encoder, "cpu")
                 dlg.tag_input.setText("4K")
                 dlg._add_export_tag()
-                last_item = dlg.tag_list.item(dlg.tag_list.count() - 1)
-                last_item.setCheckState(Qt.Checked)
+                dlg._on_tag_pill_clicked(len(dlg._tag_records) - 1)
 
                 dlg._save_and_close()
                 self.assertTrue(dlg.saved)
@@ -541,7 +552,8 @@ class StyleAndColorUITests(unittest.TestCase):
                 self.assertEqual(reloaded["lyric_search"]["limit"], 15)
                 self.assertTrue(reloaded["lyric_search"]["trans_to_simplified"])
                 self.assertNotIn("kg", reloaded["lyric_search"]["sources"])
-                rule = settings.resolve_track_binding("伴唱", 3)
+                rule = settings.resolve_style_group("伴唱", 1)
+                self.assertIsNotNone(rule)
                 self.assertEqual(rule["mode"], "single")
                 self.assertEqual(rule["styles"], ["和声"])
                 dlg.close()
@@ -564,25 +576,21 @@ class StyleAndColorUITests(unittest.TestCase):
                     mock.patch.object(style_lib, "LIBRARY_DIR", lib_dir):
                 dlg = StyleManagerDialog(template.builtin_template(), project=project)
                 self.assertTrue(bool(dlg.windowFlags() & Qt.FramelessWindowHint))
-                self.assertEqual(dlg.table.columnCount(), 3)
-                self.assertEqual(dlg.table.rowCount(), 4)
-                self.assertEqual(dlg.table.rowSpan(0, 0), 2)
-                self.assertEqual(dlg.table.rowSpan(2, 0), 2)
+                self.assertEqual(dlg.lyric_group_list.count(), 2)
+                self.assertEqual(dlg.style_group_list.count(), 1)
+                left_texts = [dlg.lyric_group_list.item(i).text() for i in range(dlg.lyric_group_list.count())]
+                right_texts = [dlg.style_group_list.item(i).text() for i in range(dlg.style_group_list.count())]
+                self.assertTrue(any("主词" in t and "→   主词" in t for t in left_texts))
+                self.assertTrue(any("和声" in t and "未绑定" in t for t in left_texts))
+                self.assertTrue(any(t.startswith("主词") and "K1 / K2" in t for t in right_texts))
 
-                shown_main = [
-                    dlg.table.cellWidget(r, 1).findChild(QWidget, "StyleTile").style_name
-                    for r in range(4)
-                ]
-                shown_sub = [
-                    dlg.table.cellWidget(r, 2).findChild(QWidget, "StyleTile").style_name
-                    for r in range(4)
-                ]
-                self.assertEqual(shown_main, ["K1", "K2", "K3", "K4"])
-                self.assertEqual(shown_sub, ["K1翻译", "K2翻译", "K3翻译", "K4翻译"])
-                # 未启用的样式（Default / Intro / 演唱者 / 和声）不得出现在项目样式管理表中
-                all_shown = set(shown_main + shown_sub)
-                for hidden_name in ("Default", "Intro", "演唱者", "和声"):
-                    self.assertNotIn(hidden_name, all_shown)
+                # 双击右侧 K1/K2 绑定给“和声”，右侧主词(K1/K2)不会消失
+                dlg.lyric_group_list.setCurrentRow(1)
+                dlg.style_group_list.setCurrentRow(0)
+                dlg._bind_selected_style_group()
+                self.assertEqual(project.get("page_style_groups"), {"和声": "主词"})
+                self.assertEqual(dlg.style_group_list.count(), 1)
+                self.assertTrue(any("和声" in dlg.lyric_group_list.item(1).text() and "→   主词" in dlg.lyric_group_list.item(1).text() for _ in [0]))
                 dlg.close()
 
     def test_all_dialogs_use_miuix_frameless_chrome(self) -> None:
@@ -683,7 +691,8 @@ class StyleAndColorUITests(unittest.TestCase):
         self.assertEqual(editor.name1_edit.text(), "K5")
         self.assertEqual(editor.name2_edit.text(), "K6")
         self.assertTrue(editor.chk_with_trans.isChecked())
-        self.assertFalse(editor.binding_combo.isVisible())
+        self.assertFalse(hasattr(editor, "binding_combo"))
+        self.assertIsNone(editor.binding_track())
         editor._on_accept()
         self.assertEqual(len(editor.result_styles()), 6)
         editor.close()
@@ -779,10 +788,13 @@ class StyleAndColorUITests(unittest.TestCase):
                 with mock.patch.object(page, "_start_separation"):
                     page.set_project(proj)
 
-                # AV1 不在 amf_encoders 里应给出提示并禁用开始压制
-                page._set_combo_data(page.cmb_codec, "av1")
-                self.assertFalse(page.btn_run.isEnabled())
-                self.assertIn("不支持 AV1 AMF", page.status_hint.text())
+                # AV1 不在 amf_encoders 里应自动置灰并回退到 HEVC；强行切到 AV1 会被拦
+                from PySide6.QtGui import QStandardItemModel
+                c_model = page.cmb_codec.model()
+                if isinstance(c_model, QStandardItemModel):
+                    self.assertFalse(c_model.item(0).isEnabled())
+                    self.assertTrue(c_model.item(1).isEnabled())
+                self.assertEqual(page.cmb_codec.currentData(), "hevc")
 
                 # 切回 HEVC + 8-bit 正常（假设不需伴奏只压原唱）
                 page.tracks["inst"]["enabled"].setChecked(False)
@@ -1294,8 +1306,40 @@ class StyleAndColorUITests(unittest.TestCase):
                 self.assertEqual(hdr.sectionResizeMode(5), QHeaderView.Stretch)
                 self.assertFalse(hasattr(tp, "info_line"))
                 tp._set_mode(MODE_SINGERS)
-                self.assertEqual(tp.mode_bar.current(), "演唱者标注模式")
+                self.assertEqual(tp.mode_bar.current(), "歌手标注模式")
+                self.assertIsInstance(tp.tool_seg, Segmented)
+                self.assertEqual(tp.tool_seg.current(), "歌手")
+                tp.tool_seg.set_current("特效", emit=True)
+                self.assertEqual(tp.tool_stack.currentIndex(), 1)
+                self.assertFalse(hasattr(tp, "btn_template_manager"))
+                self.assertFalse(hasattr(tp, "singer_card_edit"))
+                self.assertEqual(tp.btn_fill_singer_card.text(), "编辑歌手显示")
                 tp.close()
+
+                from ui.singer_card_editor import SingerCardEditorDialog
+                sc_dlg = SingerCardEditorDialog(
+                    project={
+                        "singers": [
+                            {"name": "白上吹雪", "display": "白上フブキ"},
+                            {"name": "大神澪", "display": "大神ミオ"},
+                        ],
+                        "artifacts": {
+                            "align": {"pages": [{"name": "主词", "lines": [
+                                {"start": 0, "end": 1000, "actor": "白上吹雪", "units": []},
+                                {"start": 1000, "end": 2000, "actor": "大神澪", "units": []},
+                            ]}]},
+                        },
+                    },
+                )
+                self.assertEqual(sc_dlg.table.rowCount(), 2)
+                sc_dlg.table.item(0, 1).setText("Fubuki")
+                sc_dlg.table.selectAll()
+                with mock.patch("ui.dialogs.ask_text", return_value=("FBK・MIO", True)):
+                    sc_dlg.merge_selected()
+                sc_dlg._on_accept()
+                merged = sc_dlg.result_items()
+                self.assertEqual(merged, [{"actor": "白上吹雪;大神澪", "display": "FBK・MIO"}])
+                sc_dlg.close()
 
     def test_font_stack_rounded_rect_hover_anim_and_overlay_panel(self) -> None:
         from core import projects, settings
@@ -1366,14 +1410,16 @@ class StyleAndColorUITests(unittest.TestCase):
                 tp.set_project(project)
                 self.assertFalse(hasattr(tp, "chk_music_player"))
                 self.assertFalse(hasattr(tp, "overlay_seg"))
-                tp._fill_singer_card_from_project()
-                self.assertEqual(tp.singer_card_edit.text(), "大神澪=大神ミオ")
-                # 仅 1 位演唱者时演唱者显示卡不可启用
+                # 仅 1 位歌手时歌手演唱追踪不可启用
                 self.assertFalse(tp.chk_singer_card.isEnabled())
                 self.assertFalse(tp._params()["extras"]["singer_card"]["enabled"])
 
-                # 填入 2 位演唱者后启用演唱者显示卡
-                tp.singer_card_edit.setText("大神澪=大神ミオ, 白上吹雪=白上フブキ")
+                # 填入 2 位歌手后启用歌手演唱追踪
+                tp._singer_card_items = [
+                    {"actor": "大神澪", "display": "大神ミオ"},
+                    {"actor": "白上吹雪", "display": "白上フブキ"},
+                ]
+                tp._sync_singer_card_availability()
                 self.assertTrue(tp.chk_singer_card.isEnabled())
                 tp.chk_singer_card.setChecked(True)
                 tp._on_extras_changed()
@@ -1417,10 +1463,9 @@ class StyleAndColorUITests(unittest.TestCase):
                 self.assertIsNone(pb._radius)  # 默认走 15
                 self.assertIn("border-radius: 15px;", theme.QSS)
                 self.assertIsNone(tp.findChild(QFrame, "OverlayBox"))
-                self.assertEqual(tp.mode_card.minimumHeight(), 210)
-                self.assertEqual(tp.mode_stack.sizePolicy().verticalPolicy(), QSizePolicy.Ignored)
+                self.assertEqual(tp.tool_stack.sizePolicy().verticalPolicy(), QSizePolicy.Ignored)
 
-                # 验证切换 行模式 / 演唱者标注模式 时 mode_card 与视频预览高度不产生位移
+                # 验证切换 行模式 / 演唱者标注模式 时右侧工具面板与视频预览高度不产生位移
                 from PySide6.QtWidgets import QApplication
                 from ui.template_page import MODE_ROWS, MODE_SINGERS
 
@@ -1429,17 +1474,19 @@ class StyleAndColorUITests(unittest.TestCase):
                 QApplication.processEvents()
                 tp._set_mode(MODE_ROWS)
                 QApplication.processEvents()
-                h_mode_rows = tp.mode_card.height()
+                h_panel_rows = tp.translation_panel.height()
                 h_player_rows = tp.player.height()
                 tp._set_mode(MODE_SINGERS)
                 QApplication.processEvents()
-                self.assertEqual(tp.mode_card.height(), h_mode_rows)
+                self.assertEqual(tp.translation_panel.height(), h_panel_rows)
                 self.assertEqual(tp.player.height(), h_player_rows)
                 tp._set_mode(MODE_ROWS)
                 QApplication.processEvents()
-                self.assertEqual(tp.mode_card.height(), h_mode_rows)
+                self.assertEqual(tp.translation_panel.height(), h_panel_rows)
                 self.assertEqual(tp.player.height(), h_player_rows)
-                self.assertGreater(tp.singer_card_edit.height(), 0)
+                tp.tool_seg.set_current("特效", emit=True)
+                QApplication.processEvents()
+                self.assertGreater(tp.btn_fill_singer_card.height(), 0)
                 self.assertGreater(tp.chk_singer_card.height(), 0)
 
                 self.assertEqual(render_player.SEEK_DEBOUNCE_MS, 35)
@@ -1453,8 +1500,27 @@ class StyleAndColorUITests(unittest.TestCase):
                 player._cache_still(player._still_key(1000), dummy_img)
                 self.assertIsNotNone(player._nearest_cached_still(1120, max_delta_ms=300))
 
+                # 双击视频画布在窗口内铺满展开，再次双击 / Esc 恢复原布局
+                tp.resize(1100, 720)
+                tp.show()
+                QApplication.processEvents()
+                player.canvas.doubleClicked.emit()
+                QApplication.processEvents()
+                self.assertTrue(tp._video_expanded)
+                self.assertIsNotNone(tp._video_overlay)
+                self.assertFalse(tp._video_overlay.isWindow())
+                self.assertEqual(tp._video_overlay.size(), tp.size())
+                self.assertIs(player.parentWidget(), tp._video_overlay)
+                player.canvas.doubleClicked.emit()
+                QApplication.processEvents()
+                self.assertFalse(tp._video_expanded)
+                self.assertIs(player.parentWidget(), tp.preview_card)
+
                 dlg = SettingsDialog()
-                self.assertTrue(dlg.chk_def_keep_audio.isChecked())
+                self.assertFalse(dlg.chk_def_keep_audio.isChecked())
+                self.assertTrue(dlg.chk_def_cover.isChecked())
+                self.assertEqual(dlg.cmb_def_rate_mode.currentData(), "cbr")
+                self.assertEqual(dlg.spin_def_bitrate.value(), 5500)
                 dlg.chk_def_keep_audio.setChecked(False)
                 self.assertFalse(dlg._collect_render_defaults()["keep_audio"])
                 data = settings.load()

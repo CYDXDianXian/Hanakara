@@ -116,7 +116,7 @@ class ReadingPageAlignWiringTests(unittest.TestCase):
             self.assertEqual(self.page._config["reading_preview_align"], "center")
             save.assert_called_once()
         with mock.patch("ui.reading_page.settings.save"):
-            self.page.align_seg.changed.emit("靠右")
+            self.page.align_seg.changed.emit("居右")
         self.assertEqual(self.page.preview_view._align, "right")
 
     def test_restores_saved_alignment(self):

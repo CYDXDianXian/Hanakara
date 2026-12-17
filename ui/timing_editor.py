@@ -818,7 +818,8 @@ class TimingPage(QWidget):
 
     def _resolve_preview_font(self, page_name: str, page_index: int) -> tuple[str, bool, bool]:
         """按当前轨道页绑定的样式组别读取 Fontname / Bold / Italic。"""
-        rule = settings.resolve_track_binding(page_name, page_index)
+        gname = template.page_bound_style_group(self.project, page_name, page_index)
+        rule = settings.resolve_style_group(gname, page_index) or settings.resolve_style_group("主词", 0) or {}
         style_name = str((rule.get("styles") or ["K1"])[0] or "K1").strip()
         vals: dict | None = None
 

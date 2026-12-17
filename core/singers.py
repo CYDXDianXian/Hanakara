@@ -432,3 +432,156 @@ def import_from_ass(
     if stats["total"] > 0:
         save(merged)
     return merged, stats
+
+
+# ------------------------------------------------------------------ 手动批量导入 & AI 整理提示词
+AI_IMPORT_PROMPT = """请将我提供的歌手/角色资料整理为标准 JSON 数组，直接输出纯 JSON 代码块（不要额外解释）：
+格式要求如下：
+```json
+[
+  {
+    "name": "歌手主名（优先使用原名/日文原名）",
+    "aliases": ["中文译名", "常见简称", "英文名"],
+    "primary": "#RRGGBB"
+  }
+]
+```
+字段说明：
+1. `name`（必填）：歌手标准名。
+2. `aliases`（可选）：别名数组，用于歌词与工程自动匹配；若无别名请填 `[]`。
+3. `primary`（可选）：代表色，优先填 `#RRGGBB` 十六进制颜色（也可填 ASS `&H00BBGGRR&`）；未知时填 `#FFFFFF`。"""
+
+_HTML_HEX_RE = re.compile(r"^#?([0-9A-Fa-f]{6})$")
+_CODE_FENCE_RE = re.compile(r"^\s*```(?:json|JSON)?\s*\n?|\n?\s*```\s*$")
+
+
+def _normalize_color_input(value: str) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return "&H00FFFFFF&"
+    m_html = _HTML_HEX_RE.match(raw)
+    if m_html:
+        hx = m_html.group(1).upper()
+        rr, gg, bb = hx[0:2], hx[2:4], hx[4:6]
+        return f"&H00{bb}{gg}{rr}&"
+    if _ASS_HEX_RE.search(raw):
+        return _normalize_ass_color(raw)
+    return "&H00FFFFFF&"
+
+
+def parse_manual_import(text: str) -> tuple[list[dict], list[str]]:
+    """解析手动粘贴的歌手数据（支持 JSON 数组/对象 或 逐行 `名字 | 别名1, 别名2 | #RRGGBB`）。"""
+    raw = _CODE_FENCE_RE.sub("", str(text or "").strip()).strip()
+    if not raw:
+        return [], []
+
+    records: list[dict] = []
+    warnings: list[str] = []
+
+    if raw[0] in ("[", "{"):
+        try:
+            parsed = json.loads(raw)
+        except ValueError as exc:
+            return [], [f"JSON 解析失败：{exc}"]
+        if isinstance(parsed, dict):
+            if isinstance(parsed.get("singers"), list):
+                items = parsed["singers"]
+            else:
+                items = [parsed]
+        elif isinstance(parsed, list):
+            items = parsed
+        else:
+            return [], ["JSON 顶层必须是数组或对象"]
+        for idx, item in enumerate(items, 1):
+            if not isinstance(item, dict):
+                warnings.append(f"第 {idx} 项不是对象，已跳过")
+                continue
+            rec = _record(item)
+            if not rec["name"]:
+                warnings.append(f"第 {idx} 项缺少 name 字段，已跳过")
+                continue
+            rec["primary"] = _normalize_color_input(item.get("primary") or rec["primary"])
+            rec["aliases"] = _dedupe_aliases(rec["name"], rec["aliases"])
+            records.append(rec)
+        return records, warnings
+
+    for lineno, line in enumerate(raw.splitlines(), 1):
+        s = line.strip()
+        if not s or s.startswith("#") or s.startswith("//"):
+            continue
+        parts = [p.strip() for p in s.split("|")]
+        name = parts[0] if parts else ""
+        if not name:
+            warnings.append(f"第 {lineno} 行缺少歌手名，已跳过")
+            continue
+        aliases_raw = ""
+        color_raw = ""
+        if len(parts) == 2:
+            p1 = parts[1]
+            if _HTML_HEX_RE.match(p1) or _ASS_HEX_RE.search(p1):
+                color_raw = p1
+            else:
+                aliases_raw = p1
+        elif len(parts) >= 3:
+            aliases_raw = parts[1]
+            color_raw = parts[2]
+        rec = _record({
+            "name": name,
+            "aliases": aliases_raw,
+            "primary": _normalize_color_input(color_raw),
+        })
+        rec["aliases"] = _dedupe_aliases(rec["name"], rec["aliases"])
+        records.append(rec)
+    return records, warnings
+
+
+def merge_records(records: list[dict], mode: str = "merge") -> tuple[int, int]:
+    """将解析出的歌手列表合并保存到全局 singers.json，返回 (added, updated)。"""
+    cleaned = []
+    for r in records:
+        if not str(r.get("name") or "").strip():
+            continue
+        rec = _record(r)
+        rec["primary"] = _normalize_color_input(rec.get("primary"))
+        cleaned.append(rec)
+    if mode == "replace":
+        deduped: list[dict] = []
+        seen: set[str] = set()
+        for rec in cleaned:
+            key = _normalize(rec["name"])
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            deduped.append(rec)
+        save(deduped)
+        return len(deduped), 0
+
+    current = load()
+    by_norm: dict[str, int] = {}
+    for idx, rec in enumerate(current):
+        k = _normalize(rec.get("name") or "")
+        if k and k not in by_norm:
+            by_norm[k] = idx
+
+    added = updated = 0
+    for rec in cleaned:
+        k = _normalize(rec["name"])
+        if not k:
+            continue
+        if k in by_norm:
+            if mode == "add_only":
+                continue
+            target = current[by_norm[k]]
+            target["primary"] = rec["primary"]
+            target["aliases"] = _dedupe_aliases(
+                target["name"], [*(target.get("aliases") or []), *(rec.get("aliases") or [])]
+            )
+            updated += 1
+        else:
+            by_norm[k] = len(current)
+            current.append(rec)
+            added += 1
+
+    if added or updated:
+        save(current)
+    return added, updated

@@ -46,6 +46,7 @@ class VideoCanvas(QWidget):
     """黑底视频画布：等比居中、圆角裁剪、无画面时显示提示。"""
 
     clicked = Signal()
+    doubleClicked = Signal()
 
     def __init__(self):
         super().__init__()
@@ -85,6 +86,13 @@ class VideoCanvas(QWidget):
         if event.button() == Qt.LeftButton:
             self.clicked.emit()
         super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self.doubleClicked.emit()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
     def paintEvent(self, _event):  # noqa: N802
         p = QPainter(self)
@@ -393,6 +401,7 @@ class RenderPlayer(QWidget):
 
     notified = Signal(str)
     positionChanged = Signal(int)
+    doubleClicked = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -457,6 +466,7 @@ class RenderPlayer(QWidget):
 
         self.canvas = VideoCanvas()
         self.canvas.clicked.connect(self._toggle_play)
+        self.canvas.doubleClicked.connect(self.doubleClicked.emit)
         lay.addWidget(self.canvas, 1)
 
         row = QHBoxLayout()

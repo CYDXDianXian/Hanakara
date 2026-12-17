@@ -400,20 +400,102 @@ def project_pages(project: dict | None) -> list[dict]:
     return out or [{"page_index": 0, "page_name": "主词"}]
 
 
+def page_bound_style_group(project: dict | None, page_name: str,
+                           page_index: int = 0) -> str:
+    mapping = (project or {}).get("page_style_groups")
+    if isinstance(mapping, dict):
+        bound = str(mapping.get(page_name) or "").strip()
+        if bound:
+            return bound
+    return "主词" if int(page_index) == 0 else ""
+
+
+def _page_has_content(project: dict | None, page_index: int, page_name: str) -> bool:
+    lyrics_pages = ((project or {}).get("lyrics") or {}).get("pages") or []
+    src_page = None
+    for idx, p in enumerate(lyrics_pages):
+        if str(p.get("name") or "").strip() == page_name or idx == page_index:
+            src_page = p
+            break
+    if isinstance(src_page, dict) and str(src_page.get("original") or "").strip():
+        return True
+    art = alignment.normalize(((project or {}).get("artifacts") or {}).get("align"))
+    art_pages = (art or {}).get("pages") or []
+    art_page = None
+    for idx, p in enumerate(art_pages):
+        if str(p.get("name") or "").strip() == page_name or idx == page_index:
+            art_page = p
+            break
+    if isinstance(art_page, dict):
+        for ln in art_page.get("lines") or []:
+            if str(ln.get("text") or "").strip():
+                return True
+            if any(str(u.get("text") or "").strip() for u in (ln.get("units") or [])):
+                return True
+    return False
+
+
+def unbound_nonempty_pages(project: dict | None,
+                           style_groups: dict | None = None) -> list[str]:
+    groups = (settings.load_style_groups({"style_groups": style_groups})
+              if style_groups is not None else settings.load_style_groups())
+    missing: list[str] = []
+    for pg in project_pages(project):
+        pname = pg["page_name"]
+        pidx = pg["page_index"]
+        bound = page_bound_style_group(project, pname, pidx)
+        if bound and bound in groups:
+            continue
+        if _page_has_content(project, pidx, pname):
+            missing.append(pname)
+    return missing
+
+
 def project_track_bindings(project: dict | None,
                            bindings: dict | None = None) -> list[dict]:
     trans_cfg = ((project or {}).get("template_params") or {}).get("translation")
     with_trans = bool(trans_cfg.get("enabled", True)) if isinstance(trans_cfg, dict) else True
     out: list[dict] = []
+    if bindings is not None:
+        for pg in project_pages(project):
+            resolved = settings.resolve_track_binding(
+                pg["page_name"], pg["page_index"], bindings,
+                with_translation=with_trans)
+            out.append({
+                "page_index": pg["page_index"],
+                "page_name": pg["page_name"],
+                "bound": True,
+                "style_group": resolved.get("rule_key", ""),
+                **resolved,
+            })
+        return out
+
+    groups = settings.load_style_groups()
     for pg in project_pages(project):
-        resolved = settings.resolve_track_binding(
-            pg["page_name"], pg["page_index"], bindings,
-            with_translation=with_trans)
-        out.append({
-            "page_index": pg["page_index"],
-            "page_name": pg["page_name"],
-            **resolved,
-        })
+        pname = pg["page_name"]
+        pidx = pg["page_index"]
+        bound_name = page_bound_style_group(project, pname, pidx)
+        resolved = settings.resolve_style_group(
+            bound_name, pidx, groups, with_translation=with_trans)
+        if resolved is None:
+            out.append({
+                "page_index": pidx,
+                "page_name": pname,
+                "bound": False,
+                "style_group": "",
+                "mode": "dual",
+                "styles": [],
+                "no_trans_styles": [],
+                "trans_styles": [],
+                "countdown": False,
+            })
+        else:
+            out.append({
+                "page_index": pidx,
+                "page_name": pname,
+                "bound": True,
+                **resolved,
+            })
     return out
 
 
@@ -447,12 +529,16 @@ def style_usage_map(project: dict | None,
 def all_translation_styles(project: dict | None = None,
                            bindings: dict | None = None) -> set[str]:
     out = set(TRANSLATION_STYLES)
-    rules = (settings.load_track_bindings({"track_bindings": bindings})
-             if bindings is not None else settings.load_track_bindings())
-    for rule in rules.values():
-        for tst in rule.get("trans_styles") or []:
+    for grp in settings.load_style_groups().values():
+        for tst in grp.get("trans_styles") or []:
             if str(tst or "").strip():
                 out.add(str(tst).strip())
+    if bindings is not None:
+        rules = settings.load_track_bindings({"track_bindings": bindings})
+        for rule in rules.values():
+            for tst in rule.get("trans_styles") or []:
+                if str(tst or "").strip():
+                    out.add(str(tst).strip())
     if project:
         for info in project_track_bindings(project, bindings):
             for tst in info.get("trans_styles") or []:
@@ -462,7 +548,8 @@ def all_translation_styles(project: dict | None = None,
 
 
 def interleave_rows(rows: list[dict], params: dict,
-                    bindings: dict | None = None) -> tuple[list[dict], list[dict]]:
+                    bindings: dict | None = None,
+                    *, page_style_groups: dict | None = None) -> tuple[list[dict], list[dict]]:
     if not rows:
         return [], []
     params = effective_params(params)
@@ -485,9 +572,18 @@ def interleave_rows(rows: list[dict], params: dict,
         bool(trans_cfg.get("enabled", True)) if isinstance(trans_cfg, dict) else True
     )
 
+    style_groups = settings.load_style_groups() if bindings is None else None
     for pidx, pname in order:
-        binding = settings.resolve_track_binding(
-            pname, pidx, bindings, with_translation=with_trans)
+        if bindings is not None:
+            binding = settings.resolve_track_binding(
+                pname, pidx, bindings, with_translation=with_trans)
+        else:
+            gname = str((page_style_groups or {}).get(pname) or "").strip()
+            binding = settings.resolve_style_group(
+                gname, pidx, style_groups, with_translation=with_trans)
+            if binding is None:
+                binding = settings.resolve_style_group(
+                    "主词", 0, style_groups, with_translation=with_trans)
         styles = list(binding.get("styles") or ["K1", "K2"])
         trans_styles = list(binding.get("trans_styles") or [])
         style_to_trans = {
@@ -671,7 +767,8 @@ def translation_source_events(project: dict,
     if not trans_map:
         return []
     rows = karaoke_rows(artifact, trans_map)
-    converted, _intros = interleave_rows(rows, params)
+    converted, _intros = interleave_rows(
+        rows, params, page_style_groups=(project or {}).get("page_style_groups"))
     return _translation_source_from_rows(converted, cfg.get("speed", 3))
 
 
@@ -1655,7 +1752,8 @@ def _merge(project: dict, params: dict, log) -> tuple[assfile.AssFile, dict]:
         project, _artifact(project)))
     if not rows:
         raise TemplateError("④ 时轴里没有可用的歌词行")
-    converted, intros = interleave_rows(rows, params)
+    converted, intros = interleave_rows(
+        rows, params, page_style_groups=(project or {}).get("page_style_groups"))
     used_main_styles = {str(ev.get("style") or "").strip()
                         for ev in converted if str(ev.get("style") or "").strip()}
     dialogues = []

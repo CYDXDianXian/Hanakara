@@ -32,7 +32,7 @@ class SingerManagerDialog(dialogs.MiuixDialog):
     def __init__(self, project: dict | None = None, parent=None):
         super().__init__(
             parent,
-            title="演唱者管理器",
+            title="歌手管理器",
             surface="root",
             resizable=True,
         )
@@ -54,9 +54,9 @@ class SingerManagerDialog(dialogs.MiuixDialog):
     def _build(self) -> None:
         body = QHBoxLayout()
         body.setSpacing(10)
-        left_card = Card("全局演唱者库")
+        left_card = Card("全局歌手库")
         self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText("搜索演唱者 / 别名...")
+        self.search_edit.setPlaceholderText("搜索歌手 / 别名...")
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.textChanged.connect(self._refresh_lists)
         left_card.v.addWidget(self.search_edit)
@@ -75,7 +75,7 @@ class SingerManagerDialog(dialogs.MiuixDialog):
         left_card.v.addWidget(self.btn_to_local)
         body.addWidget(left_card, 3)
 
-        mid_card = Card("演唱者数据")
+        mid_card = Card("歌手数据")
         mid_card.v.addWidget(QLabel("名字"))
         self.name_edit = QLineEdit()
         mid_card.v.addWidget(self.name_edit)
@@ -101,7 +101,7 @@ class SingerManagerDialog(dialogs.MiuixDialog):
         mid_card.v.addStretch(1)
         body.addWidget(mid_card, 4)
 
-        right_card = Card("当前工程演唱者")
+        right_card = Card("当前工程歌手")
         self.right = QListWidget()
         self.right.currentRowChanged.connect(lambda r: self._select("local", r))
         right_card.v.addWidget(self.right, 1)
@@ -276,12 +276,12 @@ class SingerManagerDialog(dialogs.MiuixDialog):
         target.setCurrentRow(max(0, min(row, target.count() - 1)))
 
     def _new_global(self) -> None:
-        base = {"name": "新演唱者", "aliases": [],
+        base = {"name": "新歌手", "aliases": [],
                 "primary": "&H00FFFFFF&", "secondary": "&H000000FF&",
                 "outline": "&H00000000&", "shadow": "&H80000000&"}
         name = base["name"]; n = 2
         while any(x.get("name") == name for x in self.global_records):
-            name = f"新演唱者 {n}"; n += 1
+            name = f"新歌手 {n}"; n += 1
         base["name"] = name
         self.global_records.append(base)
         self._save_global()
@@ -298,7 +298,7 @@ class SingerManagerDialog(dialogs.MiuixDialog):
         if not (0 <= self._index < len(self.global_records)) or self._side != "global":
             return
         if len(self.global_records) <= 1:
-            dialogs.show_warning(self, "演唱者管理器", "至少保留一条全局记录")
+            dialogs.show_warning(self, "歌手管理器", "至少保留一条全局记录")
             return
         self.global_records.pop(self._index)
         self._save_global()
@@ -308,7 +308,7 @@ class SingerManagerDialog(dialogs.MiuixDialog):
     def _import_from_ass(self) -> None:
         choices = ["内置模板 template_k1k2.ass", "选择其他 ASS 模板文件..."]
         picked = dialogs.ask_choice(
-            self, "从 ASS 模板导入演唱者",
+            self, "从 ASS 模板导入歌手",
             "选择要解析 color_table 的模板来源：", choices,
         )
         if not picked:
@@ -329,7 +329,7 @@ class SingerManagerDialog(dialogs.MiuixDialog):
         if stats["total"] == 0:
             dialogs.show_warning(
                 self, "从 ASS 模板导入",
-                "未在所选 ASS 文件中找到 color_table 演唱者配色表。",
+                "未在所选 ASS 文件中找到 color_table 歌手配色表。",
             )
             return
         self.global_records = merged
@@ -348,7 +348,7 @@ class SingerManagerDialog(dialogs.MiuixDialog):
         rec = self._record()
         if rec is None:
             return
-        name = rec.get("name") or "演唱者"
+        name = rec.get("name") or "歌手"
         n = 2
         while any(x.get("name") == name for x in self.local_records):
             name = f"{rec.get('name')} {n}"; n += 1

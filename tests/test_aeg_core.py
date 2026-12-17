@@ -231,7 +231,8 @@ class TrackBindingAndTemplateTests(unittest.TestCase):
                 ]
                 merged, page_intros = template.interleave_rows(
                     rows, {"advance": 1000, "extend": 800, "sep": 4000,
-                           "countdown": True, "countdown_text": "●●●"})
+                           "countdown": True, "countdown_text": "●●●"},
+                    bindings=settings.DEFAULT_TRACK_BINDINGS)
                 main_ev = [e for e in merged if e["page_index"] == 0]
                 harm_ev = [e for e in merged if e["page_index"] == 1]
                 self.assertEqual([e["style"] for e in main_ev], ["K1", "K2"])
@@ -240,6 +241,18 @@ class TrackBindingAndTemplateTests(unittest.TestCase):
                 self.assertEqual([e["trans_style"] for e in harm_ev], ["K3翻译", "K4翻译"])
                 # 默认只有主词生成 Intro 倒计时，和声不重复生成
                 self.assertEqual(len(page_intros), 1)
+
+                # 解耦样式组与工程级未绑定非空页检查
+                proj = {
+                    "lyrics": {"pages": [
+                        {"name": "主词", "original": "m1"},
+                        {"name": "和声", "original": "h1"},
+                        {"name": "空页", "original": "   "},
+                    ]},
+                }
+                self.assertEqual(template.unbound_nonempty_pages(proj), ["和声"])
+                proj["page_style_groups"] = {"和声": "主词"}
+                self.assertEqual(template.unbound_nonempty_pages(proj), [])
 
     def test_ensure_template_style_hooks_registers_custom_styles(self) -> None:
         doc = assfile.load(template.builtin_template())
@@ -634,6 +647,40 @@ class SingerAssImportTests(unittest.TestCase):
                     mock.patch.object(singers, "_KNOWN_ALIASES_CACHE", None):
                 self.assertEqual(singers._known_singer_aliases(), {})
 
+    def test_manual_import_json_and_lines_and_merge(self) -> None:
+        self.assertIn('"primary"', singers.AI_IMPORT_PROMPT)
+        # JSON + Markdown 代码块 + #RRGGBB 转 ASS
+        fenced = '```json\n[{"name": "白上フブキ", "aliases": ["白上吹雪", "Fubuki"], "primary": "#4EA8DE"}]\n```'
+        recs, warns = singers.parse_manual_import(fenced)
+        self.assertEqual(warns, [])
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0]["name"], "白上フブキ")
+        self.assertEqual(recs[0]["primary"], "&H00DEA84E&")
+
+        # 逐行格式
+        lines_txt = "猫又おかゆ | 猫又小粥, Okayu | #B48EAD\n戌神ころね | #EBCB8B"
+        recs2, warns2 = singers.parse_manual_import(lines_txt)
+        self.assertEqual(warns2, [])
+        self.assertEqual(len(recs2), 2)
+        self.assertEqual(recs2[0]["aliases"], ["猫又小粥", "Okayu"])
+        self.assertEqual(recs2[1]["primary"], "&H008BCBEB&")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / "singers.json"
+            with mock.patch.object(singers, "SINGERS_PATH", sp):
+                added, updated = singers.merge_records(recs + recs2, mode="merge")
+                self.assertEqual(added, 3)
+                self.assertEqual(updated, 0)
+                added2, updated2 = singers.merge_records(
+                    [{"name": "白上フブキ", "aliases": ["狐狸"], "primary": "#112233"}],
+                    mode="merge",
+                )
+                self.assertEqual((added2, updated2), (0, 1))
+                loaded = singers.load()
+                fubuki = next(r for r in loaded if r["name"] == "白上フブキ")
+                self.assertEqual(fubuki["primary"], "&H00332211&")
+                self.assertIn("狐狸", fubuki["aliases"])
+
 
 class SettingsGeneralAndRenderTests(unittest.TestCase):
     def test_timing_prefs_defaults_save_and_clamp(self) -> None:
@@ -858,7 +905,7 @@ class LyricSearchCoreTests(unittest.TestCase):
             cfg = Path(tmp) / "settings.json"
             with mock.patch.object(settings, "SETTINGS_PATH", cfg):
                 defs = settings.load_lyric_search()
-                self.assertEqual(defs["engine"], "auto")
+                self.assertEqual(defs["engine"], "builtin")
                 self.assertEqual(defs["sources"], ["qm", "ne", "kg", "lrclib"])
                 self.assertEqual(defs["limit"], 10)
 
@@ -1153,8 +1200,20 @@ class ReadingDeconjugationAndShiftHistoryTests(unittest.TestCase):
         self.assertTrue(any('remember("furigana_offset", 8)' in txt for txt in offset_comments))
         self.assertEqual(settings.load_template_defaults({"template_defaults": {"furigana_offset": -99}})["furigana_offset"], -30)
         self.assertEqual(settings.load_template_defaults({"template_defaults": {"furigana_offset": 99}})["furigana_offset"], 40)
-        self.assertTrue(settings.load_render_defaults({})["keep_audio"])
-        self.assertFalse(settings.load_render_defaults({"render_defaults": {"keep_audio": False}})["keep_audio"])
+        rdef = settings.load_render_defaults({})
+        self.assertFalse(rdef["keep_audio"])
+        self.assertTrue(rdef["export_cover"])
+        self.assertEqual(rdef["codec"], "av1")
+        self.assertEqual(rdef["rate_mode"], "cbr")
+        self.assertEqual(rdef["bitrate"], 5500)
+        self.assertTrue(settings.load_render_defaults({"render_defaults": {"keep_audio": True}})["keep_audio"])
+        # 扩展音频编码参数验证
+        from core import render as render_core
+        self.assertEqual(render_core._audio_encode_args({"codec": "wav", "depth": 32, "rate": 192000})[1], "pcm_f32le")
+        self.assertEqual(render_core._audio_encode_args({"codec": "flac", "depth": 24, "rate": 96000})[1], "flac")
+        self.assertEqual(render_core._audio_encode_args({"codec": "alac", "depth": 24, "rate": 88200})[1], "alac")
+        self.assertEqual(render_core._audio_encode_args({"codec": "opus", "bitrate": 256, "rate": 96000})[1], "opus")
+        self.assertEqual(render_core._audio_encode_args({"codec": "mp3", "bitrate": 512, "rate": 96000})[1], "mp3")
 
         # 只有 1 位演唱者时不生成演唱者显示卡
         player_extras = {

@@ -25,7 +25,7 @@ from .widgets import Card, EditorFrame, Segmented, button
 JMDICT_URL = "https://www.edrdg.org/pub/Nihongo/JMdict_e.gz"
 TS_RE = re.compile(r"^\[\d{1,3}:\d{2}(?:[.:]\d{2,3})?\]")
 # 预渲染整段对齐方式：设置值 → 界面文字
-PREVIEW_ALIGNS = (("left", "靠左"), ("center", "居中"), ("right", "靠右"))
+PREVIEW_ALIGNS = (("left", "居左"), ("center", "居中"), ("right", "居右"))
 
 
 class DictDownloadJob(QThread):
@@ -652,15 +652,15 @@ class ReadingPage(QWidget):
 
     def _build_result_card(self) -> Card:
         card = Card("注音结果")
-        self.view_seg = Segmented(["详细", "友好", "预渲染"], "详细")
-        self.view_seg.changed.connect(self._on_view_mode_changed)
-        card.head.addWidget(self.view_seg)
         self.align_seg = Segmented(
             [label for _, label in PREVIEW_ALIGNS],
             dict(PREVIEW_ALIGNS)[self._preview_align])
         self.align_seg.changed.connect(self._on_preview_align_changed)
         self.align_seg.hide()
         card.head.addWidget(self.align_seg)
+        self.view_seg = Segmented(["详细", "友好", "预渲染"], "详细")
+        self.view_seg.changed.connect(self._on_view_mode_changed)
+        card.head.addWidget(self.view_seg)
         self.result_frame = EditorFrame("注音结果会出现在这里。")
         self.result_frame.setMinimumHeight(240)
         self.result_view = self.result_frame.editor

@@ -19,16 +19,16 @@ _GPU_DEV_RE = re.compile(r"^(nvidia|amd|intel):(\d+)$")
 DEFAULT_EXPORT_TAGS = ["卡拉OK", "中字", "Live", "Hi-Res", "双版"]
 DEFAULT_ACTIVE_EXPORT_TAGS = ["卡拉OK", "中字"]
 DEFAULT_RENDER_PARAMS = {
-    "encoder": "nvenc",      # nvenc / cpu
-    "codec": "hevc",         # hevc / h264 / av1
+    "encoder": "nvenc",      # nvenc / amf / cpu
+    "codec": "av1",          # av1 / hevc / h264
     "depth": 8,              # 8 / 10
     "preset": "quality",     # quality / default / performance
-    "rate_mode": "vbr",      # vbr / cbr
-    "bitrate": 800,          # kbps
+    "rate_mode": "cbr",      # vbr / cbr
+    "bitrate": 5500,         # kbps
     "vbr_quality": 0,        # 0 = auto; 1-51 CRF/CQ
     "decode": "hw",          # hw / sw
-    "export_cover": False,
-    "keep_audio": True,
+    "export_cover": True,
+    "keep_audio": False,
 }
 
 SETTINGS_PATH = storage.DATA / "settings.json"
@@ -49,8 +49,8 @@ _TIMING_BOOL_KEYS = ("loop", "auto_commit", "auto_next", "auto_scroll",
 _TIMING_INT_KEYS = ("hzoom", "vzoom", "volume")
 
 DEFAULT_LYRIC_SEARCH = {
-    "engine": "auto",               # auto / lddc / builtin
-    "lddc_dir": "",                 # 可选：本地 chenmozhijin/LDDC 仓库目录
+    "engine": "builtin",            # builtin (内置多源)
+    "lddc_dir": "",                 # 保留兼容字段
     "sources": ["qm", "ne", "kg", "lrclib"],
     "default_source": "all",        # all / qm / ne / kg / lrclib
     "prefer_verbatim": True,
@@ -61,6 +61,16 @@ DEFAULT_LYRIC_SEARCH = {
     "limit": 10,
 }
 _LYRIC_SOURCE_IDS = ("qm", "ne", "kg", "lrclib")
+
+DEFAULT_STYLE_GROUPS = {
+    "主词": {
+        "mode": "dual",
+        "styles": ["K1", "K2"],
+        "no_trans_styles": [],
+        "trans_styles": ["K1翻译", "K2翻译"],
+        "countdown": True,
+    },
+}
 
 DEFAULT_TRACK_BINDINGS = {
     "主词": {
@@ -123,6 +133,7 @@ _DEFAULTS = {
     "export_tags": list(DEFAULT_EXPORT_TAGS),
     "default_export_tags": list(DEFAULT_ACTIVE_EXPORT_TAGS),
     "track_bindings": copy.deepcopy(DEFAULT_TRACK_BINDINGS),
+    "style_groups": copy.deepcopy(DEFAULT_STYLE_GROUPS),
     "template_defaults": copy.deepcopy(DEFAULT_TEMPLATE_PARAMS),
     "timing_prefs": copy.deepcopy(DEFAULT_TIMING_PREFS),
     "lyric_search": copy.deepcopy(DEFAULT_LYRIC_SEARCH),
@@ -232,6 +243,72 @@ def resolve_track_binding(page_name: str, page_index: int = 0,
     fb = DEFAULT_TRACK_BINDINGS.get(rule_key, DEFAULT_TRACK_BINDINGS["__default__"])
     resolved = normalize_track_binding(rules.get(rule_key), fb)
     resolved["rule_key"] = rule_key
+    if not with_translation and resolved.get("no_trans_styles"):
+        resolved["styles"] = list(resolved["no_trans_styles"])
+        resolved["trans_styles"] = []
+    return resolved
+
+
+def normalize_style_group(raw: dict | None,
+                          fallback: dict | None = None) -> dict:
+    return normalize_track_binding(raw, fallback or DEFAULT_STYLE_GROUPS["主词"])
+
+
+def load_style_groups(data: dict | None = None) -> dict[str, dict]:
+    src = data if isinstance(data, dict) else load()
+    raw_groups = src.get("style_groups")
+    out: dict[str, dict] = {}
+    if isinstance(raw_groups, dict) and raw_groups:
+        for key, val in raw_groups.items():
+            clean_key = str(key or "").strip()
+            if not clean_key or not isinstance(val, dict):
+                continue
+            fb = DEFAULT_STYLE_GROUPS.get(clean_key, DEFAULT_STYLE_GROUPS["主词"])
+            out[clean_key] = normalize_style_group(val, fb)
+    else:
+        raw_bindings = src.get("track_bindings")
+        if isinstance(raw_bindings, dict) and raw_bindings:
+            main_rule = raw_bindings.get("主词")
+            out["主词"] = normalize_style_group(
+                main_rule if isinstance(main_rule, dict) else None,
+                DEFAULT_STYLE_GROUPS["主词"],
+            )
+            seen_styles: set[tuple[str, ...]] = {tuple(out["主词"].get("styles") or [])}
+            for key, val in raw_bindings.items():
+                clean_key = str(key or "").strip()
+                if not clean_key or clean_key in ("主词", "和声", "对唱", "__default__"):
+                    continue
+                if not isinstance(val, dict):
+                    continue
+                norm = normalize_style_group(val, DEFAULT_STYLE_GROUPS["主词"])
+                sig = tuple(norm.get("styles") or [])
+                if sig in seen_styles:
+                    continue
+                seen_styles.add(sig)
+                out[clean_key] = norm
+
+    if "主词" not in out:
+        out["主词"] = copy.deepcopy(DEFAULT_STYLE_GROUPS["主词"])
+    return out
+
+
+def resolve_style_group(group_name: str = "", page_index: int = 0,
+                        style_groups: dict | None = None,
+                        *, with_translation: bool = True) -> dict | None:
+    groups = (load_style_groups({"style_groups": style_groups})
+              if style_groups is not None else load_style_groups())
+    gname = str(group_name or "").strip()
+    if not gname:
+        if int(page_index) != 0:
+            return None
+        gname = "主词"
+    if gname not in groups:
+        if int(page_index) != 0:
+            return None
+        gname = "主词"
+    fb = DEFAULT_STYLE_GROUPS.get(gname, DEFAULT_STYLE_GROUPS["主词"])
+    resolved = normalize_style_group(groups.get(gname), fb)
+    resolved["style_group"] = gname
     if not with_translation and resolved.get("no_trans_styles"):
         resolved["styles"] = list(resolved["no_trans_styles"])
         resolved["trans_styles"] = []
@@ -523,7 +600,7 @@ def load_render_defaults(data: dict | None = None) -> dict:
     enc = str(raw.get("encoder") or out["encoder"]).strip().lower()
     out["encoder"] = enc if enc in ("nvenc", "amf", "cpu") else "nvenc"
     codec = str(raw.get("codec") or out["codec"]).strip().lower()
-    out["codec"] = codec if codec in ("hevc", "h264", "av1") else "hevc"
+    out["codec"] = codec if codec in ("av1", "hevc", "h264") else "av1"
     try:
         depth = int(raw.get("depth", out["depth"]))
     except (TypeError, ValueError):
@@ -699,6 +776,7 @@ def _normalize_payload(data: dict) -> dict:
     data["export_tags"] = load_export_tags(data)
     data["default_export_tags"] = load_default_export_tags(data)
     data["track_bindings"] = load_track_bindings(data)
+    data["style_groups"] = load_style_groups(data)
     data["template_defaults"] = load_template_defaults(data)
     data["timing_prefs"] = load_timing_prefs(data)
     data["lyric_search"] = load_lyric_search(data)

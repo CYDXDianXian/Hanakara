@@ -356,7 +356,7 @@ class ColorPickerDialog(dialogs.MiuixDialog):
             btn.setCursor(Qt.PointingHandCursor)
             btn.setStyleSheet(
                 f"QPushButton {{ background:{hex_color}; border:1px solid #C9CED8;"
-                " border-radius:2px; padding:0; min-height:0; }}")
+                " border-radius:2px; padding:0; min-height:0; }")
             btn.clicked.connect(lambda _=False, c=hex_color: self._set_color(QColor(c)))
             self.palette_layout.addWidget(btn, i // 10, i % 10)
         right.addWidget(pal_box)

@@ -391,6 +391,15 @@ class AutoAlignPage(QWidget):
         head.addStretch(1)
         self.chip_issue_count = Chip("问题 0")
         head.addWidget(self.chip_issue_count)
+        self.issue_align_seg = Segmented(["居左", "居中", "居右"], "居中")
+        self.issue_align_seg.setFixedHeight(28)
+        self.issue_align_seg.changed.connect(
+            lambda lbl: self.issue_view.set_alignment(
+                {"居左": "left", "居中": "center", "居右": "right"}.get(lbl, "center")
+            )
+        )
+        self.issue_align_seg.hide()
+        head.addWidget(self.issue_align_seg)
         log_seg = Segmented(["日志", "查看问题音节"], "日志")
         log_seg.setFixedHeight(28)
         self.log_seg = log_seg
@@ -1074,14 +1083,17 @@ class AutoAlignPage(QWidget):
 
     def _show_log_view(self) -> None:
         self.log_seg.set_current("日志")
+        self.issue_align_seg.hide()
         self.log_stack.setCurrentIndex(0)
 
     def _show_issue_view(self) -> None:
         if not self.btn_issue_mode.isEnabled():
             self.log_seg.set_current("日志")
+            self.issue_align_seg.hide()
             self.log_stack.setCurrentIndex(0)
             return
         self.log_seg.set_current("查看问题音节")
+        self.issue_align_seg.show()
         self.log_stack.setCurrentIndex(1)
 
     def _on_issue_activated(self, row: int, unit: int) -> None:

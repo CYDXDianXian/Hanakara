@@ -28,10 +28,10 @@ from . import assfile, audio, projects, separate, settings, storage
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 DEFAULTS = {
-    "encoder": "nvenc",       # nvenc / cpu
-    "codec": "hevc",          # hevc / h264 / av1
-    "rate_mode": "vbr",       # vbr / cbr
-    "bitrate": 800,           # kbps
+    "encoder": "nvenc",       # nvenc / amf / cpu
+    "codec": "av1",           # av1 / hevc / h264
+    "rate_mode": "cbr",       # vbr / cbr
+    "bitrate": 5500,          # kbps
     "vbr_quality": 0,         # 0 = auto；VBR/CRF 质量 0-51
     "preset": "quality",      # performance / default / quality
     "depth": 8,               # 8 / 10
@@ -44,13 +44,13 @@ DEFAULTS = {
     # 音频轨：两条都可保留，也可自定义参数
     "orig_enabled": True,
     "inst_enabled": True,
-    "orig_keep": True,
-    "inst_keep": True,
+    "orig_keep": False,
+    "inst_keep": False,
     "orig_format": "copy",    # copy / custom
-    "orig_codec": "wav",      # wav / aac，自定义时
-    "orig_depth": 24,         # 16 / 24，WAV 时
-    "orig_rate": 48000,       # 44100 / 48000，自定义时
-    "orig_bitrate": 320,      # kbps，AAC 时
+    "orig_codec": "wav",      # wav / flac / alac / aac / opus / mp3
+    "orig_depth": 24,         # 16 / 24 / 32
+    "orig_rate": 48000,       # 44100 / 48000 / 88200 / 96000 / 192000
+    "orig_bitrate": 320,      # kbps，有损编码时
     "orig_import": "",        # 导入文件路径，format=import 时
     "inst_format": "copy",
     "inst_codec": "wav",
@@ -59,13 +59,17 @@ DEFAULTS = {
     "inst_bitrate": 320,
     "inst_import": "",
     # 输出
-    "export_cover": False,
+    "export_cover": True,
     "name": "",
 }
 
-CODEC_NAMES = {"hevc": "HEVC", "h264": "H.264", "av1": "AV1"}
+CODEC_ORDER = ("av1", "hevc", "h264")
+CODEC_NAMES = {"av1": "AV1", "hevc": "HEVC", "h264": "H.264"}
 ENCODER_NAMES = {"nvenc": "NVENC", "amf": "AMD AMF", "cpu": "CPU"}
 AUDIO_KINDS = {"orig": ("原唱", "on vocal"), "inst": ("伴奏", "off vocal")}
+AUDIO_CODECS = ("wav", "flac", "alac", "aac", "opus", "mp3")
+AUDIO_RATES = (44100, 48000, 88200, 96000, 192000)
+AUDIO_DEPTHS = (16, 24, 32)
 _TMP_VIDEO = "render_tmp_video.mkv"
 _FRAMES_RE = re.compile(r"(\d+)\s+frames")
 _OUT_TIME_US_RE = re.compile(r"^out_time_us=(\d+)$")
@@ -73,6 +77,7 @@ _FRAME_EQ_RE = re.compile(r"^frame=(\d+)$")
 _CHANNELS = 2
 _CPU_ENCODERS_CACHE: dict[str, dict[str, str]] = {}
 _AMF_PROBE_CACHE: dict[str, tuple[dict[str, str], bool]] = {}
+_NVENC_PROBE_CACHE: dict[str, dict[str, bool]] = {}
 
 
 class RenderError(RuntimeError):
@@ -169,12 +174,72 @@ def _detect_amf_encoders(ffmpeg: str) -> tuple[dict[str, str], bool]:
     return dict(found), hevc_10bit
 
 
+def _detect_nvenc_codecs(nvenc: str) -> dict[str, bool]:
+    """探测本机 NVIDIA 显卡与 NVEncC 支持的视频编码格式。"""
+    if not nvenc or not Path(nvenc).is_file():
+        return {c: False for c in CODEC_ORDER}
+    hit = _NVENC_PROBE_CACHE.get(nvenc)
+    if hit is not None:
+        return dict(hit)
+    fallback = {"av1": False, "hevc": True, "h264": True}
+    try:
+        proc = subprocess.run(
+            [nvenc, "--check-features"],
+            capture_output=True, timeout=10, creationflags=CREATE_NO_WINDOW,
+        )
+        text = ((proc.stdout or b"") + (proc.stderr or b"")).decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return fallback
+    if proc.returncode != 0 or not text.strip():
+        return fallback
+    found = {
+        "av1": bool(re.search(r"Codec:\s*AV1\b", text, re.IGNORECASE)),
+        "hevc": bool(re.search(r"Codec:\s*H\.265/HEVC\b", text, re.IGNORECASE)),
+        "h264": bool(re.search(r"Codec:\s*H\.264/AVC\b", text, re.IGNORECASE)),
+    }
+    if not any(found.values()):
+        return fallback
+    _NVENC_PROBE_CACHE[nvenc] = dict(found)
+    return dict(found)
+
+
+def supported_codecs_for_encoder(encoder: str, info: dict | None = None) -> dict[str, bool]:
+    """返回指定编码器对 (av1, hevc, h264) 的支持情况。"""
+    tinfo = info or toolchain_info()
+    enc = str(encoder or "nvenc").strip().lower()
+    if enc == "amf":
+        amf_encs = tinfo.get("amf_encoders") or {}
+        return {c: (c in amf_encs) for c in CODEC_ORDER}
+    if enc == "cpu":
+        cpu_encs = tinfo.get("cpu_encoders") or {}
+        return {c: (c in cpu_encs) for c in CODEC_ORDER}
+    if not tinfo.get("nvenc_ok"):
+        return {c: False for c in CODEC_ORDER}
+    nv_codecs = tinfo.get("nvenc_codecs")
+    if isinstance(nv_codecs, dict):
+        return {c: bool(nv_codecs.get(c)) for c in CODEC_ORDER}
+    return _detect_nvenc_codecs(str(tinfo.get("nvenc") or ""))
+
+
+def preferred_codec_for_encoder(encoder: str, current: str = "av1",
+                                info: dict | None = None) -> str:
+    sup = supported_codecs_for_encoder(encoder, info=info)
+    cur = str(current or "av1").strip().lower()
+    if cur in sup and sup[cur]:
+        return cur
+    for c in CODEC_ORDER:
+        if sup.get(c):
+            return c
+    return "h264"
+
+
 def toolchain_info() -> dict:
     root = storage.program_dir()
     nvenc = root / "tools" / "NVEncC" / "NVEncC64.exe"
     ffmpeg = shutil.which("ffmpeg")
     nvenc_exists = nvenc.is_file()
     amf_encs, amf_10bit = _detect_amf_encoders(ffmpeg) if ffmpeg else ({}, False)
+    nvenc_codecs = _detect_nvenc_codecs(str(nvenc)) if nvenc_exists else {c: False for c in CODEC_ORDER}
     info = {
         "ok": False,
         "reason": "",
@@ -183,6 +248,7 @@ def toolchain_info() -> dict:
         "version": "",
         "ffmpeg_ok": bool(ffmpeg),
         "nvenc_ok": bool(nvenc_exists and ffmpeg),
+        "nvenc_codecs": nvenc_codecs,
         "amf_ok": bool(amf_encs),
         "amf_encoders": amf_encs,
         "amf_10bit_ok": amf_10bit,
@@ -333,7 +399,11 @@ def planned_outputs(project: dict, params: dict | None = None) -> list[dict]:
 def audio_suffix(item: dict, source_codec: str = "") -> str:
     """单独音轨文件的扩展名，复制时尽量保持源容器。"""
     if item.get("format") == "custom":
-        return ".wav" if item.get("codec") == "wav" else ".aac"
+        c = str(item.get("codec") or "wav").lower()
+        return {
+            "wav": ".wav", "flac": ".flac", "alac": ".m4a",
+            "aac": ".aac", "opus": ".opus", "mp3": ".mp3",
+        }.get(c, ".wav")
     if item.get("format") == "import":
         codec = (source_codec or "").lower()
         if codec.startswith("pcm"):
@@ -342,6 +412,10 @@ def audio_suffix(item: dict, source_codec: str = "") -> str:
             return ".flac"
         if codec == "aac":
             return ".aac"
+        if codec == "opus":
+            return ".opus"
+        if codec == "mp3":
+            return ".mp3"
         return ".mka"
     if item["kind"] == "inst":
         return ".flac"
@@ -353,19 +427,47 @@ def audio_path_for(item: dict, source_codec: str = "") -> Path:
     return Path(item["path"]).with_suffix(audio_suffix(item, source_codec))
 
 
+def _audio_encode_args(item: dict) -> tuple[list[str], str]:
+    """返回自定义音轨的 (ffmpeg 参数列表, 编码标识)。"""
+    codec = str(item.get("codec") or "wav").lower()
+    rate = int(item.get("rate") or 48000)
+    depth = int(item.get("depth") or 24)
+    bitrate = int(item.get("bitrate") or 320)
+    if codec == "flac":
+        if depth >= 24:
+            return ["-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24",
+                    "-ar", str(rate), "-ac", str(_CHANNELS)], "flac"
+        return ["-c:a", "flac", "-sample_fmt", "s16", "-bits_per_raw_sample", "16",
+                "-ar", str(rate), "-ac", str(_CHANNELS)], "flac"
+    if codec == "alac":
+        fmt = "s32p" if depth >= 24 else "s16p"
+        return ["-c:a", "alac", "-sample_fmt", fmt,
+                "-ar", str(rate), "-ac", str(_CHANNELS)], "alac"
+    if codec == "aac":
+        return ["-c:a", "aac", "-b:a", f"{bitrate}k",
+                "-ar", str(min(96000, rate)), "-ac", str(_CHANNELS)], "aac"
+    if codec == "opus":
+        return ["-c:a", "libopus", "-b:a", f"{bitrate}k",
+                "-ar", "48000", "-ac", str(_CHANNELS)], "opus"
+    if codec == "mp3":
+        return ["-c:a", "libmp3lame", "-b:a", f"{min(320, bitrate)}k",
+                "-ar", str(min(48000, rate)), "-ac", str(_CHANNELS)], "mp3"
+    if depth >= 32:
+        pcm = "pcm_f32le"
+    elif depth >= 24:
+        pcm = "pcm_s24le"
+    else:
+        pcm = "pcm_s16le"
+    return ["-c:a", pcm, "-ar", str(rate), "-ac", str(_CHANNELS)], pcm
+
+
 def _extract_audio(src: Path, out: Path, item: dict, log) -> int:
     ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
     cmd = [ffmpeg, "-v", "error", "-y", "-i", str(src),
            "-map", "0:a:0", "-vn"]
     if item.get("format") == "custom":
-        rate = int(item.get("rate") or 48000)
-        if item.get("codec") == "aac":
-            cmd += ["-c:a", "aac", "-b:a", f"{int(item.get('bitrate') or 320)}k",
-                    "-ar", str(rate), "-ac", str(_CHANNELS)]
-        else:
-            depth = int(item.get("depth") or 24)
-            cmd += ["-c:a", ("pcm_s24le" if depth >= 24 else "pcm_s16le"),
-                    "-ar", str(rate), "-ac", str(_CHANNELS)]
+        a_args, _ = _audio_encode_args(item)
+        cmd += a_args
     else:
         cmd += ["-c:a", "copy"]
     cmd.append(str(out))
@@ -409,23 +511,28 @@ def _plan(params: dict) -> dict:
         return "custom" if raw in ("wav", "custom") else "copy"
 
     def audio_codec(key: str) -> str:
-        return "aac" if str(p.get(key) or "wav").lower() == "aac" else "wav"
+        c = str(p.get(key) or "wav").lower()
+        return c if c in AUDIO_CODECS else "wav"
 
     def audio_bitrate(key: str) -> int:
         try:
-            return max(32, min(512, int(p.get(key) or 320)))
+            return max(64, min(512, int(p.get(key) or 320)))
         except (TypeError, ValueError):
             return 320
 
     def audio_depth(key: str) -> int:
         try:
-            return 24 if int(p.get(key) or 24) >= 24 else 16
+            d = int(p.get(key) or 24)
+            if d >= 32:
+                return 32
+            return 24 if d >= 24 else 16
         except (TypeError, ValueError):
             return 24
 
     def audio_rate(key: str) -> int:
         try:
-            return 44100 if int(p.get(key) or 48000) == 44100 else 48000
+            r = int(p.get(key) or 48000)
+            return r if r in AUDIO_RATES else 48000
         except (TypeError, ValueError):
             return 48000
 
@@ -907,15 +1014,8 @@ def _mux(tmp_video: Path, audio_in: Path, out: Path, label: str,
     cmd = [ffmpeg, "-v", "error", "-y", "-i", str(tmp_video), "-i", str(audio_in),
            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy"]
     if fmt == "custom":
-        rate = int(item.get("rate") or 48000)
-        if item.get("codec") == "aac":
-            bitrate = int(item.get("bitrate") or 320)
-            cmd += ["-c:a", "aac", "-b:a", f"{bitrate}k",
-                    "-ar", str(rate), "-ac", str(_CHANNELS)]
-        else:
-            depth = int(item.get("depth") or 24)
-            codec = "pcm_s24le" if depth >= 24 else "pcm_s16le"
-            cmd += ["-c:a", codec, "-ar", str(rate), "-ac", str(_CHANNELS)]
+        a_args, _ = _audio_encode_args(item)
+        cmd += a_args
     else:
         cmd += ["-c:a", "copy"]
     cmd += ["-map_metadata", "-1", "-metadata:s:a:0", f"title={label}",
@@ -994,9 +1094,16 @@ def _audio_line(project: dict, info: dict, item: dict, plan: dict,
         return f"{(codec or 'AUDIO').upper()}・{rate} Hz・{kbps} kbps"
     if item["format"] == "custom":
         rate = int(plan[f"{kind}_rate"])
-        if plan[f"{kind}_codec"] == "aac":
-            return f"AAC・{rate} Hz・{plan[f'{kind}_bitrate']} kbps"
+        c = plan[f"{kind}_codec"]
+        if c in ("aac", "opus", "mp3"):
+            br = min(320, int(plan[f"{kind}_bitrate"])) if c == "mp3" else int(plan[f"{kind}_bitrate"])
+            eff_rate = 48000 if c == "opus" else (min(48000, rate) if c == "mp3" else min(96000, rate))
+            return f"{c.upper()}・{eff_rate} Hz・{br} kbps"
         depth = int(plan[f"{kind}_depth"])
+        if c in ("flac", "alac"):
+            depth = min(24, depth)
+            kbps = int(rate * depth * _CHANNELS * 0.55 // 1000)
+            return f"{c.upper()}・{depth} bits・{rate} Hz・~{kbps} kbps"
         kbps = rate * depth * _CHANNELS // 1000
         return f"WAV・{depth} bits・{rate} Hz・{kbps} kbps"
     if kind == "orig":
@@ -1044,13 +1151,17 @@ def preview(project: dict, params: dict | None = None) -> dict:
             audio_mb = int(a.get("size") or 0) / 1048576
             codec = str(a.get("codec") or "")
         elif item["format"] == "custom":
-            if item["codec"] == "aac":
-                audio_mb = item["bitrate"] * duration / 8 / 1024
+            c = item["codec"]
+            if c in ("aac", "opus", "mp3"):
+                br = min(320, item["bitrate"]) if c == "mp3" else item["bitrate"]
+                audio_mb = br * duration / 8 / 1024
+            elif c in ("flac", "alac"):
+                audio_mb = (item["rate"] * min(24, item["depth"]) * _CHANNELS / 8
+                            * 0.55 * duration / 1048576)
             else:
                 audio_mb = (item["rate"] * item["depth"] * _CHANNELS / 8
                             * duration / 1048576)
-            codec = "pcm_s24le" if item["codec"] == "wav" and item["depth"] >= 24 else (
-                "pcm_s16le" if item["codec"] == "wav" else "aac")
+            _, codec = _audio_encode_args(item)
         elif item["kind"] == "inst":
             meta = separate.load_meta(project) or {}
             audio_mb = int(meta.get("instrumental_size") or 0) / 1048576

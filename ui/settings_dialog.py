@@ -2,27 +2,95 @@
 from __future__ import annotations
 
 import copy
+import json
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QStandardItemModel
 from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-    QLineEdit, QListWidget, QListWidgetItem, QPushButton, QScrollArea,
-    QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QLayout, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,
+    QScrollArea, QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
-from core import assfile, colors, lyric_search, settings, styles as style_lib
+from core import assfile, colors, lyric_search, render as render_core, settings, singers, styles as style_lib
 from . import dialogs
+from .color_picker import ColorPickerDialog
 from .miuix import MiuixCheckBox, MiuixComboBox, MiuixSpinBox
 from .theme import C
 from .widgets import Card, Segmented, button
 
-_BUILTIN_ORDER = ("主词", "和声", "对唱")
-_DEFAULT_LABEL = "其它自定义页，默认"
 _NONE_TRANS = "无"
 _MODE_BADGE_SINGLE = "单行"
 _MODE_BADGE_DUAL = "双行交错"
+
+
+class _FlowLayout(QLayout):
+    """自动换行的流式布局，用于左右自适应宽度的胶囊标签。"""
+
+    def __init__(self, parent=None, margin: int = 0, hspacing: int = 8, vspacing: int = 8):
+        super().__init__(parent)
+        self._items: list = []
+        self._hspace = hspacing
+        self._vspace = vspacing
+        self.setContentsMargins(margin, margin, margin, margin)
+
+    def addItem(self, item):  # noqa: N802
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):  # noqa: N802
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index: int):  # noqa: N802
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self):  # noqa: N802
+        return Qt.Orientations(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect):  # noqa: N802
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:  # noqa: N802
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        m = self.contentsMargins()
+        return size + QSize(m.left() + m.right(), m.top() + m.bottom())
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        m = self.contentsMargins()
+        eff = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        x = eff.x()
+        y = eff.y()
+        line_h = 0
+        for item in self._items:
+            sz = item.sizeHint()
+            nxt_x = x + sz.width() + self._hspace
+            if nxt_x - self._hspace > eff.right() and line_h > 0:
+                x = eff.x()
+                y += line_h + self._vspace
+                nxt_x = x + sz.width() + self._hspace
+                line_h = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), sz))
+            x = nxt_x
+            line_h = max(line_h, sz.height())
+        return y + line_h - rect.y() + m.bottom()
 
 
 def _collect_style_names(extra: list[str] | None = None) -> list[str]:
@@ -122,6 +190,120 @@ class _NavItem(QFrame):
         super().mouseReleaseEvent(event)
 
 
+def _singer_swatch_icon(ass_color: str) -> QIcon:
+    pm = QPixmap(14, 14)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setBrush(colors.ass_to_qcolor(ass_color))
+    p.setPen(QColor("#8A909C"))
+    p.drawEllipse(1, 1, 11, 11)
+    p.end()
+    return QIcon(pm)
+
+
+class _ManualSingerImportDialog(dialogs.MiuixDialog):
+    """手动批量导入歌手数据弹窗：支持复制 AI 整理提示词与 JSON/逐行双格式解析。"""
+
+    def __init__(self, parent=None):
+        super().__init__(
+            parent,
+            title="手动导入歌手数据",
+            surface="root",
+            resizable=True,
+        )
+        self.resize(680, 520)
+        self.stats: tuple[int, int] = (0, 0)
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        tip_row = QHBoxLayout()
+        tip_row.setSpacing(8)
+        desc = QLabel("粘贴 JSON 数组（与 singers.json 格式一致）或逐行文本，点击「复制 AI 整理提示词」可让任意 AI 自动整理。")
+        desc.setWordWrap(True)
+        desc.setStyleSheet("color:#5F6673; font-size:12px;")
+        tip_row.addWidget(desc, 1)
+        self.btn_copy_prompt = button("复制 AI 整理提示词", "Secondary")
+        self.btn_copy_prompt.clicked.connect(self._copy_prompt)
+        tip_row.addWidget(self.btn_copy_prompt)
+        self.body.addLayout(tip_row)
+
+        self.edit_input = QPlainTextEdit()
+        self.edit_input.setPlaceholderText(
+            '支持两种格式：\n'
+            '1) JSON 数组（推荐，可直接粘贴 AI 输出）：\n'
+            '[\n  {"name": "星街すいせい", "aliases": ["星街彗星", "Suisei"], "primary": "#7BACCE"}\n]\n\n'
+            '2) 逐行格式（名字 | 别名1, 别名2 | #RRGGBB）：\n'
+            'AZKi | アズキ | #FA3689'
+        )
+        self.edit_input.textChanged.connect(self._refresh_preview)
+        self.body.addWidget(self.edit_input, 1)
+
+        opt_row = QHBoxLayout()
+        opt_row.setSpacing(10)
+        lb_mode = QLabel("导入策略")
+        lb_mode.setObjectName("FieldLabel")
+        self.cmb_mode = MiuixComboBox()
+        self.cmb_mode.addItem("合并（新增并更新同名歌手）", "merge")
+        self.cmb_mode.addItem("仅新增（跳过已有歌手）", "add_only")
+        self.cmb_mode.addItem("覆盖全部（替换全局库）", "replace")
+        self.cmb_mode.setFixedWidth(220)
+        self.lbl_status = QLabel("等待输入歌手数据…")
+        self.lbl_status.setStyleSheet("color:#7E8594; font-size:12px;")
+        opt_row.addWidget(lb_mode)
+        opt_row.addWidget(self.cmb_mode)
+        opt_row.addWidget(self.lbl_status, 1)
+        self.body.addLayout(opt_row)
+
+        btns = QHBoxLayout()
+        btns.setSpacing(10)
+        btns.addStretch(1)
+        self.btn_cancel = button("取消", "Secondary")
+        self.btn_import = button("确认导入", "Primary")
+        self.btn_cancel.clicked.connect(self.reject)
+        self.btn_import.clicked.connect(self._on_import)
+        btns.addWidget(self.btn_cancel)
+        btns.addWidget(self.btn_import)
+        self.body.addLayout(btns)
+
+    def _copy_prompt(self) -> None:
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(singers.AI_IMPORT_PROMPT)
+        self.lbl_status.setStyleSheet("color:#128A5B; font-size:12px;")
+        self.lbl_status.setText("✓ 已复制 AI 整理提示词到剪贴板，发送给 AI 整理后直接粘贴到上方即可")
+
+    def _refresh_preview(self) -> None:
+        raw = self.edit_input.toPlainText().strip()
+        if not raw:
+            self.lbl_status.setStyleSheet("color:#7E8594; font-size:12px;")
+            self.lbl_status.setText("等待输入歌手数据…")
+            return
+        recs, warns = singers.parse_manual_import(raw)
+        if recs:
+            self.lbl_status.setStyleSheet("color:#128A5B; font-size:12px;")
+            extra = f"（{len(warns)} 条警告）" if warns else ""
+            self.lbl_status.setText(f"已识别 {len(recs)} 位歌手{extra}")
+        else:
+            self.lbl_status.setStyleSheet("color:#C93A3F; font-size:12px;")
+            self.lbl_status.setText(warns[0] if warns else "未识别到有效歌手数据")
+
+    def _on_import(self) -> None:
+        recs, warns = singers.parse_manual_import(self.edit_input.toPlainText())
+        if not recs:
+            dialogs.show_warning(
+                self, "手动导入歌手", warns[0] if warns else "请输入有效的歌手数据",
+            )
+            return
+        mode = str(self.cmb_mode.currentData() or "merge")
+        if mode == "replace" and not dialogs.ask_confirm(
+                self, "覆盖全部", "确定用本次导入的数据替换当前全局歌手库吗？",
+                ok_text="覆盖", danger=True):
+            return
+        self.stats = singers.merge_records(recs, mode=mode)
+        self.accept()
+
+
 class SettingsDialog(dialogs.MiuixDialog):
     def __init__(self, parent=None, initial_tab: str = "general",
                  available_styles: list[str] | None = None,
@@ -151,7 +333,8 @@ class SettingsDialog(dialogs.MiuixDialog):
             "general": 0,
             "lyric_search": 1,
             "styles": 2, "bindings": 2, "functional": 2, "params": 2,
-            "render": 3,
+            "singers": 3,
+            "render": 4,
         }
         self._build_content()
         self._load_from_settings()
@@ -182,8 +365,9 @@ class SettingsDialog(dialogs.MiuixDialog):
         self.nav_items: list[_NavItem] = []
         items = [
             ("常规与硬件", "人声分离、GPU、注音与打轴"),
-            ("① 歌词搜索", "LDDC 引擎、搜索源与导入"),
+            ("① 歌词搜索", "搜索平台、过滤与导入"),
             ("⑤ 样式与模板", "样式库、轨道绑定与模板参数"),
+            ("歌手管理", "全局歌手库、配色与批量导入"),
             ("⑥ 压制与导出", "默认编码器与快捷标签管理"),
         ]
         for idx, (title, desc) in enumerate(items):
@@ -204,6 +388,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         self.stack.addWidget(self._build_general_page())
         self.stack.addWidget(self._build_lyric_search_page())
         self.stack.addWidget(self._build_styles_and_template_page())
+        self.stack.addWidget(self._build_singers_page())
         self.stack.addWidget(self._build_render_page())
         main_row.addWidget(self.stack, 1)
         self.body.addLayout(main_row, 1)
@@ -287,7 +472,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         sep_hint.setStyleSheet("color:#7E8594; font-size:11.5px; padding-left:24px;")
         wf_card.v.addWidget(sep_hint)
 
-        self.chk_auto_singer = MiuixCheckBox("新建项目时自动匹配演唱者配色")
+        self.chk_auto_singer = MiuixCheckBox("新建项目时自动匹配歌手配色")
         wf_card.v.addWidget(self.chk_auto_singer)
 
         wf_grid = QGridLayout()
@@ -435,20 +620,16 @@ class SettingsDialog(dialogs.MiuixDialog):
             w.deleteLater()
 
         ordered_keys: list[str] = []
-        for k in _BUILTIN_ORDER:
-            if k in rules:
-                ordered_keys.append(k)
+        if "主词" in rules:
+            ordered_keys.append("主词")
         for k in rules:
             if k not in ordered_keys and k != "__default__":
                 ordered_keys.append(k)
-        if "__default__" in rules:
-            ordered_keys.append("__default__")
         for key in ordered_keys:
             self._append_group_card(key, rules[key])
 
     def _append_group_card(self, key: str, rule: dict) -> dict:
-        is_default = key == "__default__"
-        is_locked = key in ("主词", "__default__")
+        is_locked = key == "主词"
 
         box = QFrame()
         box.setObjectName("RuleSubCard")
@@ -462,7 +643,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         top_row = QHBoxLayout()
         top_row.setSpacing(10)
 
-        name_edit = QLineEdit(_DEFAULT_LABEL if is_default else key)
+        name_edit = QLineEdit(key)
         name_edit.setFixedSize(176, 30)
         name_edit.setProperty("rule_key", key)
         if is_locked:
@@ -545,7 +726,7 @@ class SettingsDialog(dialogs.MiuixDialog):
 
         by_name = {str(s.get("Name") or "").strip(): s for s in self.library if str(s.get("Name") or "").strip()}
         rule = rec["rule"]
-        track_label = _DEFAULT_LABEL if rec["rule_key"] == "__default__" else (rec["name_edit"].text().strip() or rec["rule_key"])
+        track_label = rec["name_edit"].text().strip() or rec["rule_key"]
         dlg = StyleCreatorDialog(
             existing_names=set(by_name.keys()),
             base_main=by_name.get("K1"),
@@ -608,25 +789,17 @@ class SettingsDialog(dialogs.MiuixDialog):
             "no_trans_styles": no_trans_names if no_trans_names else main_names,
             "countdown": False,
         }
-        target = dlg.binding_track()
-        if target:
-            for rec in self._rule_rows:
-                if rec["rule_key"] == target or rec["name_edit"].text().strip() == target:
-                    new_rule["countdown"] = bool(rec["chk_cd"].isChecked())
-                    rec["rule"] = new_rule
-                    self._refresh_group_badges()
-                    return
-        existing_keys = {rec["name_edit"].text().strip() for rec in self._rule_rows}
-        idx = 1
-        gname = "自定义"
+        existing_keys = {rec["name_edit"].text().strip() for rec in self._rule_rows} | {
+            rec["rule_key"] for rec in self._rule_rows
+        }
+        idx = max(2, len(self._rule_rows) + 1)
+        gname = f"歌词{idx}"
         while gname in existing_keys:
             idx += 1
-            gname = f"自定义{idx}"
-        rules = self._collect_bindings(validate=False) or copy.deepcopy(settings.DEFAULT_TRACK_BINDINGS)
+            gname = f"歌词{idx}"
+        rules = self._collect_bindings(validate=False) or copy.deepcopy(settings.DEFAULT_STYLE_GROUPS)
         ordered: dict[str, dict] = {k: v for k, v in rules.items() if k != "__default__"}
         ordered[gname] = new_rule
-        if "__default__" in rules:
-            ordered["__default__"] = rules["__default__"]
         self._populate_bindings_cards(ordered)
 
     def _remove_rule_row(self, rec: dict) -> None:
@@ -638,7 +811,7 @@ class SettingsDialog(dialogs.MiuixDialog):
             w.deleteLater()
 
     def _reset_bindings(self) -> None:
-        self._populate_bindings_cards(copy.deepcopy(settings.DEFAULT_TRACK_BINDINGS))
+        self._populate_bindings_cards(copy.deepcopy(settings.DEFAULT_STYLE_GROUPS))
 
     def _refresh_rule_combo_options(self) -> None:
         self._refresh_group_badges()
@@ -651,7 +824,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         lay.setSpacing(10)
 
         card = Card("模板默认参数")
-        desc = QLabel("这些默认值用于 ⑤「应用模板」双行交错、Intro 倒计时与演唱者卡上色。")
+        desc = QLabel("这些默认值用于 ⑤「应用模板」双行交错、Intro 倒计时与歌手上色。")
         desc.setStyleSheet("color:#7E8594; font-size:12px;")
         card.v.addWidget(desc)
 
@@ -700,7 +873,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         grid.addWidget(lbl_res, 4, 0)
         grid.addWidget(self.play_res, 4, 1, Qt.AlignLeft)
 
-        lbl_singer = QLabel("演唱者卡上色")
+        lbl_singer = QLabel("歌手上色")
         lbl_singer.setObjectName("FieldLabel")
         self.chk_singer = MiuixCheckBox("模板展开后自动运行「演唱者卡上色.lua」")
         grid.addWidget(lbl_singer, 5, 0)
@@ -740,6 +913,253 @@ class SettingsDialog(dialogs.MiuixDialog):
     def _reset_params(self) -> None:
         self._apply_params_to_ui(copy.deepcopy(settings.DEFAULT_TEMPLATE_PARAMS))
 
+    # -------------------------------------------------------- 歌手管理
+    def _build_singers_page(self) -> QWidget:
+        page = QWidget()
+        root = QHBoxLayout(page)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(12)
+
+        self._singer_records: list[dict] = []
+        self._singer_filtered: list[int] = []
+        self._singer_cur_idx: int = -1
+        self._singer_cur_ass_color: str = "&H00FFFFFF&"
+
+        left_card = Card("全局歌手库")
+        self.singer_search = QLineEdit()
+        self.singer_search.setPlaceholderText("搜索歌手 / 别名…")
+        self.singer_search.setClearButtonEnabled(True)
+        self.singer_search.textChanged.connect(self._refresh_singer_list)
+        left_card.v.addWidget(self.singer_search)
+
+        self.singer_list = QListWidget()
+        self.singer_list.currentRowChanged.connect(self._on_singer_selected)
+        left_card.v.addWidget(self.singer_list, 1)
+
+        l_ops = QHBoxLayout()
+        l_ops.setSpacing(8)
+        self.btn_singer_new = button("+ 新建", "Secondary")
+        self.btn_singer_del = button("删除", "Ghost")
+        self.btn_singer_new.clicked.connect(self._new_singer)
+        self.btn_singer_del.clicked.connect(self._delete_singer)
+        l_ops.addWidget(self.btn_singer_new)
+        l_ops.addWidget(self.btn_singer_del)
+        l_ops.addStretch(1)
+        left_card.v.addLayout(l_ops)
+        root.addWidget(left_card, 4)
+
+        right_col = QVBoxLayout()
+        right_col.setSpacing(12)
+
+        edit_card = Card("歌手编辑")
+        form = QGridLayout()
+        form.setHorizontalSpacing(10)
+        form.setVerticalSpacing(10)
+
+        self.singer_name_edit = QLineEdit()
+        self.singer_name_edit.setPlaceholderText("输入歌手标准名")
+        self.singer_alias_edit = QLineEdit()
+        self.singer_alias_edit.setPlaceholderText("多个别名用逗号分隔，用于自动匹配")
+        self.singer_color_btn = QPushButton("选择代表色")
+        self.singer_color_btn.setCursor(Qt.PointingHandCursor)
+        self.singer_color_btn.setFixedHeight(32)
+        self.singer_color_btn.clicked.connect(self._pick_singer_color)
+
+        for row_i, (lbl, w) in enumerate((
+                ("名字", self.singer_name_edit),
+                ("别名", self.singer_alias_edit),
+                ("代表色", self.singer_color_btn))):
+            lb = QLabel(lbl)
+            lb.setObjectName("FieldLabel")
+            form.addWidget(lb, row_i, 0)
+            form.addWidget(w, row_i, 1)
+        form.setColumnStretch(1, 1)
+        edit_card.v.addLayout(form)
+
+        save_row = QHBoxLayout()
+        save_row.addStretch(1)
+        self.btn_singer_save = button("保存修改", "Primary")
+        self.btn_singer_save.clicked.connect(self._save_current_singer)
+        save_row.addWidget(self.btn_singer_save)
+        edit_card.v.addLayout(save_row)
+        right_col.addWidget(edit_card)
+
+        batch_card = Card("批量导入 / 导出与维护")
+        b_desc = QLabel("数据格式与 singers.json 一致；支持一键复制 AI 整理提示词批量导入。")
+        b_desc.setWordWrap(True)
+        b_desc.setStyleSheet("color:#7E8594; font-size:12px;")
+        batch_card.v.addWidget(b_desc)
+
+        b_grid = QGridLayout()
+        b_grid.setHorizontalSpacing(8)
+        b_grid.setVerticalSpacing(8)
+        self.btn_singer_manual_import = button("手动导入歌手数据…", "Primary")
+        self.btn_singer_import_json = button("导入 JSON 文件…", "Secondary")
+        self.btn_singer_export_json = button("导出 JSON 备份…", "Secondary")
+        self.btn_singer_sort = button("按名称排序", "Ghost")
+        self.btn_singer_manual_import.clicked.connect(self._open_manual_singer_import)
+        self.btn_singer_import_json.clicked.connect(self._import_singer_json)
+        self.btn_singer_export_json.clicked.connect(self._export_singer_json)
+        self.btn_singer_sort.clicked.connect(self._sort_singers)
+        b_grid.addWidget(self.btn_singer_manual_import, 0, 0)
+        b_grid.addWidget(self.btn_singer_import_json, 0, 1)
+        b_grid.addWidget(self.btn_singer_export_json, 1, 0)
+        b_grid.addWidget(self.btn_singer_sort, 1, 1)
+        batch_card.v.addLayout(b_grid)
+        self.lbl_singer_summary = QLabel("")
+        self.lbl_singer_summary.setStyleSheet("color:#7E8594; font-size:12px;")
+        batch_card.v.addWidget(self.lbl_singer_summary)
+        batch_card.v.addStretch(1)
+        right_col.addWidget(batch_card, 1)
+
+        root.addLayout(right_col, 5)
+        self._reload_singers()
+        return page
+
+    def _reload_singers(self) -> None:
+        self._singer_records = singers.load()
+        self._refresh_singer_list()
+
+    def _refresh_singer_list(self) -> None:
+        kw = self.singer_search.text().strip().lower() if hasattr(self, "singer_search") else ""
+        self.singer_list.blockSignals(True)
+        self.singer_list.clear()
+        self._singer_filtered.clear()
+        for idx, rec in enumerate(self._singer_records):
+            name = str(rec.get("name") or "")
+            aliases = list(rec.get("aliases") or [])
+            hay = " ".join([name, *aliases]).lower()
+            if kw and kw not in hay:
+                continue
+            self._singer_filtered.append(idx)
+            suffix = f"  （{' / '.join(aliases[:3])}）" if aliases else ""
+            item = QListWidgetItem(_singer_swatch_icon(rec.get("primary") or "&H00FFFFFF&"), f"{name}{suffix}")
+            item.setSizeHint(QSize(0, 30))
+            self.singer_list.addItem(item)
+        self.singer_list.blockSignals(False)
+        if hasattr(self, "lbl_singer_summary"):
+            self.lbl_singer_summary.setText(f"当前全局歌手库共 {len(self._singer_records)} 位歌手")
+        if self._singer_filtered:
+            row = 0
+            if self._singer_cur_idx in self._singer_filtered:
+                row = self._singer_filtered.index(self._singer_cur_idx)
+            self.singer_list.setCurrentRow(row)
+            self._on_singer_selected(row)
+        else:
+            self._singer_cur_idx = -1
+
+    def _sync_singer_color_btn(self) -> None:
+        qc = colors.ass_to_qcolor(self._singer_cur_ass_color)
+        hx = qc.name().upper()
+        luma = qc.red() * 0.299 + qc.green() * 0.587 + qc.blue() * 0.114
+        fg = "#1E2430" if luma > 165 else "#FFFFFF"
+        self.singer_color_btn.setText(f"{hx}  ({self._singer_cur_ass_color})")
+        self.singer_color_btn.setStyleSheet(
+            f"QPushButton {{ background:{hx}; color:{fg}; border:1px solid #D5DBE6;"
+            " border-radius:9px; padding:0 12px; font-weight:600; }")
+
+    def _on_singer_selected(self, row: int) -> None:
+        if not (0 <= row < len(self._singer_filtered)):
+            self._singer_cur_idx = -1
+            return
+        idx = self._singer_filtered[row]
+        self._singer_cur_idx = idx
+        rec = self._singer_records[idx]
+        self.singer_name_edit.setText(str(rec.get("name") or ""))
+        self.singer_alias_edit.setText(", ".join(rec.get("aliases") or []))
+        self._singer_cur_ass_color = str(rec.get("primary") or "&H00FFFFFF&")
+        self._sync_singer_color_btn()
+
+    def _pick_singer_color(self) -> None:
+        dlg = ColorPickerDialog(colors.ass_to_qcolor(self._singer_cur_ass_color), self)
+        if dlg.exec():
+            self._singer_cur_ass_color = colors.qcolor_to_ass(dlg.selected_color())
+            self._sync_singer_color_btn()
+
+    def _new_singer(self) -> None:
+        self._singer_records.append({
+            "name": f"新歌手 {len(self._singer_records) + 1}",
+            "aliases": [],
+            "primary": "&H00FFFFFF&",
+            "secondary": "&H000000FF&",
+            "outline": "&H00000000&",
+            "shadow": "&H80000000&",
+        })
+        singers.save(self._singer_records)
+        self._singer_cur_idx = len(self._singer_records) - 1
+        self.singer_search.clear()
+        self._refresh_singer_list()
+
+    def _delete_singer(self) -> None:
+        if not (0 <= self._singer_cur_idx < len(self._singer_records)):
+            return
+        name = self._singer_records[self._singer_cur_idx].get("name", "")
+        if not dialogs.ask_confirm(self, "删除歌手", f"确定从全局歌手库删除「{name}」？", ok_text="删除", danger=True):
+            return
+        self._singer_records.pop(self._singer_cur_idx)
+        singers.save(self._singer_records)
+        self._singer_cur_idx = min(self._singer_cur_idx, len(self._singer_records) - 1)
+        self._refresh_singer_list()
+
+    def _save_current_singer(self) -> None:
+        if not (0 <= self._singer_cur_idx < len(self._singer_records)):
+            return
+        name = self.singer_name_edit.text().strip()
+        if not name:
+            dialogs.show_warning(self, "歌手编辑", "歌手名字不能为空")
+            return
+        aliases = [a.strip() for a in self.singer_alias_edit.text().replace("，", ",").split(",") if a.strip()]
+        rec = self._singer_records[self._singer_cur_idx]
+        rec["name"] = name
+        rec["aliases"] = aliases
+        rec["primary"] = self._singer_cur_ass_color
+        singers.save(self._singer_records)
+        self._refresh_singer_list()
+
+    def _open_manual_singer_import(self) -> None:
+        dlg = _ManualSingerImportDialog(self)
+        if dlg.exec():
+            added, updated = dlg.stats
+            self._reload_singers()
+            dialogs.show_info(self, "手动导入歌手", f"导入完成：新增 {added} 位，更新 {updated} 位。")
+
+    def _import_singer_json(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "导入歌手 JSON 文件", "", "JSON 文件 (*.json);;所有文件 (*.*)")
+        if not path:
+            return
+        try:
+            raw = Path(path).read_text(encoding="utf-8")
+        except OSError as exc:
+            dialogs.show_warning(self, "导入 JSON", f"读取失败：{exc}")
+            return
+        recs, warns = singers.parse_manual_import(raw)
+        if not recs:
+            dialogs.show_warning(self, "导入 JSON", warns[0] if warns else "未识别到有效歌手数据")
+            return
+        added, updated = singers.merge_records(recs, mode="merge")
+        self._reload_singers()
+        dialogs.show_info(self, "导入 JSON", f"导入完成：新增 {added} 位，更新 {updated} 位。")
+
+    def _export_singer_json(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出歌手 JSON 备份", "singers.json", "JSON 文件 (*.json)")
+        if not path:
+            return
+        try:
+            Path(path).write_text(
+                json.dumps(singers.load(), ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            dialogs.show_info(self, "导出 JSON", f"已导出至：{path}")
+        except OSError as exc:
+            dialogs.show_warning(self, "导出 JSON", f"导出失败：{exc}")
+
+    def _sort_singers(self) -> None:
+        recs = sorted(singers.load(), key=lambda r: str(r.get("name") or "").lower())
+        singers.save(recs)
+        self._reload_singers()
+
     # -------------------------------------------------------- ⑥ 压制与导出
     def _build_render_page(self) -> QWidget:
         scroll = QScrollArea()
@@ -770,9 +1190,9 @@ class SettingsDialog(dialogs.MiuixDialog):
         self.cmb_def_encoder.setFixedWidth(176)
 
         self.cmb_def_codec = MiuixComboBox()
-        self.cmb_def_codec.addItem("HEVC", "hevc")
-        self.cmb_def_codec.addItem("H.264", "h264")
         self.cmb_def_codec.addItem("AV1", "av1")
+        self.cmb_def_codec.addItem("H.265 (HEVC)", "hevc")
+        self.cmb_def_codec.addItem("H.264", "h264")
         self.cmb_def_codec.setFixedWidth(140)
 
         self.cmb_def_depth = MiuixComboBox()
@@ -832,6 +1252,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         grid.addLayout(chk_row, 4, 0, 1, 4)
         grid.setColumnStretch(3, 1)
         rc.v.addLayout(grid)
+        self.cmb_def_encoder.currentIndexChanged.connect(self._sync_def_encoder_codecs)
         self.cmb_def_codec.currentIndexChanged.connect(self._sync_def_render_controls)
         lay.addWidget(rc)
 
@@ -855,16 +1276,21 @@ class SettingsDialog(dialogs.MiuixDialog):
         add_row.addWidget(self.btn_tag_add)
         tc.v.addLayout(add_row)
 
-        self.tag_list = QListWidget()
-        self.tag_list.setMinimumHeight(170)
-        self.tag_list.itemChanged.connect(lambda _item: self._update_tag_preview())
-        tc.v.addWidget(self.tag_list)
+        self._tag_records: list[dict] = []
+        self._active_tag_idx: int = -1
+        self.tag_flow_box = QFrame()
+        self.tag_flow_box.setObjectName("TagFlowBox")
+        self.tag_flow_box.setStyleSheet(
+            "QFrame#TagFlowBox { background:#F8F9FC; border:1px solid #EAEDF3; border-radius:12px; }")
+        self.tag_flow_box.setMinimumHeight(96)
+        self.tag_flow_lay = _FlowLayout(self.tag_flow_box, margin=12, hspacing=8, vspacing=8)
+        tc.v.addWidget(self.tag_flow_box)
 
         tag_btns = QHBoxLayout()
         tag_btns.setSpacing(8)
         self.btn_tag_rename = button("重命名", "Secondary")
-        self.btn_tag_up = button("上移", "Secondary")
-        self.btn_tag_down = button("下移", "Secondary")
+        self.btn_tag_up = button("左移", "Secondary")
+        self.btn_tag_down = button("右移", "Secondary")
         self.btn_tag_del = button("删除", "Ghost")
         self.btn_tag_reset = button("恢复默认", "Ghost")
         self.btn_tag_rename.clicked.connect(self._rename_export_tag)
@@ -883,37 +1309,98 @@ class SettingsDialog(dialogs.MiuixDialog):
         scroll.setWidget(container)
         return scroll
 
+    def _sync_def_encoder_codecs(self) -> None:
+        enc = str(self.cmb_def_encoder.currentData() or "nvenc").lower()
+        sup = render_core.supported_codecs_for_encoder(enc)
+        model = self.cmb_def_codec.model()
+        if isinstance(model, QStandardItemModel):
+            for idx in range(self.cmb_def_codec.count()):
+                c = str(self.cmb_def_codec.itemData(idx) or "").lower()
+                item = model.item(idx)
+                if item is not None:
+                    item.setEnabled(bool(sup.get(c, True)))
+        cur = str(self.cmb_def_codec.currentData() or "av1").lower()
+        if not sup.get(cur, False):
+            best = render_core.preferred_codec_for_encoder(enc, cur)
+            self._set_combo_data(self.cmb_def_codec, best)
+        self._sync_def_render_controls()
+
     def _sync_def_render_controls(self) -> None:
         codec = self.cmb_def_codec.currentData()
         self.cmb_def_depth.setEnabled(codec in ("hevc", "av1"))
         if codec == "h264" and self.cmb_def_depth.currentData() == 10:
             self.cmb_def_depth.setCurrentIndex(0)
 
+    def _apply_tag_pill_style(self, btn: QPushButton, checked: bool, active: bool) -> None:
+        if checked:
+            border = "2px solid #1649B8" if active else "1px solid #2A6BDB"
+            btn.setStyleSheet(
+                f"QPushButton {{ background:#2A6BDB; color:#FFFFFF; border:{border};"
+                " border-radius:14px; padding:5px 14px; font-size:12px; font-weight:600; }"
+                "QPushButton:hover { background:#235DC4; }")
+        else:
+            border = "2px solid #2A6BDB" if active else "1px solid #E2E6EE"
+            btn.setStyleSheet(
+                f"QPushButton {{ background:#FFFFFF; color:#3A4250; border:{border};"
+                " border-radius:14px; padding:5px 14px; font-size:12px; }"
+                "QPushButton:hover { background:#F0F4FB; border-color:#B8C9EC; }")
+
+    def _on_tag_pill_clicked(self, idx: int) -> None:
+        if not (0 <= idx < len(self._tag_records)):
+            return
+        rec = self._tag_records[idx]
+        rec["checked"] = not rec["checked"]
+        self._active_tag_idx = idx
+        self._refresh_tag_pills()
+        self._update_tag_preview()
+
+    def _refresh_tag_pills(self) -> None:
+        for i, rec in enumerate(self._tag_records):
+            btn = rec["btn"]
+            checked = bool(rec["checked"])
+            btn.setText(f"✓ {rec['name']}" if checked else rec["name"])
+            self._apply_tag_pill_style(btn, checked, i == self._active_tag_idx)
+
     def _populate_export_tags(self, tags: list[str], defaults: list[str]) -> None:
         default_set = set(defaults)
-        self.tag_list.blockSignals(True)
-        self.tag_list.clear()
-        for tag in tags:
-            item = QListWidgetItem(tag)
-            item.setFlags(
-                Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable
-            )
-            item.setCheckState(Qt.Checked if tag in default_set else Qt.Unchecked)
-            item.setSizeHint(QSize(0, 26))
-            self.tag_list.addItem(item)
-        self.tag_list.blockSignals(False)
+        while self.tag_flow_lay.count():
+            item = self.tag_flow_lay.takeAt(0)
+            w = item.widget() if item is not None else None
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        self._tag_records.clear()
+        for idx, tag in enumerate(tags):
+            clean = str(tag or "").strip()
+            if not clean:
+                continue
+            btn = QPushButton(clean)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+            btn.setFixedHeight(28)
+            btn.clicked.connect(lambda _=False, i=idx: self._on_tag_pill_clicked(i))
+            self.tag_flow_lay.addWidget(btn)
+            self._tag_records.append({
+                "name": clean,
+                "checked": clean in default_set,
+                "btn": btn,
+            })
+        if self._tag_records and not (0 <= self._active_tag_idx < len(self._tag_records)):
+            self._active_tag_idx = 0
+        elif not self._tag_records:
+            self._active_tag_idx = -1
+        self._refresh_tag_pills()
         self._update_tag_preview()
 
     def _collect_export_tags(self) -> tuple[list[str], list[str]]:
         tags: list[str] = []
         defaults: list[str] = []
-        for i in range(self.tag_list.count()):
-            item = self.tag_list.item(i)
-            name = item.text().strip()
+        for rec in self._tag_records:
+            name = str(rec["name"]).strip()
             if not name or name in tags:
                 continue
             tags.append(name)
-            if item.checkState() == Qt.Checked:
+            if rec["checked"]:
                 defaults.append(name)
         return tags or list(settings.DEFAULT_EXPORT_TAGS), defaults
 
@@ -931,16 +1418,15 @@ class SettingsDialog(dialogs.MiuixDialog):
             dialogs.show_warning(self, "添加标签", f"标签「{name}」已存在")
             return
         tags.append(name)
+        self._active_tag_idx = len(tags) - 1
         self._populate_export_tags(tags, defaults)
         self.tag_input.clear()
-        self.tag_list.setCurrentRow(self.tag_list.count() - 1)
 
     def _rename_export_tag(self) -> None:
-        row = self.tag_list.currentRow()
-        if row < 0:
+        row = self._active_tag_idx
+        if not (0 <= row < len(self._tag_records)):
             return
-        item = self.tag_list.item(row)
-        old = item.text().strip()
+        old = self._tag_records[row]["name"]
         text, ok = dialogs.ask_text(
             self, "重命名标签", "输入新的标签名称：", text=old,
         )
@@ -950,41 +1436,43 @@ class SettingsDialog(dialogs.MiuixDialog):
         if not new_name:
             dialogs.show_warning(self, "重命名标签", "标签名称不能为空")
             return
-        if new_name != old and any(
-                self.tag_list.item(i).text().strip() == new_name
-                for i in range(self.tag_list.count())):
+        if new_name != old and any(r["name"] == new_name for r in self._tag_records):
             dialogs.show_warning(self, "重命名标签", f"标签「{new_name}」已存在")
             return
-        item.setText(new_name)
+        self._tag_records[row]["name"] = new_name
+        self._refresh_tag_pills()
         self._update_tag_preview()
 
     def _move_export_tag(self, delta: int) -> None:
-        row = self.tag_list.currentRow()
+        row = self._active_tag_idx
         nxt = row + delta
-        if row < 0 or not (0 <= nxt < self.tag_list.count()):
+        if not (0 <= row < len(self._tag_records)) or not (0 <= nxt < len(self._tag_records)):
             return
-        item = self.tag_list.takeItem(row)
-        self.tag_list.insertItem(nxt, item)
-        self.tag_list.setCurrentRow(nxt)
-        self._update_tag_preview()
+        tags, defaults = self._collect_export_tags()
+        tags[row], tags[nxt] = tags[nxt], tags[row]
+        self._active_tag_idx = nxt
+        self._populate_export_tags(tags, defaults)
 
     def _delete_export_tag(self) -> None:
-        row = self.tag_list.currentRow()
-        if row < 0:
+        row = self._active_tag_idx
+        if not (0 <= row < len(self._tag_records)):
             return
-        if self.tag_list.count() <= 1:
+        if len(self._tag_records) <= 1:
             dialogs.show_warning(self, "删除标签", "至少保留一个标签")
             return
-        name = self.tag_list.item(row).text()
+        name = self._tag_records[row]["name"]
         if not dialogs.ask_confirm(
                 self, "删除标签", f"确定从快捷标签列表中删除「{name}」？",
                 ok_text="删除", danger=True):
             return
-        self.tag_list.takeItem(row)
-        self.tag_list.setCurrentRow(min(row, self.tag_list.count() - 1))
-        self._update_tag_preview()
+        tags, defaults = self._collect_export_tags()
+        tags.pop(row)
+        defaults = [d for d in defaults if d != name]
+        self._active_tag_idx = min(row, len(tags) - 1)
+        self._populate_export_tags(tags, defaults)
 
     def _reset_export_tags(self) -> None:
+        self._active_tag_idx = 0
         self._populate_export_tags(
             list(settings.DEFAULT_EXPORT_TAGS),
             list(settings.DEFAULT_ACTIVE_EXPORT_TAGS),
@@ -1003,39 +1491,6 @@ class SettingsDialog(dialogs.MiuixDialog):
         lay = QVBoxLayout(container)
         lay.setContentsMargins(0, 0, 4, 0)
         lay.setSpacing(12)
-
-        ec = Card("在线搜索引擎：chenmozhijin/LDDC")
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(10)
-
-        self.cmb_ls_engine = MiuixComboBox()
-        self.cmb_ls_engine.addItem("自动：优先 LDDC 内核，回退内置多源", "auto")
-        self.cmb_ls_engine.addItem("仅使用 LDDC 内核", "lddc")
-        self.cmb_ls_engine.addItem("仅使用内置多源：QQ/网易云/酷狗/LRCLIB", "builtin")
-        lb_eng = QLabel("搜索内核")
-        lb_eng.setObjectName("FieldLabel")
-        grid.addWidget(lb_eng, 0, 0)
-        grid.addWidget(self.cmb_ls_engine, 0, 1, 1, 2)
-
-        self.edit_lddc_dir = QLineEdit()
-        self.edit_lddc_dir.setPlaceholderText("可选：本地 LDDC 源码目录，已 pip 安装可留空")
-        self.edit_lddc_dir.textChanged.connect(self._refresh_lddc_status)
-        self.btn_lddc_browse = button("浏览…", "Secondary")
-        self.btn_lddc_browse.clicked.connect(self._browse_lddc_dir)
-        lb_dir = QLabel("LDDC 目录")
-        lb_dir.setObjectName("FieldLabel")
-        grid.addWidget(lb_dir, 1, 0)
-        grid.addWidget(self.edit_lddc_dir, 1, 1)
-        grid.addWidget(self.btn_lddc_browse, 1, 2)
-
-        self.lbl_lddc_status = QLabel("")
-        self.lbl_lddc_status.setStyleSheet("color:#7E8594; font-size:12px;")
-        self.lbl_lddc_status.setWordWrap(True)
-        grid.addWidget(self.lbl_lddc_status, 2, 1, 1, 2)
-        grid.setColumnStretch(1, 1)
-        ec.v.addLayout(grid)
-        lay.addWidget(ec)
 
         sc = Card("搜索平台与聚合设置")
         s_grid = QGridLayout()
@@ -1286,15 +1741,15 @@ class SettingsDialog(dialogs.MiuixDialog):
     def _apply_render_to_ui(self, data: dict) -> None:
         rdef = settings.load_render_defaults(data)
         self._set_combo_data(self.cmb_def_encoder, rdef.get("encoder", "nvenc"))
-        self._set_combo_data(self.cmb_def_codec, rdef.get("codec", "hevc"))
+        self._set_combo_data(self.cmb_def_codec, rdef.get("codec", "av1"))
+        self._sync_def_encoder_codecs()
         self._set_combo_data(self.cmb_def_depth, int(rdef.get("depth", 8)))
         self._set_combo_data(self.cmb_def_preset, rdef.get("preset", "quality"))
-        self._set_combo_data(self.cmb_def_rate_mode, rdef.get("rate_mode", "vbr"))
-        self.spin_def_bitrate.setValue(int(rdef.get("bitrate", 800)))
+        self._set_combo_data(self.cmb_def_rate_mode, rdef.get("rate_mode", "cbr"))
+        self.spin_def_bitrate.setValue(int(rdef.get("bitrate", 5500)))
         self.spin_def_vbr_quality.setValue(int(rdef.get("vbr_quality", 0)))
-        self.chk_def_cover.setChecked(bool(rdef.get("export_cover", False)))
-        self.chk_def_keep_audio.setChecked(bool(rdef.get("keep_audio", True)))
-        self._sync_def_render_controls()
+        self.chk_def_cover.setChecked(bool(rdef.get("export_cover", True)))
+        self.chk_def_keep_audio.setChecked(bool(rdef.get("keep_audio", False)))
         self._populate_export_tags(
             settings.load_export_tags(data),
             settings.load_default_export_tags(data),
@@ -1314,8 +1769,6 @@ class SettingsDialog(dialogs.MiuixDialog):
 
     def _apply_lyric_search_to_ui(self, data: dict) -> None:
         ls = settings.load_lyric_search(data)
-        self._set_combo_data(self.cmb_ls_engine, ls.get("engine", "auto"))
-        self.edit_lddc_dir.setText(str(ls.get("lddc_dir") or ""))
         enabled = set(ls.get("sources") or [s[0] for s in lyric_search.SOURCES])
         for code, chk in self.chk_ls_sources.items():
             chk.setChecked(code in enabled)
@@ -1326,12 +1779,11 @@ class SettingsDialog(dialogs.MiuixDialog):
         self.chk_ls_filter_credits.setChecked(bool(ls.get("filter_credits", True)))
         self.chk_ls_auto_bilingual.setChecked(bool(ls.get("auto_bilingual", True)))
         self.chk_ls_to_simp.setChecked(bool(ls.get("trans_to_simplified", False)))
-        self._refresh_lddc_status()
 
     def _load_from_settings(self) -> None:
         data = settings.load()
         self._apply_general_to_ui(data)
-        self._populate_bindings_cards(settings.load_track_bindings(data))
+        self._populate_bindings_cards(settings.load_style_groups(data))
         self._apply_params_to_ui(settings.load_template_defaults(data))
         self._apply_render_to_ui(data)
         self._apply_lyric_search_to_ui(data)
@@ -1344,8 +1796,7 @@ class SettingsDialog(dialogs.MiuixDialog):
     def _collect_bindings(self, validate: bool = True) -> dict[str, dict] | None:
         rules: dict[str, dict] = {}
         for idx, rec in enumerate(self._rule_rows):
-            raw_key = rec["rule_key"]
-            key = "__default__" if raw_key == "__default__" else rec["name_edit"].text().strip()
+            key = rec["name_edit"].text().strip()
             if validate and not key:
                 dialogs.show_warning(self, "设置", f"第 {idx + 1} 行的歌词组名称不能为空")
                 return None
@@ -1399,8 +1850,8 @@ class SettingsDialog(dialogs.MiuixDialog):
         if not sources:
             sources = [s[0] for s in lyric_search.SOURCES]
         return {
-            "engine": self.cmb_ls_engine.currentData() or "auto",
-            "lddc_dir": self.edit_lddc_dir.text().strip(),
+            "engine": "builtin",
+            "lddc_dir": "",
             "sources": sources,
             "default_source": self.cmb_ls_default_src.currentData() or "all",
             "limit": int(self.spin_ls_limit.value()),
@@ -1425,7 +1876,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         data["render_defaults"] = self._collect_render_defaults()
         data["export_tags"] = tags
         data["default_export_tags"] = default_tags
-        data["track_bindings"] = bindings
+        data["style_groups"] = bindings
         data["template_defaults"] = self._collect_params()
         data["lyric_search"] = self._collect_lyric_search()
         settings.save(data)

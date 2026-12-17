@@ -193,30 +193,53 @@ class StyleManagerDialog(dialogs.MiuixDialog):
         bar_card.v.addLayout(bar)
         active_lay.addWidget(bar_card)
 
-        table_card = Card()
-        table_card.v.setContentsMargins(14, 12, 14, 12)
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["区域", "样式", "附属样式"])
-        self.table.verticalHeader().setVisible(False)
-        self.table.setSelectionMode(QAbstractItemView.NoSelection)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setFocusPolicy(Qt.NoFocus)
-        self.table.setShowGrid(True)
-        self.table.setStyleSheet(
-            "QTableWidget { background:#FFFFFF; border:1px solid #EAEDF3;"
-            " border-radius:14px; gridline-color:#EEF0F5; }"
-            "QHeaderView::section { background:#F7F8FA; border:none;"
-            " border-bottom:1px solid #ECEEF3; color:#6E7480;"
-            " font-size:12px; font-weight:600; padding:8px 10px; }")
-        hdr = self.table.horizontalHeader()
-        hdr.setHighlightSections(False)
-        hdr.setSectionsClickable(False)
-        hdr.setSectionResizeMode(0, QHeaderView.Fixed)
-        self.table.setColumnWidth(0, 176)
-        hdr.setSectionResizeMode(1, QHeaderView.Stretch)
-        hdr.setSectionResizeMode(2, QHeaderView.Stretch)
-        table_card.v.addWidget(self.table, 1)
-        active_lay.addWidget(table_card, 1)
+        split = QHBoxLayout()
+        split.setSpacing(10)
+
+        # 左栏：工程歌词组（主词 / 和声 / 对唱...）
+        left_card = Card("歌词组（当前工程轨道）")
+        left_card.v.setContentsMargins(14, 10, 14, 12)
+        left_card.v.setSpacing(8)
+        self.lyric_group_list = QListWidget()
+        self.lyric_group_list.setStyleSheet(
+            "QListWidget { background:#F8F9FC; border:1px solid #EAEDF3; border-radius:10px; padding:4px; }"
+            "QListWidget::item { padding:8px 10px; border-radius:7px; color:#1E2430; }"
+            "QListWidget::item:selected { background:#EAF1FF; color:#1E4EC7; font-weight:600; }")
+        self.lyric_group_list.currentRowChanged.connect(self._on_lyric_group_selected)
+        left_card.v.addWidget(self.lyric_group_list, 1)
+        split.addWidget(left_card, 4)
+
+        # 右栏：解耦样式组（主词 / 歌词2 / 自定义...）
+        right_card = Card("样式组（独立复用 · 主词 / 歌词2…）")
+        right_card.v.setContentsMargins(14, 10, 14, 12)
+        right_card.v.setSpacing(8)
+        self.style_group_list = QListWidget()
+        self.style_group_list.setStyleSheet(
+            "QListWidget { background:#F8F9FC; border:1px solid #EAEDF3; border-radius:10px; padding:4px; }"
+            "QListWidget::item { padding:8px 10px; border-radius:7px; color:#1E2430; }"
+            "QListWidget::item:selected { background:#EAF1FF; color:#1E4EC7; font-weight:600; }")
+        self.style_group_list.itemDoubleClicked.connect(lambda _i: self._bind_selected_style_group())
+        right_card.v.addWidget(self.style_group_list, 1)
+
+        rg_ops = QHBoxLayout()
+        rg_ops.setSpacing(8)
+        self.btn_bind_style_group = button("应用到所选歌词组", "Primary")
+        self.btn_unbind_style_group = button("解除绑定", "Ghost")
+        self.btn_edit_style_group = button("编辑样式组", "Secondary")
+        self.btn_bind_style_group.setFixedHeight(28)
+        self.btn_unbind_style_group.setFixedHeight(28)
+        self.btn_edit_style_group.setFixedHeight(28)
+        self.btn_bind_style_group.clicked.connect(self._bind_selected_style_group)
+        self.btn_unbind_style_group.clicked.connect(self._unbind_selected_lyric_group)
+        self.btn_edit_style_group.clicked.connect(self._edit_selected_style_group)
+        rg_ops.addWidget(self.btn_bind_style_group)
+        rg_ops.addWidget(self.btn_unbind_style_group)
+        rg_ops.addWidget(self.btn_edit_style_group)
+        rg_ops.addStretch(1)
+        right_card.v.addLayout(rg_ops)
+        split.addWidget(right_card, 5)
+
+        active_lay.addLayout(split, 1)
         self.project_stack.addWidget(page_active)
 
         # Page 1: 功能性样式
@@ -268,66 +291,159 @@ class StyleManagerDialog(dialogs.MiuixDialog):
                     trans_names.add(str(ts).strip())
         return main_names, trans_names
 
+    def _collect_style_groups(self) -> list[dict]:
+        """从全局 style_groups 读取解耦后的样式组列表（默认主词 + 自定义组）。"""
+        groups_map = app_settings.load_style_groups()
+        ordered_names: list[str] = []
+        if "主词" in groups_map:
+            ordered_names.append("主词")
+        for gname in groups_map:
+            if gname not in ordered_names:
+                ordered_names.append(gname)
+        groups: list[dict] = []
+        for gname in ordered_names:
+            rule = groups_map[gname]
+            groups.append({
+                "group_name": gname,
+                "mode": rule.get("mode", "dual"),
+                "styles": list(rule.get("styles") or []),
+                "no_trans_styles": list(rule.get("no_trans_styles") or []),
+                "trans_styles": list(rule.get("trans_styles") or []),
+                "countdown": bool(rule.get("countdown", False)),
+            })
+        return groups
+
+    def _match_style_group_name(self, styles: list[str], groups: list[dict]) -> str:
+        target = tuple(styles or [])
+        for grp in groups:
+            if tuple(grp.get("styles") or []) == target:
+                return str(grp["group_name"])
+        return " / ".join(styles) if styles else "未绑定"
+
     def _refresh_project_table(self) -> None:
         self._track_bindings = template_core.project_track_bindings(self.project)
-        style_map = self._style_map()
+        self._style_groups = self._collect_style_groups()
 
-        self.table.clearSpans()
-        self.table.setRowCount(0)
-
-        missing_any = False
+        cur_lyric_row = max(0, self.lyric_group_list.currentRow())
+        self.lyric_group_list.blockSignals(True)
+        self.lyric_group_list.clear()
         for info in self._track_bindings:
-            styles = list(info.get("styles") or ["K1"])
-            trans = list(info.get("trans_styles") or [])
-            n = max(1, len(styles))
-            start_row = self.table.rowCount()
-            for layer_idx in range(n):
-                row = self.table.rowCount()
-                self.table.insertRow(row)
-                self.table.setRowHeight(row, 64)
+            pname = str(info.get("page_name") or "主词")
+            if not info.get("bound"):
+                label = f"{pname}   →   未绑定"
+            else:
+                matched = str(info.get("style_group") or "").strip() or self._match_style_group_name(
+                    list(info.get("styles") or []), self._style_groups)
+                mode_txt = "双行" if info.get("mode") != "single" else "单行"
+                label = f"{pname}   [{mode_txt}]   →   {matched}"
+            item = QListWidgetItem(label)
+            item.setData(Qt.UserRole, info)
+            item.setSizeHint(QSize(0, 38))
+            self.lyric_group_list.addItem(item)
+        self.lyric_group_list.blockSignals(False)
 
-                s_name = str(styles[layer_idx] if layer_idx < len(styles) else "").strip()
-                t_name = str(trans[layer_idx] if layer_idx < len(trans) else "").strip()
-                s_obj = style_map.get(s_name) if s_name else None
-                t_obj = style_map.get(t_name) if t_name else None
-                if (s_name and s_obj is None) or (t_name and t_obj is None):
-                    missing_any = True
+        self.style_group_list.blockSignals(True)
+        self.style_group_list.clear()
+        for grp in self._style_groups:
+            st_str = " / ".join(grp.get("styles") or [])
+            nt_list = grp.get("no_trans_styles") or []
+            nt_str = (" / ".join(nt_list)) if nt_list else "沿用主样式"
+            item = QListWidgetItem(f"{grp['group_name']}   ·   {st_str}  （无译：{nt_str}）")
+            item.setData(Qt.UserRole, grp)
+            item.setSizeHint(QSize(0, 38))
+            self.style_group_list.addItem(item)
+        self.style_group_list.blockSignals(False)
 
-                tile_main = _StyleCellTile(s_name, s_obj, is_translation=False)
-                tile_main.editRequested.connect(self._edit_active_style)
-                wrap_main = QWidget()
-                wm = QHBoxLayout(wrap_main)
-                wm.setContentsMargins(6, 6, 6, 6)
-                wm.addWidget(tile_main)
-                self.table.setCellWidget(row, 1, wrap_main)
+        if self.lyric_group_list.count():
+            row = min(cur_lyric_row, self.lyric_group_list.count() - 1)
+            self.lyric_group_list.setCurrentRow(row)
+            self._on_lyric_group_selected(row)
 
-                tile_trans = _StyleCellTile(t_name, t_obj, is_translation=True)
-                tile_trans.editRequested.connect(self._edit_active_style)
-                wrap_trans = QWidget()
-                wt = QHBoxLayout(wrap_trans)
-                wt.setContentsMargins(6, 6, 6, 6)
-                wt.addWidget(tile_trans)
-                self.table.setCellWidget(row, 2, wrap_trans)
+    def _on_lyric_group_selected(self, row: int) -> None:
+        item = self.lyric_group_list.item(row)
+        if item is None:
+            self.btn_unbind_style_group.setEnabled(False)
+            return
+        info = item.data(Qt.UserRole) or {}
+        can_unbind = int(info.get("page_index", 0) or 0) != 0 and bool(info.get("bound"))
+        self.btn_unbind_style_group.setEnabled(can_unbind)
+        if not info.get("bound"):
+            return
+        target_name = str(info.get("style_group") or "").strip()
+        target_styles = tuple(info.get("styles") or [])
+        for i in range(self.style_group_list.count()):
+            grp = self.style_group_list.item(i).data(Qt.UserRole) or {}
+            if (target_name and grp.get("group_name") == target_name) or (
+                not target_name and tuple(grp.get("styles") or []) == target_styles
+            ):
+                self.style_group_list.setCurrentRow(i)
+                return
 
-            if n > 1:
-                self.table.setSpan(start_row, 0, n, 1)
-            region = QWidget()
-            rlay = QVBoxLayout(region)
-            rlay.setContentsMargins(10, 6, 10, 6)
-            rlay.setAlignment(Qt.AlignCenter)
-            rlay.setSpacing(3)
-            title = QLabel(str(info.get("page_name") or "主词"))
-            title.setAlignment(Qt.AlignCenter)
-            title.setStyleSheet("color:#1E2430; font-size:14px; font-weight:700;")
-            sub = QLabel("双行交错" if info.get("mode") != "single" else "单层")
-            sub.setAlignment(Qt.AlignCenter)
-            sub.setStyleSheet("color:#8A909C; font-size:11px;")
-            rlay.addWidget(title)
-            rlay.addWidget(sub)
-            self.table.setCellWidget(start_row, 0, region)
+    def _bind_selected_style_group(self) -> None:
+        l_item = self.lyric_group_list.currentItem()
+        r_item = self.style_group_list.currentItem()
+        if l_item is None or r_item is None:
+            return
+        info = l_item.data(Qt.UserRole) or {}
+        grp = r_item.data(Qt.UserRole) or {}
+        page_name = str(info.get("page_name") or "主词").strip() or "主词"
+        group_name = str(grp.get("group_name") or "主词").strip() or "主词"
+        if isinstance(self.project, dict):
+            mapping = self.project.setdefault("page_style_groups", {})
+            mapping[page_name] = group_name
+        self.bindings_changed = True
+        self._refresh_project_table()
+        self.status.setText(f"已将「{page_name}」绑定到「{group_name}」")
 
-        if hasattr(self, "btn_fill_missing"):
-            self.btn_fill_missing.setVisible(missing_any)
+    def _unbind_selected_lyric_group(self) -> None:
+        l_item = self.lyric_group_list.currentItem()
+        if l_item is None:
+            return
+        info = l_item.data(Qt.UserRole) or {}
+        if int(info.get("page_index", 0) or 0) == 0:
+            self.status.setText("「主词」为默认基础页，不可解除绑定")
+            return
+        page_name = str(info.get("page_name") or "").strip()
+        if isinstance(self.project, dict) and isinstance(self.project.get("page_style_groups"), dict):
+            self.project["page_style_groups"].pop(page_name, None)
+        self.bindings_changed = True
+        self._refresh_project_table()
+        self.status.setText(f"已解除「{page_name}」的样式组绑定")
+
+    def _edit_selected_style_group(self) -> None:
+        r_item = self.style_group_list.currentItem()
+        if r_item is None:
+            return
+        grp = r_item.data(Qt.UserRole) or {}
+        style_map = {st.name: dict(st.values) for st in self.doc.styles}
+        dlg = StyleCreatorDialog(
+            existing_names=set(style_map.keys()),
+            base_main=style_map.get("K1"),
+            base_trans=style_map.get("K1翻译"),
+            edit_group={
+                "track_name": grp.get("group_name", "歌词组"),
+                "mode": grp.get("mode", "dual"),
+                "styles": list(grp.get("styles") or []),
+                "no_trans_styles": list(grp.get("no_trans_styles") or []),
+                "style_map": style_map,
+            },
+            parent=self,
+        )
+        if not dlg.exec():
+            return
+        created = dlg.result_styles()
+        if not created:
+            return
+        for vals in created:
+            existing = self.doc.style(vals["Name"])
+            if existing is not None:
+                existing.values.update(vals)
+            else:
+                self.doc.styles.append(assfile.Style(vals))
+            style_lib.add_or_replace(vals)
+        self._mark_script_changed()
+        self._refresh_project_table()
+        self.status.setText(f"已更新样式组「{grp.get('group_name')}」")
 
     def _ensure_style_exists(self, name: str, is_translation: bool) -> assfile.Style:
         existing = self.doc.style(name)
@@ -466,28 +582,29 @@ class StyleManagerDialog(dialogs.MiuixDialog):
         for vals in created:
             self.doc.styles.append(assfile.Style(vals))
             style_lib.add_or_replace(vals)
-        target = dlg.binding_track()
-        if target is not None:
-            track_name = target
-            rules = app_settings.load_track_bindings()
-            rule = dict(rules.get(track_name) or app_settings.DEFAULT_TRACK_BINDINGS["__default__"])
-            no_trans_names = [
-                v["Name"] for v in created if v["Name"].endswith("无翻译")
-            ]
-            main_names = [
-                v["Name"] for v in created
-                if not v["Name"].endswith("翻译") and not v["Name"].endswith("无翻译")
-            ]
-            rule["mode"] = "dual" if len(main_names) >= 2 else "single"
-            if no_trans_names:
-                rule["styles"] = main_names
-                rule["trans_styles"] = [app_settings.derive_translation_style(s) for s in main_names]
-                rule["no_trans_styles"] = no_trans_names
-            else:
-                rule["no_trans_styles"] = main_names
-            rules[track_name] = app_settings.normalize_track_binding(rule)
+        no_trans_names = [
+            v["Name"] for v in created if v["Name"].endswith("无翻译")
+        ]
+        main_names = [
+            v["Name"] for v in created
+            if not v["Name"].endswith("翻译") and not v["Name"].endswith("无翻译")
+        ]
+        if main_names:
             data = app_settings.load()
-            data["track_bindings"] = rules
+            groups_map = app_settings.load_style_groups(data)
+            idx = max(2, len(groups_map) + 1)
+            gname = f"歌词{idx}"
+            while gname in groups_map:
+                idx += 1
+                gname = f"歌词{idx}"
+            groups_map[gname] = app_settings.normalize_style_group({
+                "mode": "dual" if len(main_names) >= 2 else "single",
+                "styles": main_names,
+                "no_trans_styles": no_trans_names,
+                "trans_styles": [app_settings.derive_translation_style(s) for s in main_names],
+                "countdown": False,
+            })
+            data["style_groups"] = groups_map
             app_settings.save(data)
             self.bindings_changed = True
         self._mark_script_changed()

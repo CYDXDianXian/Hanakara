@@ -950,14 +950,7 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
 
         self.chk_with_trans = MiuixCheckBox("配置翻译套组")
         self.chk_with_trans.setChecked(False)
-        self.binding_combo = MiuixComboBox()
-        self.binding_combo.addItem("仅加入样式库", None)
-        for track_name in ("主词", "和声", "对唱"):
-            self.binding_combo.addItem(f"绑定到「{track_name}」歌词组", track_name)
-        self.lbl_binding = QLabel("轨道绑定")
-        base_grid.addWidget(self.chk_with_trans, 3, 0, 1, 2)
-        base_grid.addWidget(self.lbl_binding, 3, 2)
-        base_grid.addWidget(self.binding_combo, 3, 3)
+        base_grid.addWidget(self.chk_with_trans, 3, 0, 1, 4)
 
         self.single_align_box = QWidget()
         ag_grid = QGridLayout(self.single_align_box)
@@ -1177,8 +1170,6 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         self._refresh_preview_display()
 
     def _apply_edit_group(self, grp: dict) -> None:
-        self.lbl_binding.hide()
-        self.binding_combo.hide()
         mode = "single" if grp.get("mode") == "single" else "dual"
         main_names = [str(s or "").strip() for s in (grp.get("styles") or []) if str(s or "").strip()]
         nt_names = [str(s or "").strip() for s in (grp.get("no_trans_styles") or []) if str(s or "").strip()]
@@ -1641,5 +1632,4 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         return list(self._result_styles)
 
     def binding_track(self) -> str | None:
-        data = self.binding_combo.currentData()
-        return str(data) if data else None
+        return None
