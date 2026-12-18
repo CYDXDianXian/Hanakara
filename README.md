@@ -131,7 +131,6 @@ python main.py --self-test
 - 也可用环境变量 `KARA_DATA` 指定数据目录
 - 工程、歌词、视频、样式库和设置都只保存在本机
 - 在线注音需要用户自行填写 OpenAI 兼容接口的 Base URL、模型和 API Key；**API Key 以明文保存在本机 `settings.json` 中**
-- 用户工程、设置与 API Key 均保存在本机数据目录，不会进入仓库
 
 ## 仓库结构
 
