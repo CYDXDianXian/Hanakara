@@ -8,8 +8,10 @@
 """
 from __future__ import annotations
 
+import codecs
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -130,42 +132,46 @@ def imported_vocals(project: dict) -> dict | None:
 
 def import_vocals(project: dict, source) -> dict:
     """把外部人声转成 vocals.flac，之后 ③ 直接用它对齐，不必再分离。"""
-    src = Path(source)
-    if not src.is_file():
-        raise SeparationError(f"人声文件不存在：{src}")
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        raise SeparationError("PATH 里找不到 ffmpeg，无法导入人声")
-    work = work_audio(project)
-    voc = vocals_path(project)
-    tmp = work / "vocals.import.flac"
-    try:
-        cmd = [ffmpeg, "-v", "error", "-y", "-i", str(src),
-               "-map", "0:a:0", "-vn", "-ac", "2", "-ar", "44100",
-               "-c:a", "flac", str(tmp)]
-        proc = subprocess.run(cmd, capture_output=True, timeout=1800,
-                              creationflags=CREATE_NO_WINDOW)
-        if (proc.returncode != 0 or not tmp.is_file()
-                or tmp.stat().st_size < 1024):
-            err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
-            raise SeparationError(
-                "导入人声失败：" + (err[-1] if err else "未知错误"))
-        tmp.replace(voc)
-    finally:
+    with _RUN_LOCK:
+        src = Path(source)
+        if not src.is_file():
+            raise SeparationError(f"人声文件不存在：{src}")
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise SeparationError("PATH 里找不到 ffmpeg，无法导入人声")
+        work = work_audio(project)
+        voc = vocals_path(project)
+        tmp = work / "vocals.import.flac"
         try:
-            tmp.unlink()
-        except OSError:
-            pass
-    meta = {
-        "version": 1,
-        "source": {"path": str(src.resolve()), "name": src.name,
-                   "size": src.stat().st_size},
-        "size": voc.stat().st_size,
-        "created": time.time(),
-    }
-    import_meta_path(project).write_text(
-        json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
-    return meta
+            cmd = [ffmpeg, "-v", "error", "-y", "-i", str(src),
+                   "-map", "0:a:0", "-vn", "-ac", "2", "-ar", "44100",
+                   "-c:a", "flac", str(tmp)]
+            try:
+                proc = subprocess.run(cmd, capture_output=True, timeout=1800,
+                                      creationflags=CREATE_NO_WINDOW)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise SeparationError(f"导入人声失败：{exc}") from None
+            if (proc.returncode != 0 or not tmp.is_file()
+                    or tmp.stat().st_size < 1024):
+                err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+                raise SeparationError(
+                    "导入人声失败：" + (err[-1] if err else "未知错误"))
+            tmp.replace(voc)
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        meta = {
+            "version": 1,
+            "source": {"path": str(src.resolve()), "name": src.name,
+                       "size": src.stat().st_size},
+            "size": voc.stat().st_size,
+            "created": time.time(),
+        }
+        import_meta_path(project).write_text(
+            json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+        return meta
 
 
 def toolchain_info() -> dict:
@@ -281,26 +287,31 @@ def _extract_wav(media: Path, out: Path, log) -> None:
         raise SeparationError("ffmpeg 抽取音轨失败：" + (err[-1] if err else "未知错误"))
 
 
-def _pump(stream, q) -> None:
+_EOF = object()
+
+
+def _pump(stream, q: queue.Queue) -> None:
     """按 \\r / \\n 切行，tqdm 的进度条只回车不换行。"""
     buf = ""
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
     try:
         while True:
             chunk = stream.read(256)
             if not chunk:
                 break
-            buf += chunk.decode("utf-8", "replace")
+            buf += decoder.decode(chunk)
             parts = re.split(r"[\r\n]", buf)
             buf = parts.pop()
             for part in parts:
                 if part.strip():
-                    q.append(part)
+                    q.put(part)
     except (OSError, ValueError):
         pass
     finally:
+        buf += decoder.decode(b"", final=True)
         if buf.strip():
-            q.append(buf)
-        q.append(None)
+            q.put(buf)
+        q.put(_EOF)
 
 
 def ensure(project: dict, progress=None, log=None, cancelled=None,
@@ -365,8 +376,9 @@ def _ensure_locked(project: dict, progress=None, log=None, cancelled=None,
     proc = subprocess.Popen(cmd, cwd=str(work), env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             bufsize=0, creationflags=CREATE_NO_WINDOW)
-    lines: list = []
-    threading.Thread(target=_pump, args=(proc.stdout, lines), daemon=True).start()
+    q: queue.Queue = queue.Queue()
+    t_pump = threading.Thread(target=_pump, args=(proc.stdout, q), daemon=True)
+    t_pump.start()
     last_pct = -1
     result = None
     error = ""
@@ -380,17 +392,18 @@ def _ensure_locked(project: dict, progress=None, log=None, cancelled=None,
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 pass
+            t_pump.join(timeout=2)
             _cleanup(mix, inst, tmp, voc if need_vocals else None)
             raise Cancelled()
-        item = lines.pop(0) if lines else None
-        if item is None:
-            if proc.poll() is not None:
+        try:
+            item = q.get(timeout=0.1)
+        except queue.Empty:
+            if proc.poll() is not None and not t_pump.is_alive() and q.empty():
                 break
-            time.sleep(0.1)
             continue
-        if item is None:
-            continue
-        text = item.strip()
+        if item is _EOF:
+            break
+        text = str(item).strip()
         if text.startswith(_RESULT):
             try:
                 result = json.loads(text[len(_RESULT):])
@@ -412,6 +425,18 @@ def _ensure_locked(project: dict, progress=None, log=None, cancelled=None,
             continue
         if text:
             log(text[:300])
+    t_pump.join(timeout=2)
+    while not q.empty():
+        tail_item = q.get_nowait()
+        if tail_item is not _EOF:
+            t_str = str(tail_item).strip()
+            if t_str.startswith(_RESULT):
+                try:
+                    result = json.loads(t_str[len(_RESULT):])
+                except ValueError:
+                    pass
+            elif t_str.startswith(_ERROR):
+                error = t_str[len(_ERROR):].strip()
     code = proc.wait()
     if cancelled():
         _cleanup(mix, inst, tmp, voc if need_vocals else None)

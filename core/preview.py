@@ -197,11 +197,20 @@ def tail_ass(workdir: Path, index: AssIndex, from_ms: int) -> Path:
 
 # ---------------------------------------------------------------- 命令
 def _sub_path(workdir: Path, path: Path) -> str:
-    """ffmpeg 的 subtitles 滤镜里用相对 workdir 的路径，避免 Windows 盘符转义。"""
+    """ffmpeg 的 subtitles 滤镜路径并转义 libavfilter 保留字符。"""
     try:
-        return Path(path).resolve().relative_to(Path(workdir).resolve()).as_posix()
+        raw = Path(path).resolve().relative_to(Path(workdir).resolve()).as_posix()
     except ValueError:
-        return Path(path).as_posix()
+        raw = Path(path).as_posix()
+    return (
+        raw.replace("\\", r"\\")
+        .replace(":", r"\:")
+        .replace("'", r"\'")
+        .replace("[", r"\[")
+        .replace("]", r"\]")
+        .replace(",", r"\,")
+        .replace(";", r"\;")
+    )
 
 
 def _sub_filter(workdir: Path, ass: Path) -> str:
@@ -296,19 +305,20 @@ def media_info(media: Path | None) -> dict:
                  "format=duration:stream=codec_type", "-of", "default=nw=1",
                  str(media)], capture_output=True, timeout=30,
                 creationflags=CREATE_NO_WINDOW)
-            text = proc.stdout.decode("utf-8", "replace")
-            duration = 0.0
-            for line in text.splitlines():
-                if line.startswith("duration="):
-                    try:
-                        duration = float(line.split("=", 1)[1])
-                    except ValueError:
-                        pass
-            info = {"duration_ms": int(round(duration * 1000)),
-                    "has_video": "codec_type=video" in text}
+            if proc.returncode == 0:
+                text = proc.stdout.decode("utf-8", "replace")
+                duration = 0.0
+                for line in text.splitlines():
+                    if line.startswith("duration="):
+                        try:
+                            duration = float(line.split("=", 1)[1])
+                        except ValueError:
+                            pass
+                info = {"duration_ms": int(round(duration * 1000)),
+                        "has_video": "codec_type=video" in text}
+                _MEDIA_CACHE[key] = (st.st_mtime_ns, st.st_size, info)
         except (OSError, subprocess.TimeoutExpired):
             pass
-    _MEDIA_CACHE[key] = (st.st_mtime_ns, st.st_size, info)
     return dict(info)
 
 
@@ -332,13 +342,18 @@ def proxy_ready(workdir: Path, media: Path | None) -> bool:
         if not proxy.is_file() or proxy.stat().st_size < 65536:
             return False
         meta = json.loads(meta_p.read_text(encoding="utf-8"))
+        if not isinstance(meta, dict):
+            return False
         st = media.stat()
     except (OSError, ValueError):
         return False
-    return (int(meta.get("version", 0)) == PROXY_VERSION
-            and meta.get("source") == media.name
-            and int(meta.get("source_size", -1)) == st.st_size
-            and int(meta.get("source_mtime", -1)) == st.st_mtime_ns)
+    try:
+        return (int(meta.get("version", 0)) == PROXY_VERSION
+                and meta.get("source") == media.name
+                and int(meta.get("source_size", -1)) == st.st_size
+                and int(meta.get("source_mtime", -1)) == st.st_mtime_ns)
+    except (TypeError, ValueError):
+        return False
 
 
 _PROXY_VF = (f"scale={PREVIEW_W}:{PREVIEW_H}:force_original_aspect_ratio=decrease,"

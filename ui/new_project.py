@@ -283,7 +283,7 @@ class NewProjectDialog(QDialog):
                 album=album)
             self._apply_singer_match(p, Path(path).name)
             name = self._copy_local(p, path)
-            if not name:
+            if self._closing or not name:
                 projects.delete(p["id"])
                 return
             outdir = projects.project_dir(p)

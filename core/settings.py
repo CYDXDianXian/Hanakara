@@ -790,6 +790,8 @@ def load() -> dict:
         raw = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
         if isinstance(raw, dict):
             data.update({k: v for k, v in raw.items() if k in _DEFAULTS})
+            if "style_groups" not in raw:
+                data.pop("style_groups", None)
     except (OSError, ValueError):
         pass
     return _normalize_payload(data)

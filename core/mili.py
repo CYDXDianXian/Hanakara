@@ -11,6 +11,7 @@ MiliKara 是离线命令行工具，自带 Python / wav2vec2 模型 / ffmpeg，�
 """
 from __future__ import annotations
 
+import codecs
 import copy
 import difflib
 import json
@@ -121,11 +122,12 @@ def _explicit_manual_starts(project: dict) -> dict[tuple[int, int], int]:
     for key, value in (project.get("manual_anchors") or {}).items():
         try:
             page_s, line_s = str(key).split(":", 1)
+            page_i, line_i = int(page_s), int(line_s)
             start = int(value)
         except (TypeError, ValueError):
             continue
         if start >= 0:
-            out[(int(page_s), int(line_s))] = start
+            out[(page_i, line_i)] = start
     return out
 
 
@@ -169,7 +171,7 @@ def _fill_starts(lines: list[dict]) -> int:
     first, last = known[0], known[-1]
     t = int(starts[first])
     for i in range(first - 1, -1, -1):
-        t = max(0, t - _estimate_ms(lines[i + 1]))
+        t = max(0, t - _estimate_ms(lines[i]))
         starts[i] = t
     t = int(starts[last])
     for i in range(last + 1, len(starts)):
@@ -182,7 +184,7 @@ def _fill_starts(lines: list[dict]) -> int:
         total = max(1, sum(_estimate_ms(lines[k]) for k in range(a, b)))
         acc = int(starts[a])
         for k in range(a + 1, b):
-            acc += span * _estimate_ms(lines[k]) / total
+            acc += span * _estimate_ms(lines[k - 1]) / total
             starts[k] = max(int(starts[k - 1]), int(acc))
     for i, line in enumerate(lines):
         line["start"] = int(starts[i])
@@ -316,7 +318,7 @@ def _extract_wav(media: Path, out: Path, ffmpeg: str) -> Path:
         try:
             proc = subprocess.run(cmd, capture_output=True, timeout=1800,
                                   creationflags=CREATE_NO_WINDOW)
-        except OSError as exc:
+        except (OSError, subprocess.TimeoutExpired) as exc:
             errors.append(f"{Path(exe).name}: {exc}")
             continue
         if proc.returncode == 0 and out.is_file():
@@ -357,12 +359,13 @@ def _env(runtime: Path, home: Path) -> dict:
 def _pump(stream, sink: queue.Queue) -> None:
     """把子进程输出按 \\r / \\n 切行推给队列；MiliKara 的进度是 \\r 不换行。"""
     buf = ""
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
     try:
         while True:
             chunk = stream.read(256)
             if not chunk:
                 break
-            buf += chunk.decode("utf-8", "replace")
+            buf += decoder.decode(chunk)
             parts = re.split(r"[\r\n]", buf)
             buf = parts.pop()
             for part in parts:
@@ -371,6 +374,7 @@ def _pump(stream, sink: queue.Queue) -> None:
     except (OSError, ValueError):
         pass
     finally:
+        buf += decoder.decode(b"", final=True)
         if buf.strip():
             sink.put(buf)
         sink.put(None)
@@ -502,8 +506,10 @@ def _convert_line(our_line: dict, mk_line: dict, mk_units: list[dict]) -> dict:
         right = starts[j] if j < n else line_end
         count = j - i
         for k in range(count):
-            starts[i + k] = int(left + round((right - left) * k
-                                             / max(1, count + (1 if j < n else 0))))
+            if i > 0:
+                starts[i + k] = int(left + round((right - left) * (k + 1) / (count + 1)))
+            else:
+                starts[i + k] = int(left + round((right - left) * k / max(1, count)))
         i = j
     for i in range(1, n):
         if starts[i] < starts[i - 1]:  # type: ignore[operator]
@@ -534,7 +540,8 @@ def _unit_starts(line: dict) -> list[int]:
     return out
 
 
-def convert(project: dict, align: dict) -> tuple[dict, dict]:
+def convert(project: dict, align: dict,
+            runnable_ids: set[int] | None = None) -> tuple[dict, dict]:
     """MiliKara alignment.json → 工作台 ③ artifact，按页 / 行 / 音组织。"""
     source = dict(project)
     # 只用 ① 歌词 / ② 注音；不带旧的时间轴兜底
@@ -544,6 +551,8 @@ def convert(project: dict, align: dict) -> tuple[dict, dict]:
 
     flat: list[tuple[int, int, dict]] = []
     for pi, page in enumerate(base.get("pages") or []):
+        if runnable_ids is not None and pi not in runnable_ids:
+            continue
         for li, line in enumerate(page.get("lines") or []):
             flat.append((pi, li, line))
     if not flat:
@@ -727,11 +736,16 @@ def align_project(project: dict, workdir: Path, runtime: Path, progress, log,
     runnable_ids = {int(p["page"]) for p in runnable}
     lines = [line for line in all_lines if int(line["page"]) in runnable_ids]
     mode = "lrc" if any(int(p["anchors"]) > 0 for p in runnable) else "plain"
-    anchors = _fill_starts(lines) if mode == "lrc" else 0
     if mode == "lrc":
+        by_page: dict[int, list[dict]] = {}
+        for line in lines:
+            by_page.setdefault(int(line["page"]), []).append(line)
+        anchors = sum(_fill_starts(pl) for pl in by_page.values())
         # 多页歌词按 LRC 时间排序后喂给引擎；convert 仍按页/行文本映射回各页。
         lines.sort(key=lambda line: (int(line.get("start") or 0),
                                      int(line["page"])))
+    else:
+        anchors = 0
     if skipped:
         log(f"跳过无锚点歌词页：{'、'.join(skipped)}"
             "，补 LRC 锚点后再跑可一起对齐")
@@ -749,12 +763,38 @@ def align_project(project: dict, workdir: Path, runtime: Path, progress, log,
     if proj.exists():
         shutil.rmtree(proj, ignore_errors=True)
 
+    def _wav_matches(wav_path: Path, src_path: Path) -> bool:
+        if not wav_path.is_file():
+            return False
+        sig_path = wav_path.with_suffix(".sig.json")
+        try:
+            st = src_path.stat()
+            sig = json.loads(sig_path.read_text(encoding="utf-8"))
+            return (isinstance(sig, dict)
+                    and sig.get("path") == str(src_path.resolve())
+                    and sig.get("size") == st.st_size
+                    and sig.get("mtime_ns") == st.st_mtime_ns)
+        except (OSError, ValueError):
+            return False
+
+    def _write_wav_sig(wav_path: Path, src_path: Path) -> None:
+        try:
+            st = src_path.stat()
+            wav_path.with_suffix(".sig.json").write_text(json.dumps({
+                "path": str(src_path.resolve()),
+                "size": st.st_size,
+                "mtime_ns": st.st_mtime_ns,
+            }), encoding="utf-8")
+        except OSError:
+            pass
+
     if vocal_mode:
         log(f"对齐输入：导入人声 {vocals.name}；不依赖工程里的伴奏分轨")
         wav = mili / "audio_vocals16k.wav"
-        if not wav.is_file() or wav.stat().st_mtime < vocals.stat().st_mtime:
+        if not _wav_matches(wav, vocals):
             progress(3, "抽取 16k 音频")
             _extract_wav(vocals, wav, info.get("ffmpeg") or "")
+            _write_wav_sig(wav, vocals)
             log(f"音频已就绪：{wav.name} {wav.stat().st_size / 1048576:.1f}MB")
         audio_role = "original"
     elif stem_mode:
@@ -763,9 +803,10 @@ def align_project(project: dict, workdir: Path, runtime: Path, progress, log,
         audio_role = "vocals"
     else:
         wav = mili / "audio16k.wav"
-        if not wav.is_file() or wav.stat().st_mtime < media.stat().st_mtime:
+        if not _wav_matches(wav, media):
             progress(3, "抽取 16k 音频")
             _extract_wav(media, wav, info.get("ffmpeg") or "")
+            _write_wav_sig(wav, media)
             log(f"音频已就绪：{wav.name} {wav.stat().st_size / 1048576:.1f}MB")
         audio_role = "original"
 
@@ -802,7 +843,7 @@ def align_project(project: dict, workdir: Path, runtime: Path, progress, log,
         raise MiliError(f"alignment.json 读取失败：{exc}") from exc
 
     progress(96, "转换时间轴")
-    artifact, meta = convert(project, align)
+    artifact, meta = convert(project, align, runnable_ids=runnable_ids)
     if skipped:
         # 本次跳过的页保留工程里原有时间轴，不清成默认 0:00–0:05
         old_pages = {str(page.get("name") or ""): page

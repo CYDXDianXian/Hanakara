@@ -40,14 +40,17 @@ def _load_pages(project: dict) -> list[dict]:
     out: list[dict] = []
     for pg in pages:
         if "original" in pg or "translation" in pg:
-            out.append({"name": pg.get("name") or "原词",
-                        "original": pg.get("original") or "",
-                        "translation": pg.get("translation") or "",
-                        "combined": pg.get("combined") or ""})
+            rec = {"name": pg.get("name") or "原词",
+                   "original": pg.get("original") or "",
+                   "translation": pg.get("translation") or "",
+                   "combined": pg.get("combined") or ""}
         else:
-            out.append({"name": pg.get("name") or "原词",
-                        "original": pg.get("text") or "",
-                        "translation": "", "combined": ""})
+            rec = {"name": pg.get("name") or "原词",
+                   "original": pg.get("text") or "",
+                   "translation": "", "combined": ""}
+        if pg.get("verbatim"):
+            rec["verbatim"] = copy.deepcopy(pg["verbatim"])
+        out.append(rec)
     # 旧版「原词 + 译词」两页 → 合成一页的原词/翻译
     if len(out) >= 2 and out[1]["name"].startswith("译词") and not out[0]["translation"]:
         out[0]["translation"] = out[1]["original"]
@@ -224,6 +227,10 @@ class _FindReplaceDialog(dialogs.MiuixDialog):
         self.find_edit.returnPressed.connect(self.find_next)
         btns.addWidget(self.btn_find)
         if replace_mode:
+            ro = self._editor is not None and self._editor.isReadOnly()
+            self.btn_replace.setEnabled(not ro)
+            self.btn_replace_all.setEnabled(not ro)
+            self.replace_edit.setEnabled(not ro)
             btns.addWidget(self.btn_replace)
             btns.addWidget(self.btn_replace_all)
         else:
@@ -275,7 +282,7 @@ class _FindReplaceDialog(dialogs.MiuixDialog):
         needle = self.find_edit.text()
         repl = self.replace_edit.text()
         ed = self._editor
-        if not needle or ed is None:
+        if not needle or ed is None or ed.isReadOnly():
             return False
         if isinstance(ed, QLineEdit):
             sel = ed.selectedText()
@@ -298,7 +305,7 @@ class _FindReplaceDialog(dialogs.MiuixDialog):
         needle = self.find_edit.text()
         repl = self.replace_edit.text()
         ed = self._editor
-        if not needle or ed is None:
+        if not needle or ed is None or ed.isReadOnly():
             return 0
         if isinstance(ed, QLineEdit):
             txt = ed.text()
@@ -569,11 +576,18 @@ class MainWindow(QWidget):
             self.toast.reposition()
 
     # ------------------------------------------------------------ 导航
+    def _shutdown_all_pages(self, *, final: bool = False) -> None:
+        self.edit_page.online_panel.shutdown()
+        self.reading_page.flush_autosave()
+        self.reading_page.shutdown()
+        self.auto_page.shutdown()
+        self.align_page.shutdown(final=final)
+        self.template_page.shutdown()
+        self.render_page.shutdown()
+
     def _go_home(self) -> None:
         if self.project:
-            self.align_page.shutdown()
-            self.template_page.shutdown_preview()
-            self.render_page.stop_render()
+            self._shutdown_all_pages(final=False)
             self._commit_text()
             self._commit_pages()
         self.project = None
@@ -697,6 +711,9 @@ class MainWindow(QWidget):
             return
         # 离开④前先停播并结算未落盘文本，再兜底保存手动补时轴的锚点，
         # 保证紧接着刷新的 ③ 计划里已经能看到这些锚点。
+        prev_stage = self._current_stage_key()
+        if prev_stage == "reading" and key != "reading":
+            self.reading_page.flush_autosave()
         if key != "align" and hasattr(self, "align_page"):
             self.align_page.stop_playback()
             manual = self.align_page.manual_anchor_times()
@@ -1134,19 +1151,34 @@ class MainWindow(QWidget):
                 ok_text="确定重置", danger=True):
             return
         p = self.project
+        self.reading_page.shutdown()
+        self.auto_page.shutdown()
+        self.align_page.shutdown(final=False)
+        self.template_page.shutdown()
+        self.render_page.shutdown()
         work = projects.workdir(p)
         shutil.rmtree(work, ignore_errors=True)
         p["lyrics"]["raw"] = ""
+        p["lyrics"]["pages"] = [{"name": "主词", "original": "",
+                                 "translation": "", "combined": ""}]
+        p["lyrics"]["language_mode"] = "bilingual"
+        p.pop("manual_anchors", None)
         p["stages"] = pipeline.new_project()["stages"]
         p["artifacts"] = {}
         p.pop("align_backup", None)
         projects.save(p)
-        self.edit_page.set_pages([{"name": "主词", "original": "",
-                                   "translation": "", "combined": ""}])
+        default_pages = [{"name": "主词", "original": "",
+                          "translation": "", "combined": ""}]
+        self.edit_page.set_pages(default_pages)
         self.edit_page.set_language_mode("bilingual")
+        self.reading_page.set_project(p, default_pages, None)
+        self.auto_page.set_project(p)
         self.align_page.set_project(p, reload=True)
         self.template_page.set_project(p)
         self.render_page.set_project(p)
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+        self._last_project_snap = self._project_snapshot(p)
         self._note("项目已重置")
         self._toast("项目已重置")
         self._refresh()
@@ -1278,7 +1310,7 @@ class MainWindow(QWidget):
 
     def _edit_cut(self) -> None:
         ed = self._active_text_editor()
-        if ed is not None:
+        if ed is not None and not ed.isReadOnly():
             ed.cut()
 
     def _edit_copy(self) -> None:
@@ -1288,7 +1320,7 @@ class MainWindow(QWidget):
 
     def _edit_paste(self) -> None:
         ed = self._active_text_editor()
-        if ed is not None:
+        if ed is not None and not ed.isReadOnly():
             ed.paste()
 
     def _open_find_replace(self, *, replace_mode: bool = False) -> None:
@@ -1320,8 +1352,11 @@ class MainWindow(QWidget):
 
         ed = self._active_text_editor()
         has_ed = ed is not None
-        for a in (act_cut, act_copy, act_paste, act_find, act_replace):
-            a.setEnabled(has_ed)
+        can_write = has_ed and not ed.isReadOnly()
+        act_copy.setEnabled(has_ed)
+        act_find.setEnabled(has_ed)
+        for a in (act_cut, act_paste, act_replace):
+            a.setEnabled(can_write)
 
         act_undo.triggered.connect(self._edit_undo)
         act_redo.triggered.connect(self._edit_redo)
@@ -1350,9 +1385,7 @@ class MainWindow(QWidget):
         super().changeEvent(e)
 
     def closeEvent(self, e):  # noqa: N802
-        self.align_page.shutdown(final=True)
-        self.template_page.shutdown_preview()
-        self.render_page.shutdown()
+        self._shutdown_all_pages(final=True)
         if self.project:
             self._commit_text()
             self._commit_pages()

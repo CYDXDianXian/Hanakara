@@ -1124,6 +1124,10 @@ class TemplatePage(QWidget):
         if not self.project:
             return
         self.project["template_extras"] = self._extras_config()
+        try:
+            projects.save(self.project)
+        except OSError:
+            pass
         self.dataChanged.emit()
 
     def _open_singer_card_editor(self) -> None:
@@ -1497,7 +1501,7 @@ class TemplatePage(QWidget):
             self._sync_selection_ui()
             self._press_used = True
             self._paint_active = True
-            self._paint_value = True
+            self._paint_value = row in self._checked
             return
         self._long_press.start()
 
@@ -1734,6 +1738,9 @@ class TemplatePage(QWidget):
         name = self._binding_singer
         if not name or not label:
             return
+        prev_key = self._singer_shortcuts.get(name)
+        if prev_key and prev_key != label:
+            self._shortcut_to_singer.pop(prev_key, None)
         old = self._shortcut_to_singer.get(label)
         conflict = ""
         if old and old != name:
@@ -1792,11 +1799,11 @@ class TemplatePage(QWidget):
                 return False
             self._bind_shortcut(label)
             return True
-        if event.isAutoRepeat():
-            return True
         label = self._shortcut_key_label(event)
         if not label or label not in self._shortcut_to_singer:
             return False
+        if event.isAutoRepeat():
+            return True
         if label not in self._pressed_keys:
             self._pressed_keys.add(label)
             if label not in self._pressed_order:
@@ -2674,14 +2681,15 @@ class TemplatePage(QWidget):
         self.status_msg.setStyleSheet("color:#2A6BDB; font-size:12px;")
         params = self._params()
         self.project["template_extras"] = params["extras"]
+        pid = (self.project or {}).get("id")
         job = TemplateJob(self.project, projects.workdir(self.project),
                           params, self)
         self.job = job
-        job.progressed.connect(self._on_progress)
-        job.logged.connect(self._on_log)
-        job.done.connect(self._on_done)
-        job.failed.connect(self._on_failed)
-        job.finished.connect(self._clear_job)
+        job.progressed.connect(lambda pct, msg, j=job, p=pid: self._on_progress(pct, msg, j, p))
+        job.logged.connect(lambda line, j=job, p=pid: self._on_log(line, j, p))
+        job.done.connect(lambda payload, j=job, p=pid: self._on_done(payload, j, p))
+        job.failed.connect(lambda err, j=job, p=pid: self._on_failed(err, j, p))
+        job.finished.connect(lambda j=job: self._clear_job(j))
         job.start()
 
     def _cancel(self) -> None:
@@ -2690,7 +2698,10 @@ class TemplatePage(QWidget):
             self.status_msg.setText("取消中…")
             self.btn_cancel.setEnabled(False)
 
-    def _clear_job(self) -> None:
+    def _clear_job(self, job=None) -> None:
+        if job is not None and job is not self.job:
+            job.deleteLater()
+            return
         if self.job is not None:
             self.job.deleteLater()
             self.job = None
@@ -2704,17 +2715,23 @@ class TemplatePage(QWidget):
         if not running:
             self._refresh_run_state()
 
-    def _on_progress(self, pct: int, msg: str) -> None:
+    def _on_progress(self, pct: int, msg: str, job=None, pid=None) -> None:
+        if job is not None and (job is not self.job or pid != (self.project or {}).get("id")):
+            return
         self.progress.setValue(max(0, min(100, pct)))
         self.status_msg.setText(f"{msg} {pct}%")
         self.status_msg.setStyleSheet("color:#2A6BDB; font-size:11px;")
         self.status_hint.setText(f"正在生成：{msg}…")
 
-    def _on_log(self, line: str) -> None:
+    def _on_log(self, line: str, job=None, pid=None) -> None:
+        if job is not None and (job is not self.job or pid != (self.project or {}).get("id")):
+            return
         self._log_lines.append(line)
         del self._log_lines[:-200]
 
-    def _on_done(self, payload: dict) -> None:
+    def _on_done(self, payload: dict, job=None, pid=None) -> None:
+        if job is not None and (job is not self.job or pid != (self.project or {}).get("id")):
+            return
         meta = payload.get("meta") or {}
         self._set_running(False)
         self.progress.setValue(100)
@@ -2733,7 +2750,9 @@ class TemplatePage(QWidget):
             f"模板已应用：{meta.get('events', 0)} 条事件 · {meta.get('elapsed_s', '—')}s")
         self.player.reload()
 
-    def _on_failed(self, err: str) -> None:
+    def _on_failed(self, err: str, job=None, pid=None) -> None:
+        if job is not None and (job is not self.job or pid != (self.project or {}).get("id")):
+            return
         self._set_running(False)
         if err == "已取消":
             self.status_msg.setText("已取消")
@@ -2802,14 +2821,15 @@ class TemplatePage(QWidget):
             self.notified.emit("先打开工程")
             return
         dlg = SingerManagerDialog(self.project, self)
-        if dlg.exec():
-            self._refresh_singer_list()
-            self._refresh_ruby_model()
-            if dlg.applied:
-                singer = (self.project.get("theme") or {}).get("singer") or ""
-                self.status_hint.setText(
-                    f"已应用歌手配色：{singer}；重新应用模板后生效")
-                self.notified.emit(f"已应用歌手配色：{singer}")
+        accepted = dlg.exec()
+        self._refresh_singer_list()
+        self._refresh_ruby_model()
+        self._sync_singer_card_availability()
+        if accepted and dlg.applied:
+            singer = (self.project.get("theme") or {}).get("singer") or ""
+            self.status_hint.setText(
+                f"已应用歌手配色：{singer}；重新应用模板后生效")
+            self.notified.emit(f"已应用歌手配色：{singer}")
 
     # ------------------------------------------------------------------ 播放
     def stop_preview(self) -> None:
@@ -2827,6 +2847,26 @@ class TemplatePage(QWidget):
         self._auto_scroll_hold = False
         self.stop_preview()
         super().hideEvent(event)
+
+    def shutdown(self) -> None:
+        """回工作区 / 关窗口：停掉模板任务与播放器预览。"""
+        job = self.job
+        self.job = None
+        if job is not None:
+            for sig in ("progressed", "logged", "done", "failed", "finished"):
+                s = getattr(job, sig, None)
+                if s is not None:
+                    try:
+                        s.disconnect()
+                    except (RuntimeError, TypeError):
+                        pass
+            if job.isRunning():
+                job.cancel()
+                job.wait(4000)
+            if not job.isRunning():
+                job.deleteLater()
+        self._running = False
+        self.shutdown_preview()
 
     def shutdown_preview(self) -> None:
         """回工作区 / 关窗口：播放和后台代理都停掉。"""

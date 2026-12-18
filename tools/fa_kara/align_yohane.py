@@ -9,6 +9,7 @@ os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
 import time
 
 import torch
+import torchaudio
 from torchaudio.functional import TokenSpan, merge_tokens, resample
 from torchaudio.pipelines import MMS_FA
 from torchaudio.pipelines._wav2vec2 import aligner

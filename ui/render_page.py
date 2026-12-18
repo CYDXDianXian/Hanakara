@@ -610,9 +610,22 @@ class RenderPage(QWidget):
     def set_project(self, project: dict | None) -> None:
         changed = project is not self.project
         if changed and self.sep_job is not None:
-            self.sep_job.cancel()
-            self.sep_job.wait(3000)
+            job = self.sep_job
             self.sep_job = None
+            for sig in ("progressed", "done", "failed", "finished"):
+                s = getattr(job, sig, None)
+                if s is not None:
+                    try:
+                        s.disconnect()
+                    except (RuntimeError, TypeError):
+                        pass
+            job.cancel()
+            job.wait(3000)
+        if changed:
+            for tr in self.tracks.values():
+                tr["import_path"] = ""
+                tr["import_label"].setText("未选择")
+                tr["import_label"].setToolTip("")
         self.project = project
         if not self._running:
             self._render_phase = "idle"
@@ -718,7 +731,7 @@ class RenderPage(QWidget):
     def _sync_tags_from_name(self) -> None:
         text = self.name_edit.text()
         match = re.match(r"^[\[【]([^\]】]*)[\]】]\s*", text)
-        current = self._tags
+        current: list[str] = []
         if match:
             raw = match.group(1).replace("／", "/")
             current = [t.strip() for t in raw.split("/") if t.strip()]
@@ -887,7 +900,7 @@ class RenderPage(QWidget):
     def _track_status(self, item: dict) -> tuple[str, str]:
         if self._import_missing(item):
             return "待选择文件", C["warn"]
-        if item["kind"] == "inst" and self._sep_state != "ready":
+        if item["kind"] == "inst" and item["format"] != "import" and self._sep_state != "ready":
             return "伴奏未就绪", C["warn"]
         if self._render_phase == "encoding":
             return "视频轨压制中", C["accent"]
@@ -1154,15 +1167,17 @@ class RenderPage(QWidget):
         self._append_log("开始分离伴奏：MelBand RoFormer，MiliKara 内置")
         job = SeparationJob(self.project, self)
         self.sep_job = job
-        job.progressed.connect(self._on_sep_progress)
-        job.done.connect(self._on_sep_done)
-        job.failed.connect(self._on_sep_failed)
+        job.progressed.connect(lambda pct, msg, j=job: self._on_sep_progress(pct, msg, j))
+        job.done.connect(lambda meta, j=job: self._on_sep_done(meta, j))
+        job.failed.connect(lambda err, j=job: self._on_sep_failed(err, j))
         job.finished.connect(job.deleteLater)
         job.start()
         if manual:
             self.notified.emit("开始分离伴奏")
 
-    def _on_sep_progress(self, pct: int, msg: str) -> None:
+    def _on_sep_progress(self, pct: int, msg: str, job=None) -> None:
+        if job is not None and job is not self.sep_job:
+            return
         self.status_hint.setText(f"伴奏分离中 {pct}%")
         self.sepProgress.emit(pct, msg)
         for mark in (10, 50, 90):
@@ -1170,7 +1185,9 @@ class RenderPage(QWidget):
                 self._sep_logged.add(mark)
                 self._append_log(f"伴奏分离进度：{mark}%")
 
-    def _on_sep_done(self, meta: dict) -> None:
+    def _on_sep_done(self, meta: dict, job=None) -> None:
+        if job is not None and job is not self.sep_job:
+            return
         self.sep_job = None
         self._sep_state = "ready"
         self._sep_size = int(meta.get("instrumental_size") or 0)
@@ -1182,7 +1199,9 @@ class RenderPage(QWidget):
         self.sepDone.emit(meta)
         self.notified.emit("伴奏已就绪")
 
-    def _on_sep_failed(self, err: str) -> None:
+    def _on_sep_failed(self, err: str, job=None) -> None:
+        if job is not None and job is not self.sep_job:
+            return
         self.sep_job = None
         self._sep_state = "failed"
         self._sep_reason = err
@@ -1350,10 +1369,10 @@ class RenderPage(QWidget):
         self._refresh_run_state()
         job = RenderJob(self.project, projects.workdir(self.project), p, self)
         self.render_job = job
-        job.progressed.connect(self._on_render_progress)
-        job.logged.connect(self._append_log)
-        job.done.connect(self._on_render_done)
-        job.failed.connect(self._on_render_failed)
+        job.progressed.connect(lambda pct, msg, j=job: self._on_render_progress(pct, msg, j))
+        job.logged.connect(lambda line, j=job: self._append_log(line) if j is self.render_job else None)
+        job.done.connect(lambda payload, j=job: self._on_render_done(payload, j))
+        job.failed.connect(lambda err, j=job: self._on_render_failed(err, j))
         job.finished.connect(job.deleteLater)
         job.start()
 
@@ -1363,7 +1382,9 @@ class RenderPage(QWidget):
             self.status_hint.setText("取消中…")
             self._append_log("请求取消压制")
 
-    def _on_render_progress(self, pct: int, msg: str) -> None:
+    def _on_render_progress(self, pct: int, msg: str, job=None) -> None:
+        if job is not None and job is not self.render_job:
+            return
         self.progress.show()
         self.progress.setValue(max(0, min(100, pct)))
         self.status_hint.setText(msg)
@@ -1390,7 +1411,9 @@ class RenderPage(QWidget):
             self._set_preview_status("mux", "已完成", C["ok"], None)
             self._set_preview_status("side", "已完成", C["ok"], None)
 
-    def _on_render_done(self, payload: dict) -> None:
+    def _on_render_done(self, payload: dict, job=None) -> None:
+        if job is not None and job is not self.render_job:
+            return
         self.render_job = None
         self._set_running(False)
         self._render_result = payload
@@ -1404,7 +1427,9 @@ class RenderPage(QWidget):
         self.finished.emit(payload)
         self.notified.emit("压制完成")
 
-    def _on_render_failed(self, err: str) -> None:
+    def _on_render_failed(self, err: str, job=None) -> None:
+        if job is not None and job is not self.render_job:
+            return
         self.render_job = None
         self._set_running(False)
         self._render_phase = "idle" if err == "已取消" else "failed"
@@ -1429,16 +1454,32 @@ class RenderPage(QWidget):
             QUrl.fromLocalFile(str(projects.project_dir(self.project))))
 
     def stop_render(self) -> None:
-        if self.render_job is not None:
-            self.render_job.cancel()
-            self.render_job.wait(8000)
-            self.render_job = None
+        job = self.render_job
+        self.render_job = None
+        if job is not None:
+            for sig in ("progressed", "logged", "done", "failed", "finished"):
+                s = getattr(job, sig, None)
+                if s is not None:
+                    try:
+                        s.disconnect()
+                    except (RuntimeError, TypeError):
+                        pass
+            job.cancel()
+            job.wait(8000)
         self._set_running(False)
 
     def shutdown(self) -> None:
-        for job in (self.sep_job, self.render_job):
-            if job is not None:
-                job.cancel()
-                job.wait(5000)
+        jobs = (self.sep_job, self.render_job)
         self.sep_job = None
         self.render_job = None
+        for job in jobs:
+            if job is not None:
+                for sig in ("progressed", "logged", "done", "failed", "finished"):
+                    s = getattr(job, sig, None)
+                    if s is not None:
+                        try:
+                            s.disconnect()
+                        except (RuntimeError, TypeError):
+                            pass
+                job.cancel()
+                job.wait(5000)

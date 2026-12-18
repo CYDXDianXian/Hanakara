@@ -210,7 +210,7 @@ def validate_lyrics(text: str) -> dict:
             add(i, "warn", "long", f"这一行 {n} 字，超过 {MAX_LINE_CHARS}，建议拆行")
 
         # 中日混排：假名 + 简体专用字。宁可漏报，也不误报正常日文汉字。
-        if KANA_ANY_RE.search(body) and re.search(SIMPLIFIED_ONLY, body):
+        if KANA_ANY_RE.search(body) and any(ch in SIMPLIFIED_ONLY for ch in body):
             add(i, "warn", "mixed_lang", "疑似中日混排，FA-Kara 会整行失败")
 
     stats["frozen"] = stats["effective"]

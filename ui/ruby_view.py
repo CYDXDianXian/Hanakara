@@ -565,8 +565,7 @@ class RubyLyricsView(QWidget):
                 visual, QRectF(rect.left(), 0.0,
                                max(1.0, rect.width()), 0.0))
             p.setPen(Qt.NoPen)
-            p.setBrush(QBrush(brush) if not isinstance(brush, QColor)
-                       else QBrush(brush))
+            p.setBrush(QBrush(brush))
             p.drawRect(bar)
         display = str(visual.get("base") or "·")
         if not self._literal_units and display in ("", "#"):

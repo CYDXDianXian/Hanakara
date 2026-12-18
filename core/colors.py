@@ -65,8 +65,8 @@ def qcolor_to_html(color: QColor | str) -> str:
 
 def parse_color(text: str, fallback: str = "#FFFFFF") -> QColor:
     text = str(text or "").strip()
-    if text.startswith("&") or text.upper().startswith("H"):
-        return ass_to_qcolor(text)
+    if _ASS_RE.match(text):
+        return ass_to_qcolor(text, qcolor_to_ass(fallback))
     qc = QColor(text)
     if not qc.isValid():
         qc = QColor(fallback)

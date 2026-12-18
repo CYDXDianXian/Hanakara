@@ -54,14 +54,12 @@ _COLOR_KV_RE = re.compile(
 _ASS_HEX_RE = re.compile(r"H([0-9A-Fa-f]{6,8})", re.IGNORECASE)
 
 def _normalize_ass_color(value: str) -> str:
-    """将 ASS color_table 里的颜色规范为 &HAABBGGRR&，兼容多余 &、小写与 6 位 hex。"""
+    """将 ASS color_table 里的颜色规范为 &HAABBGGRR&，兼容多余 &、小写与 6/7/8 位 hex。"""
     match = _ASS_HEX_RE.search(str(value or ""))
     if not match:
         return "&H00FFFFFF&"
     digits = match.group(1).upper()
-    if len(digits) == 6:
-        return f"&H00{digits}&"
-    return f"&H{digits}&"
+    return f"&H{digits.zfill(8)}&"
 
 
 def _normalize(text: str) -> str:
@@ -120,11 +118,9 @@ def _load_raw() -> list[dict]:
     try:
         data = json.loads(SINGERS_PATH.read_text(encoding="utf-8"))
         if isinstance(data, dict):
-            data = data.get("singers") or []
+            data = data.get("singers")
         if isinstance(data, list):
-            out = [_record(x) for x in data if isinstance(x, dict)]
-            if out:
-                return out
+            return [_record(x) for x in data if isinstance(x, dict)]
     except (OSError, ValueError):
         pass
     defaults = [_record(x) for x in DEFAULT_SINGERS]
@@ -192,9 +188,7 @@ def project_singers(project: dict | None) -> list[dict]:
         return []
     raw = project.get("singers")
     if isinstance(raw, list):
-        records = [_record(x) for x in raw if isinstance(x, dict)]
-        if records:
-            return records
+        return [_record(x) for x in raw if isinstance(x, dict)]
     theme = project.get("theme") or {}
     if theme.get("singer"):
         return [record_from_theme(theme)]
@@ -452,6 +446,8 @@ AI_IMPORT_PROMPT = """请将我提供的歌手/角色资料整理为标准 JSON 
 3. `primary`（可选）：代表色，优先填 `#RRGGBB` 十六进制颜色（也可填 ASS `&H00BBGGRR&`）；未知时填 `#FFFFFF`。"""
 
 _HTML_HEX_RE = re.compile(r"^#?([0-9A-Fa-f]{6})$")
+_HTML_HASH_HEX_RE = re.compile(r"^#([0-9A-Fa-f]{6})$")
+_STRICT_ASS_HEX_RE = re.compile(r"^&?H([0-9A-Fa-f]{6,8})&*$")
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json|JSON)?\s*\n?|\n?\s*```\s*$")
 
 
@@ -464,7 +460,7 @@ def _normalize_color_input(value: str) -> str:
         hx = m_html.group(1).upper()
         rr, gg, bb = hx[0:2], hx[2:4], hx[4:6]
         return f"&H00{bb}{gg}{rr}&"
-    if _ASS_HEX_RE.search(raw):
+    if _STRICT_ASS_HEX_RE.match(raw):
         return _normalize_ass_color(raw)
     return "&H00FFFFFF&"
 
@@ -501,6 +497,9 @@ def parse_manual_import(text: str) -> tuple[list[dict], list[str]]:
                 warnings.append(f"第 {idx} 项缺少 name 字段，已跳过")
                 continue
             rec["primary"] = _normalize_color_input(item.get("primary") or rec["primary"])
+            for ckey in ("secondary", "outline", "shadow"):
+                if item.get(ckey):
+                    rec[ckey] = _normalize_color_input(item.get(ckey))
             rec["aliases"] = _dedupe_aliases(rec["name"], rec["aliases"])
             records.append(rec)
         return records, warnings
@@ -518,7 +517,7 @@ def parse_manual_import(text: str) -> tuple[list[dict], list[str]]:
         color_raw = ""
         if len(parts) == 2:
             p1 = parts[1]
-            if _HTML_HEX_RE.match(p1) or _ASS_HEX_RE.search(p1):
+            if _HTML_HASH_HEX_RE.match(p1) or _STRICT_ASS_HEX_RE.match(p1):
                 color_raw = p1
             else:
                 aliases_raw = p1

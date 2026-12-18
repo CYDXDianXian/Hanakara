@@ -305,6 +305,7 @@ class SingerManagerDialog(dialogs.MiuixDialog):
     def _select_row(self, side: str, row: int) -> None:
         target = self.left if side == "global" else self.right
         if target.count() == 0:
+            self._index = -1
             return
         for r in range(target.count()):
             item = target.item(r)
@@ -344,14 +345,17 @@ class SingerManagerDialog(dialogs.MiuixDialog):
         self._select_row("global", min(self._index, len(self.global_records) - 1))
 
     def _import_from_ass(self) -> None:
-        choices = ["内置模板 template_k1k2.ass", "选择其他 ASS 模板文件..."]
+        choices = [
+            ("builtin", "内置模板 template_k1k2.ass", "Primary"),
+            ("file", "选择其他 ASS 模板文件...", "Secondary"),
+        ]
         picked = dialogs.ask_choice(
             self, "从 ASS 模板导入歌手",
             "选择要解析 color_table 的模板来源：", choices,
         )
         if not picked:
             return
-        if picked == choices[0]:
+        if picked == "builtin":
             ass_path = template.builtin_template()
         else:
             file_path, _ = QFileDialog.getOpenFileName(

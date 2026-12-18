@@ -148,9 +148,9 @@ def load(path: str | Path) -> AssFile:
                     end=parse_time(data.get("End", "0:00:00.00")),
                     style=data.get("Style", "Default").strip(),
                     name=data.get("Name", "").strip(),
-                    margin_l=int(data.get("MarginL", 0) or 0),
-                    margin_r=int(data.get("MarginR", 0) or 0),
-                    margin_v=int(data.get("MarginV", 0) or 0),
+                    margin_l=int(float((data.get("MarginL") or "0").strip() or 0)),
+                    margin_r=int(float((data.get("MarginR") or "0").strip() or 0)),
+                    margin_v=int(float((data.get("MarginV") or "0").strip() or 0)),
                     effect=data.get("Effect", ""),
                     text=data.get("Text", ""),
                     comment=comment,
@@ -229,10 +229,14 @@ def save(doc: AssFile, path: str | Path) -> None:
               "Format: " + ", ".join(EVENT_FIELDS)]
     for ev in doc.events:
         prefix = "Comment" if ev.comment else "Dialogue"
+        style_name = str(ev.style).replace(",", " ").replace("\r", "").replace("\n", "")
+        actor_name = str(ev.name).replace(",", " ").replace("\r", "").replace("\n", "")
+        effect_name = str(ev.effect).replace(",", " ").replace("\r", "").replace("\n", "")
+        ev_text = str(ev.text).replace("\r\n", r"\N").replace("\r", r"\N").replace("\n", r"\N")
         lines.append(
             f"{prefix}: {ev.layer},{format_time(ev.start)},{format_time(ev.end)},"
-            f"{ev.style},{ev.name},{ev.margin_l},{ev.margin_r},{ev.margin_v},"
-            f"{ev.effect},{ev.text}")
+            f"{style_name},{actor_name},{ev.margin_l},{ev.margin_r},{ev.margin_v},"
+            f"{effect_name},{ev_text}")
     Path(path).write_text("\ufeff" + "\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -249,11 +253,12 @@ def parse_karaoke(text: str) -> list[dict]:
                 current = {"dur": 0, "text": ""}
             current["text"] += plain
         tag = match.group(1)
-        km = K_TAG_RE.search(tag)
-        if km:
-            if current is not None:
-                syllables.append(current)
-            current = {"dur": int(km.group(2)), "text": ""}
+        kms = list(K_TAG_RE.finditer(tag))
+        if kms:
+            for km in kms:
+                if current is not None:
+                    syllables.append(current)
+                current = {"dur": int(km.group(2)), "text": ""}
         elif current is None:
             current = {"dur": 0, "text": ""}
         pos = match.end()

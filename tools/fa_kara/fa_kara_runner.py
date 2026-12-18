@@ -90,12 +90,13 @@ def main() -> int:
     non_silent_ranges = non_silent_recog(audio, sr, 0.8, 10, 0.1)
 
     log(38, "加载 MMS_FA 模型并对齐")
-    if args.speed != 1.0:
-        audio = time_stretch_audio(audio, args.speed, verbose=False)
+    aligned_audio = (time_stretch_audio(audio, args.speed, verbose=False)
+                     if args.speed != 1.0 else audio)
     from align import align_audio_with_text
     alignment_results = align_audio_with_text(
-        audio, alignment_tokens, non_silent_ranges, sr, args.speed,
+        aligned_audio, alignment_tokens, non_silent_ranges, sr, args.speed,
         use_gpu=not args.no_gpu)
+    del aligned_audio
     if not alignment_results:
         raise RuntimeError("FA-Kara 对齐没有返回结果（模型加载失败？）")
 

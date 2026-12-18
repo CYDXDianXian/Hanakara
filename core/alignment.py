@@ -135,6 +135,8 @@ def apply_verbatim_to_units(units: list[dict], vline: dict) -> tuple[int, int]:
                 if bi == 0 and gap_before_group == 0:
                     gap_before_group = max(gap_before_group, char_gaps_before[pos])
                 pos += 1
+            if ch.isspace() and pos < total_chars and not word_chars[pos].isspace():
+                continue
             if pos < total_chars:
                 if bi == 0:
                     gap_before_group = max(gap_before_group, char_gaps_before[pos])
@@ -279,18 +281,23 @@ def _build_source_page(page: dict) -> dict:
     if not parsed:
         return {"name": page.get("name") or "主词", "lines": []}
     vlines = [v for v in (page.get("verbatim") or []) if isinstance(v, dict) and v.get("words")]
-    by_plain: dict[str, list[dict]] = {}
-    for vl in vlines:
+    by_plain: dict[str, list[tuple[int, dict]]] = {}
+    for vidx, vl in enumerate(vlines):
         key = re.sub(r"\s+", "", str(vl.get("plain") or ""))
         if key:
-            by_plain.setdefault(key, []).append(vl)
+            by_plain.setdefault(key, []).append((vidx, vl))
+    used_vlines: set[int] = set()
 
     def _match_verbatim(idx: int, body_text: str) -> dict | None:
         key = re.sub(r"\s+", "", plain_text(body_text))
         bucket = by_plain.get(key)
-        if bucket:
-            return bucket.pop(0)
-        if len(vlines) == len(parsed) and 0 <= idx < len(vlines):
+        while bucket:
+            vidx, vl = bucket.pop(0)
+            if vidx not in used_vlines:
+                used_vlines.add(vidx)
+                return vl
+        if len(vlines) == len(parsed) and 0 <= idx < len(vlines) and idx not in used_vlines:
+            used_vlines.add(idx)
             return vlines[idx]
         return None
 
@@ -505,7 +512,7 @@ K_RE = re.compile(r"\{\\[kK](?:[fo]?)(\d+)\}([^{}]*)")
 SEG_RE = re.compile(r"([^{}]*)(?:\\[kK](?:[fo]?)(\d+))?")
 _TAG_BLOCK_RE = re.compile(r"\{([^{}]*)\}")
 _K_TAG_INNER_RE = re.compile(r"\\[kK](?:[fo]?)(\d+)")
-_ACTOR_TAG_INNER_RE = re.compile(r"\\-([^\\}]+)")
+_ACTOR_TAG_INNER_RE = re.compile(r"\\-([^\\}]*)")
 
 
 def units_to_karaoke_text(units: list[dict]) -> str:
@@ -562,19 +569,23 @@ def parse_karaoke_text(text: str) -> list[dict] | None:
             current_body.append(plain)
         block = match.group(1)
         am = _ACTOR_TAG_INNER_RE.search(block)
-        block_actor = am.group(1).strip() if am else ""
-        km = _K_TAG_INNER_RE.search(block)
-        if km:
+        has_actor = am is not None
+        block_actor = am.group(1).strip() if has_actor else ""
+        kms = list(_K_TAG_INNER_RE.finditer(block))
+        if kms:
             found_k = True
-            if current_dur is not None:
-                units.append(_make_parsed_unit(
-                    current_dur, "".join(current_body), current_actor))
-            current_dur = int(km.group(1))
-            current_body = []
-            current_actor = block_actor or pending_actor
-            if block_actor:
-                pending_actor = ""
-        elif block_actor:
+            for km_idx, km in enumerate(kms):
+                if current_dur is not None:
+                    units.append(_make_parsed_unit(
+                        current_dur, "".join(current_body), current_actor))
+                current_dur = int(km.group(1))
+                current_body = []
+                if has_actor and km_idx == 0:
+                    current_actor = block_actor
+                    pending_actor = ""
+                else:
+                    current_actor = pending_actor
+        elif has_actor:
             if current_dur is not None and not current_body:
                 current_actor = block_actor
             else:

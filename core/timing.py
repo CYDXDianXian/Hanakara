@@ -198,11 +198,13 @@ def interleave(lines: list[dict], styles_pair: list[str],
             new_start = last["end"]
             prev = layers[1 - layer_i]
             if prev is not None and line["start"] >= prev["end"] + sep:
-                prev["end"] = prev["end"] + extend - 200
-                prev["text"] += f"{{\\k{(extend - 200) // 10}}}"
+                extra = min(max(0, extend - 200), max(0, line["start"] - prev["end"]))
+                if extra > 0:
+                    prev["end"] = prev["end"] + extra
+                    prev["text"] += f"{{\\k{extra // 10}}}"
                 layers = [None, None]
                 layer_i = 0
-                new_start = max(0, line["start"] - advance)
+                new_start = max(prev["end"], line["start"] - advance)
                 first_advances.append(line["start"] - new_start)
                 section_starts.append(index)
 
@@ -216,8 +218,10 @@ def interleave(lines: list[dict], styles_pair: list[str],
 
     if rows:
         last = rows[-1]
-        last["end"] += extend - 200
-        last["text"] += f"{{\\k{(extend - 200) // 10}}}"
+        extra = max(0, extend - 200)
+        if extra > 0:
+            last["end"] += extra
+            last["text"] += f"{{\\k{extra // 10}}}"
 
     intros: list[dict] = []
     if countdown:
@@ -257,6 +261,7 @@ def make_style_set(styles: list[assfile.Style], extra: list[str]) -> list[assfil
     for name in extra:
         if name not in names:
             out.append(base.clone(name))
+            names.add(name)
     return out
 
 

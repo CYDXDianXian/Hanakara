@@ -589,6 +589,9 @@ class TimingPage(QWidget):
         if self._prefs_save_timer.isActive():
             self._prefs_save_timer.stop()
             self._save_timing_prefs()
+        self._audio_token += 1
+        self._audio_pending_key = None
+        self._audio_media_key = None
         self.stop_playback()
         self._shutdown_pcm_stream()
         if final and self._event_filter_installed:
@@ -638,6 +641,7 @@ class TimingPage(QWidget):
             return
         page_index = max(0, min(int(page_index), len(pages) - 1))
         self.page_index = page_index
+        self._sync_verbatim_button(page_index)
         self._sync_preview_font()
         if self.page_tabs is not None:
             name = pages[page_index].get("name") or f"页{page_index + 1}"
@@ -858,25 +862,30 @@ class TimingPage(QWidget):
         self.preview.set_furigana_offset(
             int(settings.load_template_defaults().get("furigana_offset", 18)))
 
+    def _sync_verbatim_button(self, index: int) -> None:
+        if hasattr(self, "btn_apply_verbatim"):
+            raw_pages = ((self.project or {}).get("lyrics") or {}).get("pages") or []
+            has_v = (0 <= index < len(raw_pages)
+                     and bool(raw_pages[index].get("verbatim")))
+            self.btn_apply_verbatim.setVisible(has_v)
+
     def _apply_verbatim_to_current_page(self) -> None:
         if not self.project:
             return
+        self._flush_pending_text_edit()
+        self._snapshot()
         art = alignment.build_page_from_verbatim(self.project, self.page_index)
         if not art:
             self.notified.emit("当前页没有可用的逐字歌词时轴")
             return
         self.artifact = art
         self._load_page(self.page_index)
-        self.edited.emit()
+        self._emit_autosave()
         self.notified.emit("已套用逐字歌词时轴")
 
     def _load_page(self, index: int) -> None:
         self.page_index = index
-        if hasattr(self, "btn_apply_verbatim"):
-            raw_pages = ((self.project or {}).get("lyrics") or {}).get("pages") or []
-            has_v = (0 <= index < len(raw_pages)
-                     and bool(raw_pages[index].get("verbatim")))
-            self.btn_apply_verbatim.setVisible(has_v)
+        self._sync_verbatim_button(index)
         self._sync_preview_font()
         self._fill_table()
         if self.table.rowCount():
@@ -898,7 +907,8 @@ class TimingPage(QWidget):
                 if btn.text() == "Karaoke":
                     btn.setChecked(True)
                     break
-            self.split_container.setVisible(True)
+            if hasattr(self, "sub_bar_stack"):
+                self.sub_bar_stack.setCurrentIndex(0)
             self.wave.karaoke_mode = True
             self.wave.mode = "karaoke"
         lines = pages[page_index].get("lines") or []
@@ -934,7 +944,6 @@ class TimingPage(QWidget):
         self.btn_back_auto.setVisible(bool(visible))
         if not visible:
             self._from_auto = False
-        self._sliders_linked = False
 
     def manual_anchor_times(self) -> dict[str, int]:
         out = dict(self._manual_anchor_times)
@@ -1571,8 +1580,6 @@ class TimingPage(QWidget):
             return
         if self.tapping:
             self._stop()
-            self._undo_line()
-            self.status_hint.setText("已取消逐音打点")
             return
         line = self.current_line()
         if not line:
@@ -1617,7 +1624,13 @@ class TimingPage(QWidget):
                     )
                 if not self._playing:
                     self._sync_idle_playhead()
-        self.status_hint.setText("已取消边界拖拽")
+            self.status_hint.setText("已取消边界拖拽")
+            return
+        self.draft_units = copy.deepcopy(self.wave.units)
+        self._sync_split_bar(self.draft_units, update_committed=False)
+        self._refresh_k_text(self.draft_units)
+        self._refresh_preview()
+        self.status_hint.setText("已取消分界线拖拽")
 
     def _on_mode_changed(self, label: str) -> None:
         if self._playing or self.tapping or self._pcm_playing:
@@ -1880,6 +1893,8 @@ class TimingPage(QWidget):
         self.preview.set_position(pos)
         started = self._start_pcm(pos, end_val)
         if started:
+            if self.player is not None:
+                self.player.stop()
             self._play_end = self._pcm_real_end_ms
         elif self.player is not None and self.media is not None:
             self.player.setPosition(pos)
@@ -1985,7 +2000,23 @@ class TimingPage(QWidget):
             return
         self._play_selection()
 
+    def _restore_aborted_tap_ui(self) -> None:
+        line = self.current_line()
+        self._draft_start = None
+        self._draft_end = None
+        if line:
+            units = copy.deepcopy(self.committed_units or line.get("units", []))
+            orig_s = int(line.get("start", 0) or 0)
+            orig_e = int(line.get("end", 0) or 0)
+            self._apply_edited_timing(
+                orig_s, orig_e, units, commit=False,
+                update_committed_bar=True, hint="已取消逐音打点",
+            )
+            self._draft_start = None
+            self._draft_end = None
+
     def _stop(self, reset_ui: bool = True) -> None:
+        was_tapping = self.tapping
         self.tapping = False
         self.tap_bounds = []
         self._set_playing(False)
@@ -1993,6 +2024,8 @@ class TimingPage(QWidget):
         self._stop_pcm(flush=True)
         if self.player is not None:
             self.player.stop()
+        if was_tapping and reset_ui:
+            self._restore_aborted_tap_ui()
         if reset_ui:
             self._sync_idle_playhead()
 
@@ -2020,10 +2053,11 @@ class TimingPage(QWidget):
             changed_start = False
         if not (changed_start or changed_end):
             return
-        self._play_follow_start = start
-        self._play_req_start = start
+        if changed_start:
+            self._play_follow_start = start
+            self._play_req_start = start
+            self._last_req_start = start
         self._play_req_end = end
-        self._last_req_start = start
         self._last_req_end = end
         self._play_end = end
         rate = int(self.wave.pcm_rate or 48000)
@@ -2060,10 +2094,13 @@ class TimingPage(QWidget):
             self._finish_pcm_natural()
         if self.player is not None:
             self.player.stop()
+        was_tapping = self.tapping
         self.tapping = False
         self.tap_bounds = []
         self._set_playing(False)
         self._pos_timer.stop()
+        if was_tapping:
+            self._restore_aborted_tap_ui()
         self._sync_idle_playhead()
 
     def _restart_playback_loop(self) -> None:
@@ -2648,10 +2685,9 @@ class TimingPage(QWidget):
                 and (self.player is None or self.media is None)):
             self.notified.emit("没有可播放的音频/视频")
             return
-        self._snapshot()
         self.tapping = True
         self.tap_bounds = []
-        self.tap_units = line.get("units", [])
+        self.tap_units = copy.deepcopy(line.get("units", []))
         self.tap_needed = len(self.tap_units) + 1
         pre = max(0, int(line["start"]) - 1200)
         total = int(self.wave.duration_ms or self.wave.pcm_duration_ms or pre + 1000)
@@ -2686,16 +2722,18 @@ class TimingPage(QWidget):
                 prev_cs += dur
             for i in range(tapped, len(units)):
                 units[i]["dur"] = 0
-            line["start"] = b0
-            line["end"] = b0 + prev_cs * 10
+            draft_end = b0 + prev_cs * 10
+            self._draft_start = b0
+            self._draft_end = draft_end
             self.draft_units = copy.deepcopy(units)
+            self._sync_split_bar(self.draft_units, update_committed=False)
             self._syncing = True
-            self.start_edit.setText(format_time(line["start"]))
-            self.end_edit.setText(format_time(line["end"]))
+            self.start_edit.setText(format_time(b0))
+            self.end_edit.setText(format_time(draft_end))
             self.duration_label.setText(
-                f"时长 {(line['end'] - line['start']) / 1000:.2f}s")
+                f"时长 {(draft_end - b0) / 1000:.2f}s")
             self._syncing = False
-            self._sync_row(self.line_index)
+            self._refresh_k_text(self.draft_units)
             self.wave.set_playhead(pos)
             self._update_wave_view()
             self._refresh_preview()
@@ -2708,9 +2746,10 @@ class TimingPage(QWidget):
 
     def _finalize_tap(self) -> None:
         line = self.current_line()
-        units = self.tap_units
+        units = copy.deepcopy(self.tap_units)
         if not line or not units:
             return
+        self._snapshot()
         bounds = self.tap_bounds[:self.tap_needed]
         b0 = bounds[0]
         prev_cs = 0
@@ -2723,6 +2762,8 @@ class TimingPage(QWidget):
         line["start"] = b0
         line["end"] = b0 + prev_cs * 10
         alignment.refresh_plain(line)
+        self.tapping = False
+        self.tap_bounds = []
         self._stop(reset_ui=False)
         self._sync_row(self.line_index)
         self._select_line(self.line_index)

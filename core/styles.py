@@ -97,6 +97,7 @@ def save_library(name: str, styles: list[dict]) -> Path:
 
 
 def create_library(name: str, styles: list[dict] | None = None) -> str:
+    ensure_libraries()
     safe = _safe_name(name)
     path = _path(safe)
     n = 2
@@ -131,13 +132,15 @@ def save(styles: list[dict]) -> None:
 
 def add_or_replace(style: dict) -> list[dict]:
     styles = load()
-    name = str(style.get("Name") or "").strip()
+    rec = _style(style)
+    name = str(rec.get("Name") or "").strip()
+    rec["Name"] = name
     for i, old in enumerate(styles):
-        if old.get("Name") == name:
-            styles[i] = _style(style)
+        if str(old.get("Name") or "").strip() == name:
+            styles[i] = rec
             break
     else:
-        styles.append(_style(style))
+        styles.append(rec)
     save(styles)
     return styles
 

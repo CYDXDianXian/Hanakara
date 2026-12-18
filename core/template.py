@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -330,8 +331,11 @@ def build_overlay_events(project: dict, params: dict, max_end_ms: int,
     player_cfg = raw_extras.get("music_player") or {}
     if isinstance(player_cfg, dict) and player_cfg.get("enabled"):
         actor = _clean_actor_tag(player_cfg.get("actor") or "")
-        title_txt = format_player_title_text(player_cfg.get("title") or project.get("title") or "")
-        artist_txt = format_player_meta_text(player_cfg.get("artist") or project.get("artist") or "")
+        meta = (project or {}).get("meta") or {}
+        title_txt = format_player_title_text(
+            player_cfg.get("title") or meta.get("title") or (project or {}).get("title") or "")
+        artist_txt = format_player_meta_text(
+            player_cfg.get("artist") or meta.get("artist") or (project or {}).get("artist") or "")
         album_txt = format_player_meta_text(player_cfg.get("album") or "")
         progress_txt = str(player_cfg.get("progress") or "————————————").strip() or "————————————"
         for st_name, txt in (("标题", title_txt),
@@ -412,25 +416,21 @@ def page_bound_style_group(project: dict | None, page_name: str,
 
 def _page_has_content(project: dict | None, page_index: int, page_name: str) -> bool:
     lyrics_pages = ((project or {}).get("lyrics") or {}).get("pages") or []
-    src_page = None
-    for idx, p in enumerate(lyrics_pages):
-        if str(p.get("name") or "").strip() == page_name or idx == page_index:
-            src_page = p
-            break
+    src_page = next((p for p in lyrics_pages if str(p.get("name") or "").strip() == page_name), None)
+    if src_page is None and 0 <= page_index < len(lyrics_pages):
+        src_page = lyrics_pages[page_index]
     if isinstance(src_page, dict) and str(src_page.get("original") or "").strip():
         return True
     art = alignment.normalize(((project or {}).get("artifacts") or {}).get("align"))
     art_pages = (art or {}).get("pages") or []
-    art_page = None
-    for idx, p in enumerate(art_pages):
-        if str(p.get("name") or "").strip() == page_name or idx == page_index:
-            art_page = p
-            break
+    art_page = next((p for p in art_pages if str(p.get("name") or "").strip() == page_name), None)
+    if art_page is None and 0 <= page_index < len(art_pages):
+        art_page = art_pages[page_index]
     if isinstance(art_page, dict):
         for ln in art_page.get("lines") or []:
             if str(ln.get("text") or "").strip():
                 return True
-            if any(str(u.get("text") or "").strip() for u in (ln.get("units") or [])):
+            if any(str(u.get("base") or u.get("furi") or "").strip() for u in (ln.get("units") or [])):
                 return True
     return False
 
@@ -1100,12 +1100,20 @@ def _ensure_template_style_hooks(doc: assfile.AssFile,
                 start = m.end()
                 depth, i = 1, start
                 in_str = False
+                escaped = False
                 while i < len(event.text):
                     ch = event.text[i]
-                    if ch == '"' and (i == 0 or event.text[i - 1] != "\\"):
-                        in_str = not in_str
-                    elif not in_str:
-                        if ch == "(":
+                    if in_str:
+                        if escaped:
+                            escaped = False
+                        elif ch == "\\":
+                            escaped = True
+                        elif ch == '"':
+                            in_str = False
+                    else:
+                        if ch == '"':
+                            in_str = True
+                        elif ch == "(":
                             depth += 1
                         elif ch == ")":
                             depth -= 1
@@ -1172,7 +1180,9 @@ def _font_file_names() -> set[str]:
             for item in entries:
                 if item.suffix.lower() not in (".ttf", ".otf", ".ttc"):
                     continue
-                names.add(re.sub(r"[^0-9a-z]+", "", item.stem.lower()))
+                key = re.sub(r"[^0-9a-z]+", "", item.stem.lower())
+                if key:
+                    names.add(key)
     _FONT_FILE_NAMES = names
     return names
 FONT_FALLBACKS = ["Source Han Sans JP", "Microsoft YaHei", "Meiryo",
@@ -1376,12 +1386,13 @@ def _apply_project_theme(doc: assfile.AssFile, project: dict, log) -> dict:
     primary = str(theme.get("primary") or "").strip()
     if not primary:
         return theme
+    primary_rgb = colors.qcolor_to_ass_rgb(colors.ass_to_qcolor(primary))
     changed = 0
     for event in doc.events:
         if not event.comment or "default_color" not in event.text:
             continue
         new_text, count = _THEME_DEFAULT_RE.subn(
-            lambda m: m.group(1) + primary + m.group(2), event.text)
+            lambda m: m.group(1) + primary_rgb + m.group(2), event.text)
         if count:
             event.text = new_text
             changed += count
@@ -1434,10 +1445,11 @@ def _collect_used_actors(events: list[assfile.Event]) -> set[str]:
             if clean:
                 used.add(clean)
         for tag in _INLINE_ACTOR_TAG_RE.findall(ev.text or ""):
-            for piece in tag[1:-1].split("\\-"):
-                for part in piece.split(";"):
+            for piece in tag[1:-1].split("\\-")[1:]:
+                actor_seg = piece.split("\\", 1)[0]
+                for part in actor_seg.split(";"):
                     clean = part.strip().lstrip("-")
-                    if clean and not clean.startswith("k"):
+                    if clean:
                         used.add(clean)
     return used
 
@@ -1515,12 +1527,20 @@ def _remove_lua_stmt(text: str, marker_re: re.Pattern[str]) -> str:
     i = m.end()
     depth = 1
     in_str = False
+    escaped = False
     while i < len(text) and depth > 0:
         ch = text[i]
-        if ch == '"' and (i == 0 or text[i - 1] != "\\"):
-            in_str = not in_str
-        elif not in_str:
-            if ch == "(":
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "(":
                 depth += 1
             elif ch == ")":
                 depth -= 1
@@ -1607,12 +1627,14 @@ def import_ass_pack(path: str | Path) -> dict:
             span = _color_table_span(ev.text)
             if span:
                 ev.text = ev.text[:span[0]] + ev.text[span[1]:]
-    dest_dir = storage.DATA / "templates"
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / src.name
-    assfile.save(doc, dest)
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        from . import template_library  # noqa: PLC0415
+
+        tmp_ass = Path(tmp_dir) / src.name
+        assfile.save(doc, tmp_ass)
+        entry = template_library.import_template(tmp_ass, name=src.stem)
     return {
-        "template_path": str(dest),
+        "template_path": str(entry["path"]),
         "singers_added": int(s_stats.get("added", 0)),
         "styles_added": styles_added,
     }
@@ -1865,12 +1887,20 @@ def _run_cli(cli: Path, script: Path, src: Path, dst: Path, macro: str,
     log(f"› aegisub-cli {macro}")
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             stdin=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
-    try:
-        out, _ = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.communicate()
-        raise TemplateError(f"aegisub-cli 超时 {timeout}s：{macro}")
+    started = time.monotonic()
+    while True:
+        try:
+            out, _ = proc.communicate(timeout=0.2)
+            break
+        except subprocess.TimeoutExpired:
+            if cancelled():
+                proc.kill()
+                proc.communicate()
+                raise Cancelled() from None
+            if time.monotonic() - started > timeout:
+                proc.kill()
+                proc.communicate()
+                raise TemplateError(f"aegisub-cli 超时 {timeout}s：{macro}") from None
     if cancelled():
         raise Cancelled()
     text = _decode(out or b"")
@@ -1933,7 +1963,8 @@ def _missing_fonts(styles: list[assfile.Style]) -> list[str]:
         n = name.lower()
         if any(n == f or n in f or f in n for f in low):
             return True
-        return re.sub(r"[^0-9a-z]+", "", n) in _font_file_names()
+        key = re.sub(r"[^0-9a-z]+", "", n)
+        return bool(key) and key in _font_file_names()
 
     out = []
     for style in styles:
@@ -1986,6 +2017,11 @@ def apply_project(project: dict, workdir: Path, params: dict | None = None,
 
     progress(30, "展开模板")
     templated = workdir / "templated.ass"
+    for p_old in (templated, workdir / "main.ass"):
+        try:
+            p_old.unlink()
+        except OSError:
+            pass
     _run_cli(cli, automation / "autoload" / "kara-templater.lua",
              merged, templated, TEMPLATE_MACRO, log, cancelled)
     log(f"Karaoke Templater 完成：{templated.stat().st_size / 1048576:.1f}MB")
@@ -2005,7 +2041,7 @@ def apply_project(project: dict, workdir: Path, params: dict | None = None,
             singer_used = True
         except TemplateError as exc:
             log(f"演唱者卡上色失败，跳过：{exc}")
-    if not main_path.is_file():
+    if not singer_used or not main_path.is_file():
         shutil.copyfile(templated, main_path)
     if cancelled():
         raise Cancelled()
@@ -2082,8 +2118,17 @@ def preview_frame(project: dict, workdir: Path, at_ms: int | None = None,
     out = workdir / PREVIEW_NAME
     sec = max(0.0, (int(at_ms) + 200) / 1000.0)
     play_res = assfile.read_play_res(ass)
-    sub_vf = (f"subtitles={ass_name}:original_size={play_res[0]}x{play_res[1]}"
-              if play_res is not None else f"subtitles={ass_name}")
+    escaped_ass = (
+        ass_name.replace("\\", r"\\")
+        .replace(":", r"\:")
+        .replace("'", r"\'")
+        .replace("[", r"\[")
+        .replace("]", r"\]")
+        .replace(",", r"\,")
+        .replace(";", r"\;")
+    )
+    sub_vf = (f"subtitles={escaped_ass}:original_size={play_res[0]}x{play_res[1]}"
+              if play_res is not None else f"subtitles={escaped_ass}")
     media = audio.project_media(project)
     if media:
         cmd = [ffmpeg, "-v", "error", "-y", "-i", str(media), "-ss", f"{sec:.3f}",
@@ -2094,8 +2139,11 @@ def preview_frame(project: dict, workdir: Path, at_ms: int | None = None,
                "-i", f"color=c=0x202020:s=1920x1080:d={sec + 2:.3f}",
                "-ss", f"{sec:.3f}", "-vf", sub_vf,
                "-frames:v", "1", "-s", "1280x720", "-q:v", "3", str(out)]
-    proc = subprocess.run(cmd, cwd=str(workdir), capture_output=True,
-                          timeout=600, creationflags=CREATE_NO_WINDOW)
+    try:
+        proc = subprocess.run(cmd, cwd=str(workdir), capture_output=True,
+                              timeout=600, creationflags=CREATE_NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise TemplateError(f"ffmpeg 预览失败：{exc}") from None
     if proc.returncode != 0 or not out.is_file():
         err = _decode(proc.stderr).strip().splitlines()
         raise TemplateError("ffmpeg 预览失败：" + (err[-1] if err else "未知错误"))

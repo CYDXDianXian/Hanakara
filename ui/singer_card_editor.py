@@ -146,7 +146,7 @@ class SingerCardEditorDialog(dialogs.MiuixDialog):
         merged_actor = ";".join(actors)
         default_disp = "・".join(displays)
         disp_text, ok = dialogs.ask_text(
-            self, "合并歌手显示", "输入合并后的显示名称", text=default_disp)
+            self, "合并歌手显示", "输入合并后的显示名称", initial=default_disp)
         if not ok:
             return
         final_disp = disp_text.strip() or default_disp

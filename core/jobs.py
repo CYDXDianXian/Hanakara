@@ -91,11 +91,14 @@ def _sub(job: Job) -> dict:
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
+    from . import assfile  # noqa: PLC0415
     rows = []
     for n, it in enumerate(units, 1):
         job.tick(n, total, f"生成第 {n}/{total} 行")
+        st = assfile.format_time(n * 4000)
+        et = assfile.format_time(n * 4000 + 3000)
         rows.append(
-            f"Dialogue: 0,0:00:{n * 4:02d}.00,0:00:{n * 4 + 3:02d}.00,"
+            f"Dialogue: 0,{st},{et},"
             f"Default,,0,0,0,karaoke,{{\\k50}}{it['text']}"
         )
     (job.workdir / "main.placeholder.ass").write_text(

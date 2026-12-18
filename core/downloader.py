@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,8 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
+
+from . import storage
 
 VIDEO_FORMAT = "bv[height<=1080]+ba/b[height<=1080]"
 NVENC = "-c:v h264_nvenc -preset p4 -pix_fmt yuv420p -c:a aac"
@@ -26,16 +29,17 @@ def find_ytdlp() -> list[str] | None:
     exe = shutil.which("yt-dlp")
     if exe:
         return [exe]
-    here = Path(sys.executable).parent if getattr(sys, "frozen", False) \
-        else Path(__file__).resolve().parents[2]
+    here = storage.program_dir()
     for cand in (here / "yt-dlp.exe", here / "data" / "bin" / "yt-dlp.exe"):
         if cand.is_file():
             return [str(cand)]
-    try:
-        import yt_dlp  # noqa: F401
-        return [sys.executable, "-m", "yt_dlp"]
-    except ImportError:
-        return None
+    if not getattr(sys, "frozen", False):
+        try:
+            import yt_dlp  # noqa: F401
+            return [sys.executable, "-m", "yt_dlp"]
+        except ImportError:
+            pass
+    return None
 
 
 class DownloadJob(QThread):
@@ -51,12 +55,28 @@ class DownloadJob(QThread):
         self.base = base
         self._cancel = False
         self._proc: subprocess.Popen | None = None
+        self._lock = threading.Lock()
         self._attempt = 0
 
     def cancel(self) -> None:
-        self._cancel = True
-        if self._proc and self._proc.poll() is None:
-            self._proc.terminate()
+        with self._lock:
+            self._cancel = True
+            proc = self._proc
+        if proc is not None and proc.poll() is None:
+            if os.name == "nt":
+                try:
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                        capture_output=True, timeout=5,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+                    return
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            try:
+                proc.terminate()
+            except OSError:
+                pass
 
     # ------------------------------------------------------------ 内部
     def _args(self, pp: str) -> list[str]:
@@ -69,6 +89,7 @@ class DownloadJob(QThread):
             "--no-playlist", "--newline", "--no-warnings",
             "-o", "video.%(ext)s",
             "-P", str(self.outdir),
+            "--",
             self.url,
         ]
 
@@ -77,11 +98,15 @@ class DownloadJob(QThread):
         self.logged.emit(" ".join(f'"{c}"' if " " in c else c
                                   for c in [self.base[0], *args]))
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-        self._proc = subprocess.Popen(
-            [self.base[0], *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=False, creationflags=flags,
-        )
-        assert self._proc.stdout is not None
+        with self._lock:
+            if self._cancel:
+                return -1
+            proc = subprocess.Popen(
+                [self.base[0], *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=False, creationflags=flags,
+            )
+            self._proc = proc
+        assert proc.stdout is not None
 
         q: queue.Queue[bytes] = queue.Queue()
 
@@ -92,7 +117,7 @@ class DownloadJob(QThread):
             except Exception:  # noqa: BLE001
                 pass
 
-        threading.Thread(target=reader, args=(self._proc.stdout,), daemon=True).start()
+        threading.Thread(target=reader, args=(proc.stdout,), daemon=True).start()
 
         while True:
             try:
@@ -102,7 +127,7 @@ class DownloadJob(QThread):
             if raw:
                 self._line(raw.decode("utf-8", "replace").rstrip("\r\n"))
             # 进程结束就收工：不依赖管道 EOF，孙进程可能仍握着句柄
-            if self._proc.poll() is not None:
+            if proc.poll() is not None:
                 while True:
                     try:
                         raw = q.get_nowait()
@@ -110,7 +135,15 @@ class DownloadJob(QThread):
                         break
                     self._line(raw.decode("utf-8", "replace").rstrip("\r\n"))
                 break
-        return self._proc.wait()
+        rc = proc.wait()
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+        with self._lock:
+            if self._proc is proc:
+                self._proc = None
+        return rc
 
     def _line(self, line: str) -> None:
         if line.startswith("[download]") and "%" in line:
@@ -128,6 +161,10 @@ class DownloadJob(QThread):
     # ------------------------------------------------------------ 执行
     def run(self) -> None:  # noqa: D401
         try:
+            low = self.url.lower()
+            if not (low.startswith("http://") or low.startswith("https://")):
+                self.failed.emit("仅支持 http/https 链接")
+                return
             self.outdir.mkdir(parents=True, exist_ok=True)
             self.progressed.emit(0, "解析链接")
             code = self._run(NVENC)
@@ -136,9 +173,9 @@ class DownloadJob(QThread):
                 return
 
             video = self._pick_video()
-            if video is None and self._attempt == 0:
+            if (code != 0 or video is None) and self._attempt == 0:
                 self._attempt = 1
-                self.logged.emit("首次合并没出文件，清理后用 libx264 重试")
+                self.logged.emit("首次合并失败或未出成品，清理后用 libx264 重试")
                 for f in self.outdir.glob("video.*"):
                     try:
                         f.unlink()
@@ -150,8 +187,8 @@ class DownloadJob(QThread):
                     return
                 video = self._pick_video()
 
-            if video is None:
-                self.failed.emit(f"没有拿到视频文件，yt-dlp 退出码 {code}")
+            if code != 0 or video is None:
+                self.failed.emit(f"没有拿到完整视频文件，yt-dlp 退出码 {code}")
                 return
 
             cover = self._pick_thumb()
@@ -166,8 +203,12 @@ class DownloadJob(QThread):
             self.failed.emit(str(exc))
 
     def _pick_video(self) -> Path | None:
-        files = [p for p in self.outdir.glob("video.*")
-                 if p.suffix.lower() in (".mp4", ".mkv", ".webm") and p.stat().st_size > 0]
+        files = [
+            p for p in self.outdir.glob("video.*")
+            if p.suffix.lower() in (".mp4", ".mkv", ".webm")
+            and not re.match(r"^video\.f\d+$", p.stem, re.I)
+            and p.stat().st_size > 0
+        ]
         if not files:
             return None
         files.sort(key=lambda p: p.stat().st_size, reverse=True)

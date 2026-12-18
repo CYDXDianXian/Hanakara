@@ -33,6 +33,7 @@ PCM_RATE = 48000
 SAMPLE_MS = 5
 SAMPLE_RATE = 16000
 CACHE_VERSION = 3
+CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".flv", ".wmv"}
 AUDIO_EXTS = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus"}
@@ -101,7 +102,8 @@ def extract(media: Path, sample_ms: int = SAMPLE_MS,
     try:
         cmd = [ffmpeg, "-v", "error", "-y", "-i", str(media), "-vn",
                "-ac", "1", "-ar", str(rate), "-f", "s16le", str(tmp)]
-        proc = subprocess.run(cmd, capture_output=True, timeout=600)
+        proc = subprocess.run(cmd, capture_output=True, timeout=600,
+                              creationflags=CREATE_NO_WINDOW)
         if proc.returncode != 0:
             err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
             raise RuntimeError(err[-1] if err else "ffmpeg 解码失败")
@@ -158,7 +160,8 @@ def load_pcm(project: dict, media: Path) -> tuple[array, int]:
         try:
             stat = media.stat()
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            if (meta.get("size") == stat.st_size
+            if (isinstance(meta, dict)
+                    and meta.get("size") == stat.st_size
                     and meta.get("mtime") == int(stat.st_mtime)
                     and meta.get("rate") == PCM_RATE
                     and raw_path.is_file()):
@@ -177,7 +180,8 @@ def load_pcm(project: dict, media: Path) -> tuple[array, int]:
         try:
             cmd = [ffmpeg, "-v", "error", "-y", "-i", str(media), "-vn",
                    "-ac", "1", "-ar", str(PCM_RATE), "-f", "s16le", str(tmp)]
-            proc = subprocess.run(cmd, capture_output=True, timeout=900)
+            proc = subprocess.run(cmd, capture_output=True, timeout=900,
+                                  creationflags=CREATE_NO_WINDOW)
             if proc.returncode != 0:
                 err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
                 raise RuntimeError(err[-1] if err else "ffmpeg PCM 解码失败")
@@ -248,7 +252,8 @@ def _level_numpy(samples, block: int) -> dict | None:
     for i in range(0, count, step):
         part = rows[i:i + step].astype(_np.int32)
         sums[i:i + step] = _np.add.reduce(part * part, axis=1, dtype=_np.int64)
-    rms = _np.sqrt(sums.astype(_np.float64) / block).astype(_np.int16)
+    rms = _np.clip(_np.round(_np.sqrt(sums.astype(_np.float64) / block)),
+                   0, 32767).astype(_np.int16)
     return {"block": int(block), "count": int(count),
             "mins": _int16(mins), "maxs": _int16(maxs), "rms": _int16(rms)}
 
@@ -266,7 +271,7 @@ def _level_python(samples, block: int) -> dict | None:
             break
         mins.append(min(seg))
         maxs.append(max(seg))
-        rms_vals.append(_rms_of(seg))
+        rms_vals.append(min(32767, max(0, _rms_of(seg))))
     return {"block": int(block), "count": len(mins),
             "mins": mins, "maxs": maxs, "rms": rms_vals}
 
@@ -296,8 +301,8 @@ def _derive_level(prev: dict, factor: int) -> dict | None:
         s = i * factor
         mins.append(min(prev["mins"][s:s + factor]))
         maxs.append(max(prev["maxs"][s:s + factor]))
-        rms_vals.append(int(math.sqrt(
-            sum(v * v for v in prev["rms"][s:s + factor]) / factor)))
+        rms_vals.append(min(32767, int(math.sqrt(
+            sum(v * v for v in prev["rms"][s:s + factor]) / factor))))
     return {"block": int(prev["block"]) * factor, "count": n,
             "mins": mins, "maxs": maxs, "rms": rms_vals}
 
@@ -359,6 +364,8 @@ def load_pyramid(project: dict, media: Path | None) -> list[dict] | None:
     with _lock_for(bin_path):
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if not isinstance(meta, dict):
+                return None
             stat = media.stat()
             if int(meta.get("version", 0)) != PYRAMID_VERSION:
                 return None
