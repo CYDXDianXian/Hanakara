@@ -802,13 +802,45 @@ class SettingsDialog(dialogs.MiuixDialog):
         ordered[gname] = new_rule
         self._populate_bindings_cards(ordered)
 
+    @staticmethod
+    def _rule_style_names(rule: dict | None) -> set[str]:
+        names: set[str] = set()
+        if not isinstance(rule, dict):
+            return names
+        for key in ("styles", "no_trans_styles", "trans_styles"):
+            for s in rule.get(key) or []:
+                clean = str(s or "").strip()
+                if clean:
+                    names.add(clean)
+        for s in rule.get("styles") or []:
+            tr = settings.derive_translation_style(str(s or "").strip())
+            if tr:
+                names.add(tr)
+        return names
+
     def _remove_rule_row(self, rec: dict) -> None:
-        if rec in self._rule_rows:
-            self._rule_rows.remove(rec)
-            w = rec["card"]
-            self.groups_lay.removeWidget(w)
-            w.setParent(None)
-            w.deleteLater()
+        if rec not in self._rule_rows:
+            return
+        self._rule_rows.remove(rec)
+        w = rec["card"]
+        self.groups_lay.removeWidget(w)
+        w.setParent(None)
+        w.deleteLater()
+
+        doomed = self._rule_style_names(rec.get("rule"))
+        if doomed and self.library:
+            still_used: set[str] = set()
+            for other in self._rule_rows:
+                still_used |= self._rule_style_names(other.get("rule"))
+            to_remove = doomed - still_used
+            if to_remove:
+                before = len(self.library)
+                self.library = [
+                    s for s in self.library
+                    if str(s.get("Name") or "").strip() not in to_remove
+                ]
+                if len(self.library) != before:
+                    self._save_library()
 
     def _reset_bindings(self) -> None:
         self._populate_bindings_cards(copy.deepcopy(settings.DEFAULT_STYLE_GROUPS))

@@ -501,6 +501,26 @@ class StyleAndColorUITests(unittest.TestCase):
                 dlg.set_style_subtab("歌词样式组")
                 self.assertEqual(len(dlg._rule_rows), 1)
                 self.assertEqual(dlg._rule_rows[0]["name_edit"].text(), "主词")
+                # 验证新建样式组后删除，会同步清理库中专属样式，再次使用同名不冲突
+                dlg._upsert_styles_into_library([
+                    {"Name": "K9"}, {"Name": "K9无翻译"}, {"Name": "K9翻译"},
+                ])
+                rules_tmp = dlg._collect_bindings(validate=False)
+                rules_tmp["临时组"] = {
+                    "mode": "single",
+                    "styles": ["K9"],
+                    "no_trans_styles": ["K9无翻译"],
+                    "trans_styles": ["K9翻译"],
+                    "countdown": False,
+                }
+                dlg._populate_bindings_cards(rules_tmp)
+                temp_row = next(r for r in dlg._rule_rows if r["name_edit"].text() == "临时组")
+                dlg._remove_rule_row(temp_row)
+                lib_names = {str(s.get("Name") or "") for s in dlg.library}
+                self.assertNotIn("K9", lib_names)
+                self.assertNotIn("K9无翻译", lib_names)
+                self.assertNotIn("K9翻译", lib_names)
+
                 # 模拟新增一条自定义单层组“伴唱”并保存
                 rules_now = dlg._collect_bindings(validate=False)
                 rules_now["伴唱"] = {
@@ -638,6 +658,22 @@ class StyleAndColorUITests(unittest.TestCase):
                 self.assertEqual(dlg.left.count(), 1)
                 dlg.left.setCurrentRow(0)
                 self.assertEqual(dlg.name_edit.text(), "大神澪")
+
+                # 直接修改 HEX / ASS 代码值即可更改颜色
+                self.assertFalse(dlg.hex_edit.isReadOnly())
+                self.assertFalse(dlg.ass_edit.isReadOnly())
+                dlg.hex_edit.textEdited.emit("#112233")
+                dlg.hex_edit.setText("#112233")
+                dlg._on_hex_edited("#112233")
+                self.assertEqual(dlg._color.name().upper(), "#112233")
+                self.assertEqual(dlg.ass_edit.text(), "&H332211&")
+                dlg._on_ass_edited("&H0000FF&")
+                self.assertEqual(dlg._color.name().upper(), "#FF0000")
+                self.assertEqual(dlg.hex_edit.text(), "#FF0000")
+                dlg._save_changes()
+                saved = singers.load()
+                rec = next(r for r in saved if r["name"] == "大神澪")
+                self.assertEqual(rec["primary"], "&H000000FF&")
                 dlg.close()
 
     def test_miuix_wheel_guard_and_style_creator_and_functional_isolation(self) -> None:
@@ -873,15 +909,15 @@ class StyleAndColorUITests(unittest.TestCase):
             cfg = Path(tmp) / "settings.json"
             with mock.patch.object(settings, "SETTINGS_PATH", cfg):
                 editor = LyricEditorPage()
-                self.assertEqual(editor.source_switch.current(), "本地")
-                self.assertEqual(editor.content_stack.currentIndex(), 0)
+                self.assertEqual([b.text() for b in editor.source_switch.group.buttons()], ["在线", "本地"])
+                self.assertEqual(editor.source_switch.current(), "在线")
+                self.assertEqual(editor.content_stack.currentIndex(), 1)
+                self.assertTrue(editor.local_tools.isHidden())
+                self.assertFalse(hasattr(editor, "verbatim_import_button"))
+                self.assertFalse(hasattr(editor, "sample_button"))
                 editor.set_search_hint("夏宿り", "大神ミオ")
                 self.assertEqual(editor._default_search_query, "夏宿り 大神ミオ")
                 self.assertEqual(editor.online_panel.query_edit.text(), "夏宿り 大神ミオ")
-
-                editor.source_switch.set_current("在线", emit=True)
-                self.assertEqual(editor.content_stack.currentIndex(), 1)
-                self.assertTrue(editor.local_tools.isHidden())
 
                 fake_item = lyric_search.SearchResult(
                     "ne", "42", "夏宿り", "大神ミオ", "Album", 210000,
@@ -979,6 +1015,48 @@ class StyleAndColorUITests(unittest.TestCase):
                 self.assertTrue(bool(dlg.windowFlags() & Qt.FramelessWindowHint))
                 dlg.close()
                 editor.close()
+
+    def test_main_window_edit_menu_find_replace_and_global_undo_redo(self) -> None:
+        from PySide6.QtWidgets import QPlainTextEdit
+        from ui.main_window import _FindReplaceDialog, MainWindow
+        from core import projects, settings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "settings.json"
+            proj_root = root / "projects"
+            with mock.patch.object(settings, "SETTINGS_PATH", cfg), \
+                    mock.patch.object(projects, "PROJECTS", proj_root), \
+                    mock.patch("ui.main_window.shutil.which", return_value="ffmpeg"):
+                # 验证 FindReplaceDialog 在 QPlainTextEdit 上的查找与全部替换
+                ed = QPlainTextEdit("hello world\nhello hanakara")
+                dlg = _FindReplaceDialog(None, ed, replace_mode=True)
+                dlg.find_edit.setText("hello")
+                dlg.replace_edit.setText("hi")
+                self.assertTrue(dlg.find_next())
+                self.assertEqual(dlg.replace_all(), 2)
+                self.assertEqual(ed.toPlainText(), "hi world\nhi hanakara")
+                dlg.close()
+
+                # 验证 MainWindow 标题栏编辑按钮与跨页全局撤销/重做跳转
+                win = MainWindow()
+                self.assertTrue(win.titlebar.btn_edit.isHidden())
+                p = projects.create("UndoTest", "Artist", {"path": ""})
+                win._open_project(p["id"])
+                self.assertFalse(win.titlebar.btn_edit.isHidden())
+
+                win.edit_page.set_text("line1")
+                win._commit_text()
+                win.show_step("reading")
+                self.assertEqual(win._current_stage_key(), "reading")
+                win._edit_undo()
+                # 撤销后自动跳回 ① edit 页并恢复原词为空
+                self.assertEqual(win._current_stage_key(), "edit")
+                self.assertEqual(win.edit_page.text(), "")
+                win._edit_redo()
+                self.assertEqual(win._current_stage_key(), "edit")
+                self.assertEqual(win.edit_page.text(), "line1")
+                win.close()
 
     def test_shift_times_dialog_logic_history_and_undo(self) -> None:
         from core import projects, settings
@@ -1147,6 +1225,37 @@ class StyleAndColorUITests(unittest.TestCase):
         pm = w.grab()
         self.assertFalse(pm.isNull())
 
+        # 上一句结束与当前行重叠 + \k0 分界线重叠 + 相邻短音节不误合并
+        units_overlap = [
+            {"base": "う", "furi": "", "dur": 10},
+            {"base": "ず", "furi": "", "dur": 30},
+            {"base": " ", "furi": "", "dur": 0},
+            {"base": "疼", "furi": "", "dur": 40},
+        ]
+        w.set_line_context({"start": 0, "end": 600}, None, [(0, 600)])
+        w.set_timing(0, 2000, 500, 1300, units_overlap, 500)
+        d1_x = w._x(600, wave.left(), wave.width())
+        self.assertEqual(w._divider_group_at(d1_x), [1])
+        d_k0_x = w._x(900, wave.left(), wave.width())
+        self.assertEqual(w._divider_group_at(d_k0_x), [2, 3])
+
+        # 向右拖动 \k0 重叠分界线应能顺利移动
+        pos_k0 = QPointF(d_k0_x, wave.center().y())
+        w.mousePressEvent(QMouseEvent(
+            QEvent.MouseButtonPress, pos_k0, pos_k0, Qt.LeftButton,
+            Qt.LeftButton, Qt.NoModifier,
+        ))
+        self.assertEqual(w._drag_group, [2, 3])
+        move_x = w._x(1100, wave.left(), wave.width())
+        pos_move = QPointF(move_x, wave.center().y())
+        w.mouseMoveEvent(QMouseEvent(
+            QEvent.MouseMove, pos_move, pos_move, Qt.NoButton,
+            Qt.LeftButton, Qt.NoModifier,
+        ))
+        self.assertTrue(w._drag_changed)
+        self.assertGreater(int(w.units[2]["dur"]), 0)
+        w.cancel_drag()
+
     def test_timing_page_non_auto_commit_keeps_draft_and_line_auto_scroll(self) -> None:
         from core import projects, settings
         from ui.timing_editor import TimingPage
@@ -1221,6 +1330,14 @@ class StyleAndColorUITests(unittest.TestCase):
                 page._on_line_boundary_started("end")
                 page._on_line_boundary_committed("end", orig_start, orig_start + 3000)
                 mid = (line0["start"] + line0["end"]) / 2.0
+                self.assertLessEqual(page.wave.view_start, mid)
+                self.assertGreaterEqual(page.wave.view_end, mid)
+
+                # 3. 关闭「自动滚动到所选行」后，双击表格行仍能滚动到该行所在时间
+                page.btn_auto_scroll.setChecked(False)
+                page.wave.view_start = 40000
+                page.wave.view_end = 44000
+                page._on_table_double_clicked(0, 0)
                 self.assertLessEqual(page.wave.view_start, mid)
                 self.assertGreaterEqual(page.wave.view_end, mid)
                 page.shutdown(final=True)

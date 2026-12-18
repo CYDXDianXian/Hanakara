@@ -15,7 +15,7 @@ from PySide6.QtGui import (
     QColor, QFont, QFontDatabase, QImage, QPainter, QPen,
 )
 from PySide6.QtWidgets import (
-    QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+    QButtonGroup, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
     QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -757,8 +757,8 @@ class _LayoutPreviewCanvas(QWidget):
         w, h = self.width(), self.height()
         cw = min(w - 8, int((h - 8) * 16 / 9))
         ch = int(cw * 9 / 16)
-        ox = (w - cw) / 2.0
-        oy = (h - ch) / 2.0
+        ox = float(int((w - cw) / 2))
+        oy = float(int((h - ch) / 2))
         canvas = QRectF(ox, oy, cw, ch)
 
         image = self._image
@@ -766,9 +766,9 @@ class _LayoutPreviewCanvas(QWidget):
             iw, ih = image.width(), image.height()
             scale = min(cw / iw, ch / ih)
             dw, dh = iw * scale, ih * scale
-            px = ox + (cw - dw) / 2.0
-            py = oy + (ch - dh) / 2.0
-            p.drawImage(QRectF(px, py, dw, dh), image)
+            px = round(ox + (cw - dw) / 2.0)
+            py = round(oy + (ch - dh) / 2.0)
+            p.drawImage(QRectF(px, py, round(dw), round(dh)), image)
             p.setPen(QPen(QColor("#D5DCE8"), 1.2))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(canvas, 8, 8)
@@ -1083,6 +1083,8 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
 
         # 预览
         right_card = Card()
+        right_card.setMinimumWidth(430)
+        right_card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         right_card.v.setContentsMargins(14, 12, 14, 12)
         right_card.v.setSpacing(8)
 
@@ -1233,6 +1235,9 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
     def _make_font_combo(fonts: list[str], current: str) -> MiuixComboBox:
         combo = MiuixComboBox()
         combo.setEditable(True)
+        combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        combo.setMinimumContentsLength(10)
+        combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         combo.setMinimumWidth(175)
         if current and current not in fonts:
             combo.addItem(current)

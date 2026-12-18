@@ -89,10 +89,16 @@ class SingerManagerDialog(dialogs.MiuixDialog):
         self.color_btn.clicked.connect(self._pick_color)
         mid_card.v.addWidget(self.color_btn)
         vals = QGridLayout()
-        self.hex_edit = QLineEdit(); self.hex_edit.setReadOnly(True)
-        self.ass_edit = QLineEdit(); self.ass_edit.setReadOnly(True)
+        self.hex_edit = QLineEdit()
+        self.ass_edit = QLineEdit()
+        self.hex_edit.setPlaceholderText("#RRGGBB")
+        self.ass_edit.setPlaceholderText("&HBBGGRR&")
         self.hex_edit.setStyleSheet("font-family:Consolas;")
         self.ass_edit.setStyleSheet("font-family:Consolas;")
+        self.hex_edit.textEdited.connect(self._on_hex_edited)
+        self.ass_edit.textEdited.connect(self._on_ass_edited)
+        self.hex_edit.editingFinished.connect(self._normalize_color_edits)
+        self.ass_edit.editingFinished.connect(self._normalize_color_edits)
         vals.addWidget(QLabel("HEX"), 0, 0); vals.addWidget(self.hex_edit, 0, 1)
         vals.addWidget(QLabel("ASS"), 1, 0); vals.addWidget(self.ass_edit, 1, 1)
         mid_card.v.addLayout(vals)
@@ -204,11 +210,43 @@ class SingerManagerDialog(dialogs.MiuixDialog):
         if not color.isValid():
             color = QColor("#FFFFFF")
         self._color = QColor(color)
-        self.color_btn.setStyleSheet(
-            f"QPushButton {{ background:{color.name()}; border:1px solid #BFC5D0;"
-            " border-radius:7px; }")
+        self._paint_color_btn()
         self.hex_edit.setText(colors.qcolor_to_html(color))
         self.ass_edit.setText(colors.qcolor_to_ass_rgb(color))
+
+    def _paint_color_btn(self) -> None:
+        self.color_btn.setStyleSheet(
+            f"QPushButton {{ background:{self._color.name()}; border:1px solid #BFC5D0;"
+            " border-radius:7px; }")
+
+    def _on_hex_edited(self, text: str) -> None:
+        raw = str(text or "").strip().lstrip("#")
+        if len(raw) != 6 or any(c not in "0123456789abcdefABCDEF" for c in raw):
+            return
+        qc = QColor(f"#{raw}")
+        if not qc.isValid():
+            return
+        self._color = qc
+        self._paint_color_btn()
+        self.ass_edit.setText(colors.qcolor_to_ass_rgb(qc))
+
+    def _on_ass_edited(self, text: str) -> None:
+        raw = str(text or "").strip().upper().strip("&")
+        if not raw.startswith("H"):
+            return
+        digits = raw[1:]
+        if len(digits) not in (6, 8) or any(c not in "0123456789ABCDEF" for c in digits):
+            return
+        qc = colors.ass_rgb_to_qcolor(f"&H{digits}&")
+        if not qc.isValid():
+            return
+        self._color = qc
+        self._paint_color_btn()
+        self.hex_edit.setText(colors.qcolor_to_html(qc))
+
+    def _normalize_color_edits(self) -> None:
+        self.hex_edit.setText(colors.qcolor_to_html(self._color))
+        self.ass_edit.setText(colors.qcolor_to_ass_rgb(self._color))
 
     def _pick_color(self) -> None:
         picked = ColorPickerDialog.get_color(self, self._color)

@@ -535,6 +535,7 @@ class TemplatePage(QWidget):
         self.progress.setStyleSheet(
             "QProgressBar { background:#EEF0F5; border:none; border-radius:1px; }"
             "QProgressBar::chunk { background:#3482FF; border-radius:1px; }")
+        self.progress.hide()
         card.v.addWidget(self.progress)
 
         # 保留隐藏状态标签供内部状态更新调用
@@ -694,9 +695,9 @@ class TemplatePage(QWidget):
 
         head = QHBoxLayout()
         head.setSpacing(8)
+        head.addStretch(1)
         self.tool_seg = Segmented(["翻译", "特效", "歌手"], "翻译")
         head.addWidget(self.tool_seg)
-        head.addStretch(1)
         panel.v.addLayout(head)
 
         self.tool_stack = QStackedWidget()
@@ -2696,6 +2697,7 @@ class TemplatePage(QWidget):
 
     def _set_running(self, running: bool) -> None:
         self._running = running
+        self.progress.setVisible(running)
         self.btn_run.setEnabled(not running)
         self.btn_cancel.setVisible(running)
         self.btn_cancel.setEnabled(running)

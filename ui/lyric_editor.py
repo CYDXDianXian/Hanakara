@@ -541,12 +541,13 @@ class LyricEditorPage(QWidget):
 
         self.set_pages([{"name": "主词", "original": "", "translation": "", "combined": ""}])
         self.set_stats({}, [])
+        self._set_source_mode("在线")
     # ------------------------------------------------------------ 构建
     def _build_toolbar(self) -> Card:
         card = Card()
         row = QHBoxLayout()
         row.setSpacing(8)
-        self.source_switch = Segmented(["本地", "在线"], "本地")
+        self.source_switch = Segmented(["在线", "本地"], "在线")
         self.source_switch.setFixedHeight(34)
         self.source_switch.setAccessibleName("LyricEditorPage.SourceSwitch")
         self.source_switch.changed.connect(self._set_source_mode)
@@ -557,18 +558,13 @@ class LyricEditorPage(QWidget):
         tools_lay.setContentsMargins(0, 0, 0, 0)
         tools_lay.setSpacing(8)
         self.import_button = button("导入文件", "Secondary")
-        self.verbatim_import_button = button("导入逐字歌词", "Secondary")
-        self.verbatim_import_button.setToolTip(
-            "支持增强 LRC / YRC / QRC / KRC / ASS \\k，自动提取逐字轴并保留标准 LRC")
-        self.sample_button = button("载入示例", "Secondary")
         self.combine_button = button("合成", "Secondary")
         self.split_button = button("分解", "Secondary")
         self.overlay_button = button("覆盖时间轴", "Secondary")
         self.clear_button = button("清除时间轴", "Secondary")
         self.convert_button = button("繁简", "Secondary")
         self.convert_button.setToolTip("只转换当前页的翻译")
-        for b in (self.import_button, self.verbatim_import_button,
-                  self.sample_button, self.combine_button,
+        for b in (self.import_button, self.combine_button,
                   self.split_button, self.overlay_button, self.clear_button,
                   self.convert_button):
             tools_lay.addWidget(b)
@@ -578,8 +574,6 @@ class LyricEditorPage(QWidget):
         row.addStretch(1)
         card.v.addLayout(row)
         self.import_button.clicked.connect(self._import)
-        self.verbatim_import_button.clicked.connect(self._import_verbatim)
-        self.sample_button.clicked.connect(self.sampleRequested.emit)
         self.combine_button.clicked.connect(self._combine)
         self.split_button.clicked.connect(self._split)
         self.overlay_button.clicked.connect(self._overlay)
@@ -763,7 +757,7 @@ class LyricEditorPage(QWidget):
         for widget in (self.translation_header, self.translation_frame,
                        self.combined_header, self.combined_frame):
             widget.setVisible(not single)
-        for btn in (self.sample_button, self.combine_button, self.split_button,
+        for btn in (self.combine_button, self.split_button,
                     self.overlay_button, self.clear_button, self.convert_button):
             btn.setVisible(not single)
         for i in range(3):
@@ -1129,8 +1123,10 @@ class LyricEditorPage(QWidget):
         parts = [str(title or "").strip(), str(artist or "").strip()]
         self._default_search_query = " ".join(p for p in parts if p)
         self.online_panel.set_query(self._default_search_query, auto_search=False)
-        self.source_switch.set_current("本地")
-        self._set_source_mode("本地")
+        has_lyrics = any(str(p.get("original") or "").strip() for p in self.pages)
+        target = "本地" if has_lyrics else "在线"
+        self.source_switch.set_current(target)
+        self._set_source_mode(target)
 
     def on_settings_updated(self) -> None:
         self.online_panel.reload_settings()

@@ -509,6 +509,7 @@ class TimingPage(QWidget):
     def _wire(self) -> None:
         self.mode_seg.changed.connect(self._on_mode_changed)
         self.table.itemSelectionChanged.connect(self._on_table_selection)
+        self.table.cellDoubleClicked.connect(self._on_table_double_clicked)
         self.btn_play.clicked.connect(self._toggle_play)
         self.btn_stop.clicked.connect(self._stop)
         self.btn_scroll_left.clicked.connect(lambda: self._pan_view(-1))
@@ -989,7 +990,8 @@ class TimingPage(QWidget):
                     self.table.setItem(i, col, cell)
         finally:
             self.table.setUpdatesEnabled(True)
-            self.table.resizeColumnsToContents()
+            for col in range(3):
+                self.table.resizeColumnToContents(col)
             self._syncing = False
             self._table_page = self.page_index
 
@@ -1018,6 +1020,15 @@ class TimingPage(QWidget):
         target = cur if cur in row_set else rows[0].row()
         if target != self.line_index or len(row_set) == 1:
             self._select_line(target)
+
+    def _on_table_double_clicked(self, row: int, _col: int = 0) -> None:
+        page = self.current_page()
+        lines = (page or {}).get("lines") or []
+        if not (0 <= row < len(lines)):
+            return
+        if row != self.line_index:
+            self._select_line(row)
+        self._update_wave_view()
 
     def _auto_commit_enabled(self) -> bool:
         return bool(hasattr(self, "btn_auto") and self.btn_auto.isChecked())

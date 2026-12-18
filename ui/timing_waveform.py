@@ -1020,13 +1020,18 @@ class RealWaveform(QFrame):
     def _divider_group_at(self, x: float) -> list[int]:
         wave = self._wave()
         intervals = self._unit_intervals()
-        group = []
+        hits: list[tuple[float, int, int]] = []
         for i in range(1, len(self.units)):
             start, _end = intervals[i]
             dx = self._x(start, wave.left(), wave.width())
-            if abs(x - dx) <= 7:
-                group.append(i)
-        return group
+            dist = abs(x - dx)
+            if dist <= 7:
+                hits.append((dist, i, int(start)))
+        if not hits:
+            return []
+        hits.sort(key=lambda item: item[0])
+        target_start = hits[0][2]
+        return sorted(i for _dist, i, st in hits if abs(st - target_start) <= 1)
 
     def _set_edge_scroll_dir(self, direction: int) -> None:
         direction = -1 if direction < 0 else (1 if direction > 0 else 0)

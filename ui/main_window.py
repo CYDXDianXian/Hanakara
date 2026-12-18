@@ -1,16 +1,17 @@
 """主窗口：工作区首页 ⇄ 项目工作台。"""
 from __future__ import annotations
 
+import copy
 import shutil
 import time
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QPainter, QShortcut
+from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QPainter, QShortcut, QTextCursor, QTextDocument
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit,
-    QPushButton, QScrollArea, QSizeGrip, QSizePolicy, QStackedWidget,
-    QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QMenu, QPlainTextEdit, QPushButton, QScrollArea, QSizeGrip, QSizePolicy, QStackedWidget,
+    QTextEdit, QVBoxLayout, QWidget,
 )
 
 from core import pipeline, projects, singers, storage, template as template_core, template_library
@@ -84,16 +85,19 @@ class TitleBar(QWidget):
         self.name.setObjectName("AppName")
         lay.addWidget(self.name)
 
-        self.ver = QLabel("v0.0.4")
+        self.ver = QLabel("v0.0.4.1")
         self.ver.setObjectName("AppVer")
         lay.addWidget(self.ver)
         lay.addStretch(1)
 
+        self.btn_edit = button("编辑", "Ghost")
+        self.btn_edit.hide()
         self.btn_settings = button("设置", "Ghost")
         self.btn_data = button("数据", "Ghost")
         self.btn_log = button("日志", "Ghost")
         self.btn_reset = button("重置", "Ghost")
         self.btn_reset.hide()
+        lay.addWidget(self.btn_edit)
         lay.addWidget(self.btn_settings)
         lay.addWidget(self.btn_data)
         lay.addWidget(self.btn_log)
@@ -114,6 +118,7 @@ class TitleBar(QWidget):
         self._full = label or "Hanakara"
         self.ver.setVisible(label is None)
         self.back.setVisible(label is not None)
+        self.btn_edit.setVisible(label is not None)
         self.btn_reset.setVisible(label is not None)
         self._apply_elide()
 
@@ -164,6 +169,186 @@ class LogDialog(dialogs.MiuixDialog):
         self.body.addLayout(row)
 
 
+class _FindReplaceDialog(dialogs.MiuixDialog):
+    """当前页面文本查找与替换弹窗。"""
+
+    def __init__(self, parent, editor, *, replace_mode: bool = False):
+        super().__init__(
+            parent,
+            title="查找与替换" if replace_mode else "查找",
+            surface="root",
+            resizable=False,
+        )
+        self.resize(440, 220 if replace_mode else 170)
+        self._editor = editor
+        self._replace_mode = replace_mode
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(8)
+
+        self.find_edit = QLineEdit()
+        self.find_edit.setPlaceholderText("输入查找内容…")
+        self.replace_edit = QLineEdit()
+        self.replace_edit.setPlaceholderText("输入替换为的内容…")
+        self.chk_case = QCheckBox("区分大小写")
+
+        grid.addWidget(QLabel("查找"), 0, 0)
+        grid.addWidget(self.find_edit, 0, 1)
+        self.lbl_replace = QLabel("替换")
+        grid.addWidget(self.lbl_replace, 1, 0)
+        grid.addWidget(self.replace_edit, 1, 1)
+        grid.addWidget(self.chk_case, 2, 1)
+        grid.setColumnStretch(1, 1)
+        self.body.addLayout(grid)
+
+        if not replace_mode:
+            self.lbl_replace.hide()
+            self.replace_edit.hide()
+
+        self.lbl_status = QLabel("")
+        self.lbl_status.setStyleSheet("color:#7E8594; font-size:12px;")
+        self.body.addWidget(self.lbl_status)
+
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+        btns.addStretch(1)
+        self.btn_find = button("查找下一个", "Primary" if not replace_mode else "Secondary")
+        self.btn_replace = button("替换", "Secondary")
+        self.btn_replace_all = button("全部替换", "Primary")
+        self.btn_close = button("关闭", "Ghost")
+        self.btn_find.clicked.connect(self.find_next)
+        self.btn_replace.clicked.connect(self.replace_one)
+        self.btn_replace_all.clicked.connect(self.replace_all)
+        self.btn_close.clicked.connect(self.close)
+        self.find_edit.returnPressed.connect(self.find_next)
+        btns.addWidget(self.btn_find)
+        if replace_mode:
+            btns.addWidget(self.btn_replace)
+            btns.addWidget(self.btn_replace_all)
+        else:
+            self.btn_replace.hide()
+            self.btn_replace_all.hide()
+        btns.addWidget(self.btn_close)
+        self.body.addLayout(btns)
+
+    def _case_sensitive(self) -> bool:
+        return self.chk_case.isChecked()
+
+    def find_next(self) -> bool:
+        needle = self.find_edit.text()
+        ed = self._editor
+        if not needle or ed is None:
+            return False
+        if isinstance(ed, QLineEdit):
+            text = ed.text()
+            cs = self._case_sensitive()
+            hay = text if cs else text.lower()
+            sub = needle if cs else needle.lower()
+            start = max(0, ed.selectionStart() + len(ed.selectedText()) if ed.hasSelectedText() else ed.cursorPosition())
+            idx = hay.find(sub, start)
+            if idx < 0 and start > 0:
+                idx = hay.find(sub, 0)
+            if idx >= 0:
+                ed.setSelection(idx, len(needle))
+                self.lbl_status.setText("")
+                return True
+            self.lbl_status.setText("未找到匹配内容")
+            return False
+
+        flags = QTextDocument.FindFlag(0)
+        if self._case_sensitive():
+            flags |= QTextDocument.FindCaseSensitively
+        if ed.find(needle, flags):
+            self.lbl_status.setText("")
+            return True
+        cur = ed.textCursor()
+        cur.movePosition(QTextCursor.Start)
+        ed.setTextCursor(cur)
+        if ed.find(needle, flags):
+            self.lbl_status.setText("已从头继续查找")
+            return True
+        self.lbl_status.setText("未找到匹配内容")
+        return False
+
+    def replace_one(self) -> bool:
+        needle = self.find_edit.text()
+        repl = self.replace_edit.text()
+        ed = self._editor
+        if not needle or ed is None:
+            return False
+        if isinstance(ed, QLineEdit):
+            sel = ed.selectedText()
+            same = (sel == needle) if self._case_sensitive() else (sel.lower() == needle.lower())
+            if same:
+                start = ed.selectionStart()
+                txt = ed.text()
+                ed.setText(txt[:start] + repl + txt[start + len(sel):])
+                ed.setSelection(start, len(repl))
+            return self.find_next()
+        cur = ed.textCursor()
+        sel = cur.selectedText()
+        same = (sel == needle) if self._case_sensitive() else (sel.lower() == needle.lower())
+        if same and cur.hasSelection():
+            cur.insertText(repl)
+            ed.setTextCursor(cur)
+        return self.find_next()
+
+    def replace_all(self) -> int:
+        needle = self.find_edit.text()
+        repl = self.replace_edit.text()
+        ed = self._editor
+        if not needle or ed is None:
+            return 0
+        if isinstance(ed, QLineEdit):
+            txt = ed.text()
+            if self._case_sensitive():
+                cnt = txt.count(needle)
+                if cnt:
+                    ed.setText(txt.replace(needle, repl))
+            else:
+                low, sub = txt.lower(), needle.lower()
+                out, i, cnt = [], 0, 0
+                while True:
+                    pos = low.find(sub, i)
+                    if pos < 0:
+                        out.append(txt[i:])
+                        break
+                    out.append(txt[i:pos])
+                    out.append(repl)
+                    i = pos + len(needle)
+                    cnt += 1
+                if cnt:
+                    ed.setText("".join(out))
+            self.lbl_status.setText(f"已替换 {cnt} 处")
+            return cnt
+        txt = ed.toPlainText()
+        if self._case_sensitive():
+            cnt = txt.count(needle)
+            new_txt = txt.replace(needle, repl)
+        else:
+            low, sub = txt.lower(), needle.lower()
+            out, i, cnt = [], 0, 0
+            while True:
+                pos = low.find(sub, i)
+                if pos < 0:
+                    out.append(txt[i:])
+                    break
+                out.append(txt[i:pos])
+                out.append(repl)
+                i = pos + len(needle)
+                cnt += 1
+            new_txt = "".join(out)
+        if cnt:
+            cur = ed.textCursor()
+            cur.beginEditBlock()
+            cur.select(QTextCursor.Document)
+            cur.insertText(new_txt)
+            cur.endEditBlock()
+        self.lbl_status.setText(f"已替换 {cnt} 处")
+        return cnt
+
+
 class MainWindow(QWidget):
     def __init__(self):
         super().__init__()
@@ -171,6 +356,10 @@ class MainWindow(QWidget):
         self._log: list[str] = []
         self._job: Job | None = None
         self._stage_pages: dict = {}
+        self._undo_stack: list[dict] = []
+        self._redo_stack: list[dict] = []
+        self._last_project_snap: dict | None = None
+        self._restoring_undo: bool = False
 
         self.setWindowTitle("Hanakara")
         self.setMinimumSize(1180, 720)
@@ -181,7 +370,7 @@ class MainWindow(QWidget):
         self._build()
         self._wire()
         self._bootstrap()
-        self._note("v0.0.4：Hanakara 桌面版")
+        self._note("v0.0.4.1：Hanakara 桌面版")
 
     # ------------------------------------------------------------ 构建
     def _build(self) -> None:
@@ -336,11 +525,19 @@ class MainWindow(QWidget):
         self._pages_timer.timeout.connect(self._commit_pages)
         self.edit_page.pagesChanged.connect(lambda: self._pages_timer.start())
 
+        self.titlebar.btn_edit.clicked.connect(self._open_edit_menu)
         self.titlebar.btn_settings.clicked.connect(lambda: self._open_settings())
         self.titlebar.btn_log.clicked.connect(self._show_log)
         self.titlebar.btn_data.clicked.connect(self._open_data)
         self.titlebar.btn_reset.clicked.connect(self._reset_project)
         self.titlebar.back.clicked.connect(self._go_home)
+
+        self._sc_find = QShortcut(QKeySequence("Ctrl+F"), self)
+        self._sc_find.setContext(Qt.WindowShortcut)
+        self._sc_find.activated.connect(lambda: self._open_find_replace(replace_mode=False))
+        self._sc_replace = QShortcut(QKeySequence("Ctrl+H"), self)
+        self._sc_replace.setContext(Qt.WindowShortcut)
+        self._sc_replace.activated.connect(lambda: self._open_find_replace(replace_mode=True))
 
         self.home.newRequested.connect(self._new_project)
         self.home.openRequested.connect(self._open_project)
@@ -379,6 +576,9 @@ class MainWindow(QWidget):
             self._commit_text()
             self._commit_pages()
         self.project = None
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+        self._last_project_snap = None
         self.home.refresh()
         self.stack.setCurrentIndex(0)
         self.stack.update()
@@ -428,6 +628,9 @@ class MainWindow(QWidget):
         self.setWindowTitle(f"{label} · Hanakara")
         self.show_step("edit")
         self._refresh()
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+        self._last_project_snap = self._project_snapshot(p)
         self.stack.update()
         self.raise_()
         self.activateWindow()
@@ -567,6 +770,7 @@ class MainWindow(QWidget):
         else:
             st["status"] = "pending"
         projects.save(p)
+        self._capture_undo_point("编辑歌词", "edit")
         stamp = time.strftime("%H:%M:%S")
         self.saved_label.setText(f"已保存 {stamp}")
         self.edit_page.set_saved(stamp)
@@ -675,6 +879,7 @@ class MainWindow(QWidget):
             self._store_reading_artifact(artifact)
         else:
             projects.save(p)
+        self._capture_undo_point("注音修改", "reading")
         stamp = time.strftime("%H:%M:%S")
         self.saved_label.setText(f"已保存 {stamp}")
         self.reading_page.set_saved(stamp)
@@ -710,6 +915,7 @@ class MainWindow(QWidget):
         align = p["stages"].setdefault("align", {"status": "pending", "rev": 0, "at": None})
         align.update(status="draft", at=now)
         projects.save(p)
+        self._capture_undo_point("自动打轴", "autoalign")
         self._refresh()
         self._toast(f"自动打轴完成：{meta.get('lines', 0)} 行 / {meta.get('units', 0)} 音")
 
@@ -764,6 +970,7 @@ class MainWindow(QWidget):
                 {str(k): int(v) for k, v in anchors.items()})
         pipeline.mark_stale(p, "align")
         projects.save(p)
+        self._capture_undo_point("编辑时轴", "align")
         stamp = time.strftime("%H:%M:%S")
         self.saved_label.setText(f"已保存 {stamp}")
         self.align_page.set_saved(stamp)
@@ -790,6 +997,7 @@ class MainWindow(QWidget):
         st.update(status="done", at=time.time(), rev=int(st.get("rev", 0)) + 1)
         pipeline.mark_stale(p, "sub")
         projects.save(p)
+        self._capture_undo_point("应用模板", "sub")
         self._refresh()
         self._note(f"⑤ 模板完成：{meta.get('events', 0)} 条事件 → {meta.get('ass', 'main.ass')}")
         self._toast(f"模板已应用：{meta.get('events', 0)} 条事件")
@@ -906,6 +1114,196 @@ class MainWindow(QWidget):
         self._note("项目已重置")
         self._toast("项目已重置")
         self._refresh()
+
+    # ------------------------------------------------------------ 编辑菜单与全局撤销
+    @staticmethod
+    def _project_snapshot(project: dict | None) -> dict | None:
+        if not isinstance(project, dict):
+            return None
+        return {
+            k: copy.deepcopy(project.get(k))
+            for k in (
+                "lyrics", "artifacts", "stages", "page_style_groups",
+                "translation", "template_extras", "manual_anchors",
+            )
+            if k in project
+        }
+
+    def _current_stage_key(self) -> str:
+        idx = self.stack.currentIndex() - 1
+        return ORDER[idx] if 0 <= idx < len(ORDER) else ""
+
+    def _capture_undo_point(self, label: str, stage_key: str | None = None) -> None:
+        if self._restoring_undo or not self.project:
+            return
+        cur = self._project_snapshot(self.project)
+        if cur is None:
+            return
+        if self._last_project_snap is None:
+            self._last_project_snap = cur
+            return
+        if cur == self._last_project_snap:
+            return
+        self._undo_stack.append({
+            "stage": stage_key or self._current_stage_key() or "edit",
+            "label": label,
+            "before": copy.deepcopy(self._last_project_snap),
+            "after": copy.deepcopy(cur),
+        })
+        if len(self._undo_stack) > 30:
+            self._undo_stack.pop(0)
+        self._redo_stack.clear()
+        self._last_project_snap = cur
+
+    def _restore_snapshot(self, snap: dict, stage_key: str) -> None:
+        if not self.project or not isinstance(snap, dict):
+            return
+        self._restoring_undo = True
+        try:
+            for k in (
+                "lyrics", "artifacts", "stages", "page_style_groups",
+                "translation", "template_extras", "manual_anchors",
+            ):
+                if k in snap:
+                    self.project[k] = copy.deepcopy(snap[k])
+                elif k in self.project:
+                    self.project.pop(k, None)
+            projects.save(self.project)
+            pages = _load_pages(self.project)
+            self.edit_page.set_pages(pages)
+            self.edit_page.set_language_mode(
+                (self.project.get("lyrics") or {}).get("language_mode", "bilingual"))
+            self.reading_page.set_project(
+                self.project, pages, (self.project.get("artifacts") or {}).get("reading"))
+            self.auto_page.set_project(self.project)
+            self.align_page.set_project(self.project, reload=True)
+            self.template_page.set_project(self.project)
+            self.render_page.set_project(self.project)
+            target = stage_key if stage_key in ORDER else "edit"
+            self.show_step(target)
+            self._refresh()
+            self._last_project_snap = copy.deepcopy(snap)
+        finally:
+            self._restoring_undo = False
+
+    def _active_text_editor(self):
+        cur_page = self.stack.currentWidget()
+        fw = QApplication.focusWidget()
+        if isinstance(fw, (QPlainTextEdit, QTextEdit, QLineEdit)) and (
+            cur_page is None or cur_page is fw or cur_page.isAncestorOf(fw)
+        ):
+            return fw
+        stage = self._current_stage_key()
+        if stage == "edit":
+            return self.edit_page.original_editor
+        if stage == "reading" and self.reading_page.result_view.isVisible():
+            return self.reading_page.result_view
+        if stage == "align":
+            return self.align_page.k_edit
+        return None
+
+    def _edit_undo(self) -> None:
+        if not self.project:
+            return
+        stage = self._current_stage_key()
+        if stage == "align" and getattr(self.align_page, "_undo_stack", None):
+            self.align_page._undo()
+            return
+        ed = self._active_text_editor()
+        if ed is not None and ed.hasFocus() and (
+            (isinstance(ed, QLineEdit) and ed.isUndoAvailable())
+            or (isinstance(ed, (QPlainTextEdit, QTextEdit)) and ed.document().isUndoAvailable())
+        ):
+            ed.undo()
+            return
+        if not self._undo_stack:
+            self._toast("没有可撤销的操作")
+            return
+        entry = self._undo_stack.pop()
+        self._redo_stack.append(entry)
+        self._restore_snapshot(entry["before"], entry["stage"])
+        self._toast(f"已撤销：{entry['label']}")
+
+    def _edit_redo(self) -> None:
+        if not self.project:
+            return
+        stage = self._current_stage_key()
+        if stage == "align" and getattr(self.align_page, "_redo_stack", None):
+            self.align_page._redo()
+            return
+        ed = self._active_text_editor()
+        if ed is not None and ed.hasFocus() and (
+            (isinstance(ed, QLineEdit) and ed.isRedoAvailable())
+            or (isinstance(ed, (QPlainTextEdit, QTextEdit)) and ed.document().isRedoAvailable())
+        ):
+            ed.redo()
+            return
+        if not self._redo_stack:
+            self._toast("没有可重做的操作")
+            return
+        entry = self._redo_stack.pop()
+        self._undo_stack.append(entry)
+        self._restore_snapshot(entry["after"], entry["stage"])
+        self._toast(f"已重做：{entry['label']}")
+
+    def _edit_cut(self) -> None:
+        ed = self._active_text_editor()
+        if ed is not None:
+            ed.cut()
+
+    def _edit_copy(self) -> None:
+        ed = self._active_text_editor()
+        if ed is not None:
+            ed.copy()
+
+    def _edit_paste(self) -> None:
+        ed = self._active_text_editor()
+        if ed is not None:
+            ed.paste()
+
+    def _open_find_replace(self, *, replace_mode: bool = False) -> None:
+        if not self.project:
+            return
+        ed = self._active_text_editor()
+        if ed is None:
+            self._toast("当前页面没有可查找的文本框")
+            return
+        _FindReplaceDialog(self, ed, replace_mode=replace_mode).exec()
+
+    def _open_edit_menu(self) -> None:
+        menu = QMenu(self)
+        menu.setStyleSheet(
+            "QMenu { background:#FFFFFF; border:1px solid #E2E6EE; border-radius:10px; padding:6px; }"
+            "QMenu::item { padding:6px 20px 6px 14px; border-radius:6px; color:#1E2430; font-size:12.5px; }"
+            "QMenu::item:selected { background:#EEF4FF; color:#2A6BDB; }"
+            "QMenu::separator { height:1px; background:#EAEDF3; margin:4px 8px; }"
+        )
+        act_undo = menu.addAction("撤销\tCtrl+Z")
+        act_redo = menu.addAction("重做\tCtrl+Y")
+        menu.addSeparator()
+        act_cut = menu.addAction("剪切\tCtrl+X")
+        act_copy = menu.addAction("复制\tCtrl+C")
+        act_paste = menu.addAction("粘贴\tCtrl+V")
+        menu.addSeparator()
+        act_find = menu.addAction("查找\tCtrl+F")
+        act_replace = menu.addAction("替换\tCtrl+H")
+
+        ed = self._active_text_editor()
+        has_ed = ed is not None
+        for a in (act_cut, act_copy, act_paste, act_find, act_replace):
+            a.setEnabled(has_ed)
+
+        act_undo.triggered.connect(self._edit_undo)
+        act_redo.triggered.connect(self._edit_redo)
+        act_cut.triggered.connect(self._edit_cut)
+        act_copy.triggered.connect(self._edit_copy)
+        act_paste.triggered.connect(self._edit_paste)
+        act_find.triggered.connect(lambda: self._open_find_replace(replace_mode=False))
+        act_replace.triggered.connect(lambda: self._open_find_replace(replace_mode=True))
+
+        pos = self.titlebar.btn_edit.mapToGlobal(
+            self.titlebar.btn_edit.rect().bottomLeft())
+        menu.exec(pos)
 
     # ------------------------------------------------------------ 窗口
     def toggle_max(self) -> None:
