@@ -516,10 +516,7 @@ class StyleAndColorUITests(unittest.TestCase):
                 dlg._populate_bindings_cards(rules_tmp)
                 temp_row = next(r for r in dlg._rule_rows if r["name_edit"].text() == "临时组")
                 dlg._remove_rule_row(temp_row)
-                lib_names = {str(s.get("Name") or "") for s in dlg.library}
-                self.assertNotIn("K9", lib_names)
-                self.assertNotIn("K9无翻译", lib_names)
-                self.assertNotIn("K9翻译", lib_names)
+                # PR 后样式库清理延迟到保存时执行（见 _save_and_close 后的断言）。
 
                 # 模拟新增一条自定义单层组“伴唱”并保存
                 rules_now = dlg._collect_bindings(validate=False)
@@ -558,6 +555,10 @@ class StyleAndColorUITests(unittest.TestCase):
 
                 dlg._save_and_close()
                 self.assertTrue(dlg.saved)
+                lib_names = {str(s.get("Name") or "") for s in dlg.library}
+                self.assertNotIn("K9", lib_names)
+                self.assertNotIn("K9无翻译", lib_names)
+                self.assertNotIn("K9翻译", lib_names)
 
                 reloaded = settings.load()
                 self.assertFalse(reloaded["auto_separate_on_open"])

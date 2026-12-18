@@ -691,7 +691,8 @@ class AutoAlignPage(QWidget):
         if not art:
             self.notified.emit("无法从逐字歌词构建时轴")
             return
-        stages = self.project.setdefault("stages", {})
+        pipeline.ensure_stages(self.project)
+        stages = self.project["stages"]
         prev_rev = int((stages.get("align") or {}).get("rev") or 0)
         stages["align"] = {
             "status": "done",
