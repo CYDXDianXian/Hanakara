@@ -55,7 +55,9 @@ def _read() -> dict:
                 continue
             entry_id = str(item.get("id") or "").strip()
             file_name = str(item.get("file") or "").strip()
-            if not entry_id or not file_name:
+            if (not entry_id or not file_name
+                    or file_name in (".", "..")
+                    or Path(file_name).name != file_name):
                 continue
             data["items"].append({
                 "id": entry_id,
@@ -111,7 +113,9 @@ def default_template() -> dict:
         if entry["id"] == wanted:
             entry["default"] = True
             return entry
-    return builtin_entry()
+    entry = builtin_entry()
+    entry["default"] = True
+    return entry
 
 
 def active_path(project: dict | None = None) -> Path:
@@ -211,9 +215,11 @@ def delete_template(entry_id: str) -> None:
     if str(data.get("default") or "") == wanted:
         data["default"] = BUILTIN_ID
     _write(data)
-    if removed_file:
+    if removed_file and removed_file not in (".", "..") and Path(removed_file).name == removed_file:
         try:
-            (LIBRARY_DIR / removed_file).unlink()
+            target = (LIBRARY_DIR / removed_file).resolve()
+            if target.parent == LIBRARY_DIR.resolve():
+                target.unlink()
         except OSError:
             pass
 

@@ -524,6 +524,7 @@ class LyricEditorPage(QWidget):
         self.language_mode = "bilingual"
         self._default_search_query = ""
         self._last_declined_verbatim = ""
+        self._reordering_tabs = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -608,7 +609,7 @@ class LyricEditorPage(QWidget):
         self.tabs.setElideMode(Qt.ElideRight)
         self.tabs.currentChanged.connect(self._on_tab_changed)
         self.tabs.tabBarDoubleClicked.connect(self._rename_page)
-        self.tabs.tabMoved.connect(lambda *_: self._rebuild_tab_buttons())
+        self.tabs.tabMoved.connect(self._on_tab_moved)
         self.tabs.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tabs.customContextMenuRequested.connect(self._tab_context_menu)
         track_lay.addWidget(self.tabs, 0, Qt.AlignVCenter)
@@ -693,6 +694,30 @@ class LyricEditorPage(QWidget):
         return card
 
     # ------------------------------------------------------------ 页
+    def _on_tab_moved(self, from_idx: int, to_idx: int) -> None:
+        if getattr(self, "_reordering_tabs", False):
+            return
+        if (from_idx == 0 or to_idx == 0
+                or not (0 <= from_idx < len(self.pages))
+                or not (0 <= to_idx < len(self.pages))):
+            self._reordering_tabs = True
+            self.tabs.blockSignals(True)
+            try:
+                self.tabs.moveTab(to_idx, from_idx)
+            finally:
+                self.tabs.blockSignals(False)
+                self._reordering_tabs = False
+            self._rebuild_tab_buttons()
+            return
+        moved = self.pages.pop(from_idx)
+        self.pages.insert(to_idx, moved)
+        cur = self.tabs.currentIndex()
+        if 0 <= cur < len(self.pages):
+            self.page_index = cur
+        self._load_page(self.page_index)
+        self._rebuild_tab_buttons()
+        self.pagesChanged.emit()
+
     def _on_tab_changed(self, index: int) -> None:
         if index < 0 or index >= len(self.pages):
             return
@@ -746,12 +771,12 @@ class LyricEditorPage(QWidget):
         key = "单语" if mode in ("single", "单语") else "双语"
         for btn in self.language_switch.group.buttons():
             btn.setChecked(btn.text() == key)
-        self._apply_language(key)
+        self._apply_language(key, emit=False)
 
     def _set_language_mode(self, mode: str) -> None:
-        self._apply_language(mode)
+        self._apply_language(mode, emit=True)
 
-    def _apply_language(self, mode: str) -> None:
+    def _apply_language(self, mode: str, emit: bool = True) -> None:
         single = mode.startswith("单")
         self.language_mode = "single" if single else "bilingual"
         for widget in (self.translation_header, self.translation_frame,
@@ -763,7 +788,8 @@ class LyricEditorPage(QWidget):
         for i in range(3):
             weights = (1, 0, 0) if single else (1, 1, 1)
             self.lyrics_grid.setColumnStretch(i, weights[i])
-        self.pagesChanged.emit()
+        if emit:
+            self.pagesChanged.emit()
 
     def _set_view_mode(self, mode: str) -> None:
         target = "friendly" if mode in ("友好", "friendly") else "detail"
@@ -1250,14 +1276,12 @@ class LyricEditorPage(QWidget):
             src_key, dst_key = "translation", "original"
         source = self._field_text(src_key)
         if not has_timestamps(source):
-            self.state_chip.setText("来源那一栏没有时间戳")
-            self.state_chip.set_variant("warn")
+            self.notified.emit("来源那一栏没有时间戳")
             return
         lines = self._field_text(dst_key).split("\n")
         lines = overlay_timestamps(source, "\n".join(lines)).split("\n")
         self._set_field(dst_key, "\n".join(lines))
-        self.state_chip.setText(f"已覆盖到{'翻译' if dst_key == 'translation' else '原词'}")
-        self.state_chip.set_variant("strong")
+        self.notified.emit(f"已覆盖到{'翻译' if dst_key == 'translation' else '原词'}")
 
     def _clear_timestamps(self) -> None:
         dialog = ChoiceDialog(self, "清除时间轴", "选择要清除的栏。",
@@ -1278,5 +1302,4 @@ class LyricEditorPage(QWidget):
                     removed += 1
                 lines[i] = stripped
             self._set_field(key, "\n".join(lines))
-        self.state_chip.setText(f"已清除 {removed} 处时间戳" if removed else "这些行没有时间戳")
-        self.state_chip.set_variant("strong" if removed else "warn")
+        self.notified.emit(f"已清除 {removed} 处时间戳" if removed else "这些行没有时间戳")

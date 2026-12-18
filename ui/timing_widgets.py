@@ -548,7 +548,7 @@ class KaraokeSplitBar(QWidget):
         p.setPen(QPen(QColor("#E6E9EF"), 1))
         p.setBrush(QColor("#FFFFFF"))
         p.drawRoundedRect(rect, 6, 6)
-        p.setClipping(True)
+        p.setClipRect(rect)
 
         layout = self._compute_layout()
         items = layout["items"]
@@ -561,6 +561,8 @@ class KaraokeSplitBar(QWidget):
             p.setFont(self.font())
             if self._is_blank(seg):
                 hr = QRectF(x0 + 3, rect.top() + 4, x1 - x0 - 6, rect.height() - 8)
+                p.save()
+                p.setClipRect(hr, Qt.IntersectClip)
                 p.fillRect(hr, QColor("#F4F6FA"))
                 p.setPen(QPen(QColor("#DCE2EC"), 1))
                 step = 6
@@ -568,6 +570,7 @@ class KaraokeSplitBar(QWidget):
                 while xx < hr.right():
                     p.drawLine(QPointF(xx, hr.bottom()), QPointF(xx + hr.height(), hr.top()))
                     xx += step
+                p.restore()
                 p.setPen(QColor("#B9C0CC"))
                 p.setFont(QFont("Consolas", 8))
                 fm2 = p.fontMetrics()

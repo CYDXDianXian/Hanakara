@@ -27,6 +27,14 @@ TS_RE = re.compile(r"^\[\d{1,3}:\d{2}(?:[.:]\d{2,3})?\]")
 # 预渲染整段对齐方式：设置值 → 界面文字
 PREVIEW_ALIGNS = (("left", "居左"), ("center", "居中"), ("right", "居右"))
 
+_DETACHED_WORKERS: list[QThread] = []
+
+
+def _forget_worker(worker: QThread) -> None:
+    if worker in _DETACHED_WORKERS:
+        _DETACHED_WORKERS.remove(worker)
+    worker.deleteLater()
+
 
 class DictDownloadJob(QThread):
     progressed = Signal(int, str)
@@ -44,6 +52,7 @@ class DictDownloadJob(QThread):
     def run(self) -> None:
         tmp = storage.DATA / "JMdict_e.gz.part"
         try:
+            tmp.parent.mkdir(parents=True, exist_ok=True)
             request = urllib.request.Request(
                 self.url, headers={"User-Agent": "karaoke-workbench/1.0"})
             with urllib.request.urlopen(request, timeout=60) as resp, \
@@ -422,16 +431,21 @@ class RubyPreview(QWidget):
 
     def mousePressEvent(self, event):  # noqa: N802
         if event.button() == Qt.LeftButton:
-            index = self._hit(event.position())
+            pos = event.position()
+            index = self._hit(pos)
             if index >= 0:
-                self._begin_edit(index)
+                self._begin_edit(index, pos=pos)
                 event.accept()
                 return
         super().mousePressEvent(event)
 
-    def _begin_edit(self, index: int) -> None:
+    def _begin_edit(self, index: int, pos=None) -> None:
         if self._editing:
             self._commit_edit()
+            if pos is not None:
+                index = self._hit(pos)
+        if not (0 <= index < len(self._placements)):
+            return
         placement = self._placements[index]
         self._editing = True
         self._edit_line = placement["line"]
@@ -693,8 +707,10 @@ class ReadingPage(QWidget):
         self.project = project
         if project:
             self._status = project["stages"]["reading"]["status"]
+            self.reference_edit.blockSignals(True)
             self.reference_edit.setPlainText(
                 project.get("lyrics", {}).get("reading_reference", ""))
+            self.reference_edit.blockSignals(False)
         self._apply_pages(pages)
         if artifact:
             self._apply_artifact(artifact)
@@ -870,6 +886,39 @@ class ReadingPage(QWidget):
         self._persist_reference()
         self.autosaveRequested.emit({"artifact": self._build_artifact()})
 
+    def flush_autosave(self) -> None:
+        if self._save_timer.isActive():
+            self._save_timer.stop()
+            self._autosave()
+
+    def shutdown(self) -> None:
+        if self._save_timer.isActive():
+            self._save_timer.stop()
+        for attr in ("_dict_job", "_online_job"):
+            job = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if job is None:
+                continue
+            for sig in ("progressed", "done", "failed", "finished"):
+                s = getattr(job, sig, None)
+                if s is not None:
+                    try:
+                        s.disconnect()
+                    except (RuntimeError, TypeError):
+                        pass
+            cancel = getattr(job, "cancel", None)
+            if callable(cancel):
+                cancel()
+            if job.isRunning():
+                job.setParent(None)
+                if job not in _DETACHED_WORKERS:
+                    _DETACHED_WORKERS.append(job)
+                job.finished.connect(lambda w=job: _forget_worker(w))
+                if not job.isRunning():
+                    _forget_worker(job)
+            else:
+                job.deleteLater()
+
     def set_saved(self, stamp: str) -> None:
         pass
 
@@ -968,19 +1017,27 @@ class ReadingPage(QWidget):
         self.btn_download.setEnabled(False)
         job = DictDownloadJob()
         self._dict_job = job
-        job.progressed.connect(lambda v, m: (self.progress.setValue(v), self.msg.setText(m)))
-        job.done.connect(self._dict_done)
-        job.failed.connect(self._dict_failed)
-        job.finished.connect(lambda: self.btn_download.setEnabled(True))
+        job.progressed.connect(lambda v, m, j=job: (self.progress.setValue(v), self.msg.setText(m)) if j is self._dict_job else None)
+        job.done.connect(lambda c, j=job: self._dict_done(c, j))
+        job.failed.connect(lambda e, j=job: self._dict_failed(e, j))
+        job.finished.connect(lambda j=job: (
+            self.btn_download.setEnabled(True) if j is self._dict_job else None,
+            setattr(self, "_dict_job", None) if j is self._dict_job else None,
+            j.deleteLater(),
+        ))
         job.start()
 
-    def _dict_done(self, count: int) -> None:
+    def _dict_done(self, count: int, job=None) -> None:
+        if job is not None and job is not self._dict_job:
+            return
         self.progress.setValue(100)
         self.msg.setText(f"完整词表就绪：{count} 词")
         self._refresh_dict_label()
         self.notified.emit(f"完整词表已就绪：{count} 词")
 
-    def _dict_failed(self, err: str) -> None:
+    def _dict_failed(self, err: str, job=None) -> None:
+        if job is not None and job is not self._dict_job:
+            return
         self.progress.setValue(0)
         self.msg.setText("下载失败")
         self.progress_row.show()
@@ -1009,22 +1066,40 @@ class ReadingPage(QWidget):
                         self.base_edit.text().strip(),
                         self.model_edit.text().strip(),
                         self.key_edit.text().strip())
+        pid = (self.project or {}).get("id")
+        target_name = page["name"]
         self._online_job = job
-        job.done.connect(self._online_done)
-        job.failed.connect(self._online_failed)
-        job.finished.connect(lambda: (self.btn_online.setEnabled(True),
-                                      self.progress.setRange(0, 100)))
+        job.done.connect(lambda payload, j=job, p=pid, pn=target_name: self._online_done(payload, j, p, pn))
+        job.failed.connect(lambda err, j=job, p=pid: self._online_failed(err, j, p))
+        job.finished.connect(lambda j=job: (
+            (self.btn_online.setEnabled(True), self.progress.setRange(0, 100),
+             setattr(self, "_online_job", None)) if j is self._online_job else None,
+            j.deleteLater(),
+        ))
         job.start()
 
-    def _online_done(self, payload) -> None:
+    def _online_done(self, payload, job=None, pid=None, page_name: str | None = None) -> None:
+        if job is not None and job is not self._online_job:
+            return
+        if pid is not None and (self.project or {}).get("id") != pid:
+            return
         if isinstance(payload, str):
             payload = {"text": payload, "warnings": []}
-        page = self.pages[self.current]
+        target_idx = self.current
+        if page_name is not None:
+            found_idx = next((i for i, p in enumerate(self.pages) if p.get("name") == page_name), None)
+            if found_idx is None:
+                return
+            target_idx = found_idx
+        if not (0 <= target_idx < len(self.pages)):
+            return
+        page = self.pages[target_idx]
         result = str(payload.get("text") or "")
         warnings = list(payload.get("warnings") or [])
         page["result"] = result
         page["warnings"] = warnings
-        self._load_current()
+        if target_idx == self.current:
+            self._load_current()
         self.progress.setValue(100)
         self._schedule_autosave()
         if warnings:
@@ -1044,7 +1119,11 @@ class ReadingPage(QWidget):
             self.msg.setStyleSheet(f"color:{C['bad']}; font-size:11px;")
             self.notified.emit(f"注意：{check['issues'][0]['msg']}")
 
-    def _online_failed(self, err: str) -> None:
+    def _online_failed(self, err: str, job=None, pid=None) -> None:
+        if job is not None and job is not self._online_job:
+            return
+        if pid is not None and (self.project or {}).get("id") != pid:
+            return
         self.progress.setValue(0)
         self.msg.setText("失败")
         self.msg.setStyleSheet(f"color:{C['sub']}; font-size:11px;")

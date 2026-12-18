@@ -324,6 +324,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         self._preview_translation_speed = max(1, min(50, int(translation_speed or 3)))
         self._style_names = _collect_style_names(self._extra_styles)
         self._rule_rows: list[dict] = []
+        self._pending_removed_styles: set[str] = set()
         self.library_name = ""
         self.library: list[dict] = []
         self._lib_domain = "歌词样式"
@@ -828,19 +829,8 @@ class SettingsDialog(dialogs.MiuixDialog):
         w.deleteLater()
 
         doomed = self._rule_style_names(rec.get("rule"))
-        if doomed and self.library:
-            still_used: set[str] = set()
-            for other in self._rule_rows:
-                still_used |= self._rule_style_names(other.get("rule"))
-            to_remove = doomed - still_used
-            if to_remove:
-                before = len(self.library)
-                self.library = [
-                    s for s in self.library
-                    if str(s.get("Name") or "").strip() not in to_remove
-                ]
-                if len(self.library) != before:
-                    self._save_library()
+        if doomed:
+            self._pending_removed_styles |= doomed
 
     def _reset_bindings(self) -> None:
         self._populate_bindings_cards(copy.deepcopy(settings.DEFAULT_STYLE_GROUPS))
@@ -1105,7 +1095,7 @@ class SettingsDialog(dialogs.MiuixDialog):
     def _pick_singer_color(self) -> None:
         dlg = ColorPickerDialog(colors.ass_to_qcolor(self._singer_cur_ass_color), self)
         if dlg.exec():
-            self._singer_cur_ass_color = colors.qcolor_to_ass(dlg.selected_color())
+            self._singer_cur_ass_color = colors.qcolor_to_ass(dlg.color())
             self._sync_singer_color_btn()
 
     def _new_singer(self) -> None:
@@ -1402,7 +1392,7 @@ class SettingsDialog(dialogs.MiuixDialog):
                 w.setParent(None)
                 w.deleteLater()
         self._tag_records.clear()
-        for idx, tag in enumerate(tags):
+        for tag in tags:
             clean = str(tag or "").strip()
             if not clean:
                 continue
@@ -1410,7 +1400,8 @@ class SettingsDialog(dialogs.MiuixDialog):
             btn.setCursor(Qt.PointingHandCursor)
             btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             btn.setFixedHeight(28)
-            btn.clicked.connect(lambda _=False, i=idx: self._on_tag_pill_clicked(i))
+            rec_idx = len(self._tag_records)
+            btn.clicked.connect(lambda _=False, i=rec_idx: self._on_tag_pill_clicked(i))
             self.tag_flow_lay.addWidget(btn)
             self._tag_records.append({
                 "name": clean,
@@ -1460,7 +1451,7 @@ class SettingsDialog(dialogs.MiuixDialog):
             return
         old = self._tag_records[row]["name"]
         text, ok = dialogs.ask_text(
-            self, "重命名标签", "输入新的标签名称：", text=old,
+            self, "重命名标签", "输入新的标签名称：", initial=old,
         )
         if not ok:
             return
@@ -1881,9 +1872,10 @@ class SettingsDialog(dialogs.MiuixDialog):
         ]
         if not sources:
             sources = [s[0] for s in lyric_search.SOURCES]
+        prev = settings.load_lyric_search()
         return {
-            "engine": "builtin",
-            "lddc_dir": "",
+            "engine": str(prev.get("engine") or "auto"),
+            "lddc_dir": str(prev.get("lddc_dir") or ""),
             "sources": sources,
             "default_source": self.cmb_ls_default_src.currentData() or "all",
             "limit": int(self.spin_ls_limit.value()),
@@ -1898,6 +1890,20 @@ class SettingsDialog(dialogs.MiuixDialog):
         bindings = self._collect_bindings(validate=True)
         if bindings is None:
             return
+        if self._pending_removed_styles and self.library:
+            still_used: set[str] = set()
+            for other in self._rule_rows:
+                still_used |= self._rule_style_names(other.get("rule"))
+            to_remove = self._pending_removed_styles - still_used
+            if to_remove:
+                before = len(self.library)
+                self.library = [
+                    s for s in self.library
+                    if str(s.get("Name") or "").strip() not in to_remove
+                ]
+                if len(self.library) != before:
+                    self._save_library()
+            self._pending_removed_styles.clear()
         tags, default_tags = self._collect_export_tags()
         data = settings.load()
         data["auto_separate_on_open"] = bool(self.chk_auto_sep.isChecked())

@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, QThread, QTimer, Qt, QUrl, Signal
@@ -36,6 +37,15 @@ from .widgets import Card, Segmented, button
 
 
 _CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+
+def _to_int(val, default: int) -> int:
+    if val in (None, ""):
+        return default
+    try:
+        return int(round(float(val)))
+    except (TypeError, ValueError):
+        return default
 
 _ALIGN_ROWS = (
     (7, "7 左上"), (8, "8 中上"), (9, "9 右上"),
@@ -496,16 +506,40 @@ class _RealPreviewWorker(QThread):
                 out_ass = tmp_dir / "out.ass"
                 assfile.save(doc, src_ass)
 
-                res_cli = subprocess.run(
+                cli_proc = subprocess.Popen(
                     [str(cli), "--loglevel", "1", "--automation", str(lua),
                      str(src_ass), str(out_ass), template_core.TEMPLATE_MACRO],
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    creationflags=_CREATE_NO_WINDOW, timeout=40,
+                    creationflags=_CREATE_NO_WINDOW,
                 )
+                with self._proc_lock:
+                    self._procs.append(cli_proc)
+                cli_started = time.monotonic()
+                cli_timed_out = False
+                try:
+                    while True:
+                        try:
+                            cli_proc.communicate(timeout=0.2)
+                            break
+                        except subprocess.TimeoutExpired:
+                            if self._cancelled:
+                                cli_proc.kill()
+                                cli_proc.communicate()
+                                return
+                            if time.monotonic() - cli_started > 40:
+                                cli_proc.kill()
+                                cli_proc.communicate()
+                                cli_timed_out = True
+                                break
+                finally:
+                    with self._proc_lock:
+                        if cli_proc in self._procs:
+                            self._procs.remove(cli_proc)
                 if self._cancelled:
                     return
-                if res_cli.returncode != 0 or not out_ass.is_file():
-                    self.rendered.emit(self.seq, None, "aegisub-cli 渲染失败，显示排版示意图")
+                if cli_timed_out or cli_proc.returncode != 0 or not out_ass.is_file():
+                    msg = "aegisub-cli 渲染超时，显示排版示意图" if cli_timed_out else "aegisub-cli 渲染失败，显示排版示意图"
+                    self.rendered.emit(self.seq, None, msg)
                     return
 
                 fps = _PREVIEW_FPS
@@ -589,8 +623,19 @@ class _RealPreviewWorker(QThread):
                 f"part_{encoder}_{index}.mp4",
             ])
         procs: list[tuple[subprocess.Popen, int]] = []
+
+        def _cleanup_procs() -> None:
+            for p, _idx in procs:
+                try:
+                    if p.poll() is None:
+                        p.kill()
+                    p.communicate(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+
         for index, command in enumerate(commands):
             if self._cancelled:
+                _cleanup_procs()
                 return False
             proc = subprocess.Popen(
                 command, cwd=str(tmp_dir),
@@ -600,7 +645,7 @@ class _RealPreviewWorker(QThread):
                 self._procs.append(proc)
             procs.append((proc, index))
             if self._cancelled:
-                proc.terminate()
+                _cleanup_procs()
                 return False
         errors: list[str] = []
         for proc, index in procs:
@@ -788,11 +833,11 @@ class _LayoutPreviewCanvas(QWidget):
         for st in self._styles:
             name = str(st.get("Name") or "")
             is_trans = name.endswith("翻译") and not name.endswith("无翻译")
-            align = int(st.get("Alignment") or 1)
-            ml = int(st.get("MarginL") or 0) * sx
-            mr = int(st.get("MarginR") or 0) * sx
-            mv = int(st.get("MarginV") or 0) * sy
-            fsize = max(8.0, int(st.get("Fontsize") or 60) * sy * 0.9)
+            align = _to_int(st.get("Alignment"), 1)
+            ml = _to_int(st.get("MarginL"), 0) * sx
+            mr = _to_int(st.get("MarginR"), 0) * sx
+            mv = _to_int(st.get("MarginV"), 0) * sy
+            fsize = max(8.0, _to_int(st.get("Fontsize"), 60) * sy * 0.9)
             box_h = max(14.0, fsize * 1.15)
             box_w = max(56.0, min(cw * 0.48, (cw - ml - mr) * 0.62))
 
@@ -923,9 +968,9 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
 
         fonts = sorted(set(QFontDatabase.families()))
         def_main_font = str((self._base_main or {}).get("Fontname") or "Zen Maru Gothic Black")
-        def_main_size = int((self._base_main or {}).get("Fontsize") or 100)
+        def_main_size = _to_int((self._base_main or {}).get("Fontsize"), 100)
         def_trans_font = str((self._base_trans or {}).get("Fontname") or "Maruko Gothic CJKsc Medium")
-        def_trans_size = int((self._base_trans or {}).get("Fontsize") or 62)
+        def_trans_size = _to_int((self._base_trans or {}).get("Fontsize"), 62)
 
         self.font_main_combo = self._make_font_combo(fonts, def_main_font)
         self.near_spin = MiuixSpinBox()
@@ -1194,38 +1239,38 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
 
         if st1:
             self.font_main_combo.setCurrentText(str(st1.get("Fontname") or "Zen Maru Gothic Black"))
-            self.size_main_spin.setValue(int(st1.get("Fontsize") or 100))
-            self.mv1_spin.setValue(int(st1.get("MarginV") or 285))
-            ml = int(st1.get("MarginL") or 340)
-            mr = int(st1.get("MarginR") or 30)
+            self.size_main_spin.setValue(_to_int(st1.get("Fontsize"), 100))
+            self.mv1_spin.setValue(_to_int(st1.get("MarginV"), 285))
+            ml = _to_int(st1.get("MarginL"), 340)
+            mr = _to_int(st1.get("MarginR"), 30)
             self.near_spin.setValue(max(ml, mr))
             self.far_spin.setValue(min(ml, mr))
             if mode == "single":
-                self._single_align = int(st1.get("Alignment") or 2)
+                self._single_align = _to_int(st1.get("Alignment"), 2)
                 btn = self._align_group.button(self._single_align)
                 if btn is not None:
                     btn.setChecked(True)
         if st2:
-            self.mv2_spin.setValue(int(st2.get("MarginV") or 40))
+            self.mv2_spin.setValue(_to_int(st2.get("MarginV"), 40))
 
         if nt1:
-            self.size_main_nt_spin.setValue(int(nt1.get("Fontsize") or 110))
-            self.mv1_nt_spin.setValue(int(nt1.get("MarginV") or 190))
+            self.size_main_nt_spin.setValue(_to_int(nt1.get("Fontsize"), 110))
+            self.mv1_nt_spin.setValue(_to_int(nt1.get("MarginV"), 190))
         elif st1:
-            self.size_main_nt_spin.setValue(int(st1.get("Fontsize") or 110))
-            self.mv1_nt_spin.setValue(int(st1.get("MarginV") or 190))
+            self.size_main_nt_spin.setValue(_to_int(st1.get("Fontsize"), 110))
+            self.mv1_nt_spin.setValue(_to_int(st1.get("MarginV"), 190))
         if nt2:
-            self.mv2_nt_spin.setValue(int(nt2.get("MarginV") or 40))
+            self.mv2_nt_spin.setValue(_to_int(nt2.get("MarginV"), 40))
         elif st2:
-            self.mv2_nt_spin.setValue(int(st2.get("MarginV") or 40))
+            self.mv2_nt_spin.setValue(_to_int(st2.get("MarginV"), 40))
 
         has_trans_set = bool(tr1 or tr2 or nt1 or nt2)
         if tr1:
             self.font_trans_combo.setCurrentText(str(tr1.get("Fontname") or "Maruko Gothic CJKsc Medium"))
-            self.size_trans_spin.setValue(int(tr1.get("Fontsize") or 62))
-            self.mv1_trans_spin.setValue(int(tr1.get("MarginV") or 230))
+            self.size_trans_spin.setValue(_to_int(tr1.get("Fontsize"), 62))
+            self.mv1_trans_spin.setValue(_to_int(tr1.get("MarginV"), 230))
         if tr2:
-            self.mv2_trans_spin.setValue(int(tr2.get("MarginV") or 170))
+            self.mv2_trans_spin.setValue(_to_int(tr2.get("MarginV"), 170))
 
         self.mode_seg.set_current(_MODE_SINGLE if mode == "single" else _MODE_DUAL, emit=False)
         self.chk_with_trans.setChecked(has_trans_set)
@@ -1241,13 +1286,13 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         combo.setMinimumWidth(175)
         if current and current not in fonts:
             combo.addItem(current)
-        combo.addItems(fonts[:80] if len(fonts) > 80 else fonts)
+        combo.addItems(fonts)
         combo.setCurrentText(current)
         if combo.lineEdit() is not None:
             combo.lineEdit().setCursorPosition(0)
-            combo.currentTextChanged.connect(
-                lambda _t, c=combo: QTimer.singleShot(
-                    0, lambda: c.lineEdit().setCursorPosition(0) if c.lineEdit() else None))
+            combo.activated.connect(
+                lambda _i, c=combo: QTimer.singleShot(
+                    0, c, lambda: c.lineEdit().setCursorPosition(0) if c.lineEdit() else None))
         return combo
 
     def _is_pair_mode(self) -> bool:
@@ -1594,8 +1639,11 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         self._cleanup_preview_files()
 
     def _on_cancel(self) -> None:
-        self._stop_preview_worker()
         self.reject()
+
+    def reject(self) -> None:  # noqa: N802
+        self._stop_preview_worker()
+        super().reject()
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._stop_preview_worker()

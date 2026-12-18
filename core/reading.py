@@ -10,6 +10,7 @@ import gzip
 import json
 import re
 import xml.etree.ElementTree as ET
+import zlib
 from pathlib import Path
 
 from . import storage
@@ -43,7 +44,7 @@ def full_dictionary() -> tuple[dict[str, str], str] | None:
     if FULL_PATH.exists():
         try:
             return _load(FULL_PATH, "完整词表")
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError, TypeError, EOFError, zlib.error):
             return None
     return None
 
@@ -130,8 +131,8 @@ _ADJ_SUFFIXES = (
 _HIRAGANA_RE = re.compile(r"[\u3040-\u309F]+")
 
 
-def _candidate_dict_endings(tail: str) -> list[str]:
-    """根据紧随汉字词干后的平假名活用词尾，推导可能的辞书形送假名列表。"""
+def _candidate_dict_endings(tail: str, kana_len: int | None = None) -> list[str]:
+    """根据紧随汉字词干后的活用词尾，推导可能的辞书形送假名列表。"""
     out: list[str] = []
     seen: set[str] = set()
 
@@ -140,12 +141,15 @@ def _candidate_dict_endings(tail: str) -> list[str]:
             seen.add(ending)
             out.append(ending)
 
-    for k in range(min(2, len(tail) - 1), -1, -1):
+    max_k = min(2, (kana_len if kana_len is not None else len(tail)) - 1)
+    for k in range(max_k, -1, -1):
         prefix = tail[:k]
         rest = tail[k:]
         if not rest:
             break
         c = rest[0]
+        if not ("\u3040" <= c <= "\u309f"):
+            continue
         after = rest[1:]
 
         # 1. い形容词活用：切なく / 嬉しかった / 痛ければ / 寂しさ -> 〜い
@@ -205,14 +209,16 @@ def _deconjugate_lookup(line: str, pos: int, dictionary: dict[str, str],
         tail_m = _HIRAGANA_RE.match(line, pos + k_len)
         if not tail_m:
             continue
-        tail = tail_m.group(0)[:8]
+        kana_tail = tail_m.group(0)[:8]
+        # 保留后续汉字（如「走り出す」「言い方」）供 _GODAN_I_FOLLOW 复合词匹配
+        tail = line[pos + k_len:pos + k_len + max(8, len(kana_tail))]
         # 特例：カ变动词「来る」依后续假名定读音
         if stem == "来":
-            if tail.startswith(("ない", "なく", "なかっ", "よう", "られ", "させ", "い")):
+            if kana_tail.startswith(("ない", "なく", "なかっ", "よう", "られ", "させ", "い")):
                 return stem, "こ"
-            if tail.startswith(("て", "た", "ます", "まし", "たい", "ちゃ")):
+            if kana_tail.startswith(("て", "た", "ます", "まし", "たい", "ちゃ")):
                 return stem, "き"
-        for ending in _candidate_dict_endings(tail):
+        for ending in _candidate_dict_endings(tail, len(kana_tail)):
             candidate = stem + ending
             reading = dictionary.get(candidate)
             if not reading:
@@ -370,8 +376,10 @@ def build_full_from_jmdict(jmdict_gz: Path, out_path: Path = FULL_PATH,
             if progress is not None and len(entries) % 20000 == 0:
                 progress(len(entries))
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    with gzip.open(out_path, "wt", encoding="utf-8", compresslevel=9) as fh:
+    tmp_path = out_path.with_name(out_path.name + ".tmp")
+    with gzip.open(tmp_path, "wt", encoding="utf-8", compresslevel=9) as fh:
         json.dump({"v": 1, "source": "JMdict_e", "entries": entries}, fh,
                   ensure_ascii=False, separators=(",", ":"))
+    tmp_path.replace(out_path)
     clear_cache()
     return len(entries)

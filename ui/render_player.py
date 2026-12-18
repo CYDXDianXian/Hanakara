@@ -166,14 +166,16 @@ class StillJob(QThread):
         self.workdir = workdir
         self.ass_path = ass_path
         self.at_ms = int(at_ms)
+        self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
         self._cancelled = False
         self._token = str(time.time_ns())
         self._ass_out: Path | None = None
 
     def cancel(self) -> None:
-        self._cancelled = True
-        proc = self._proc
+        with self._lock:
+            self._cancelled = True
+            proc = self._proc
         if proc is not None and proc.poll() is None:
             try:
                 proc.kill()
@@ -181,6 +183,7 @@ class StillJob(QThread):
                 pass
 
     def run(self) -> None:
+        proc: subprocess.Popen | None = None
         try:
             index = preview.index_for(self.ass_path)
             # 每次单帧渲染用唯一切片文件：取消旧任务后新任务可以立即开始，
@@ -189,14 +192,31 @@ class StillJob(QThread):
             self._ass_out = ass
             index.write_slice(ass, self.at_ms, self.at_ms + 1000)
             cmd = preview.still_command(self.media, self.workdir, self.at_ms, ass)
-            self._proc = subprocess.Popen(
-                cmd, cwd=str(self.workdir), stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
-                creationflags=CREATE_NO_WINDOW)
-            out, err = self._proc.communicate(timeout=30)
+            with self._lock:
+                if self._cancelled:
+                    return
+                proc = subprocess.Popen(
+                    cmd, cwd=str(self.workdir), stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                    creationflags=CREATE_NO_WINDOW)
+                self._proc = proc
+            try:
+                out, err = proc.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                try:
+                    proc.communicate(timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                if not self._cancelled:
+                    raise preview.PreviewError("ffmpeg 渲染单帧超时") from None
+                return
             if self._cancelled:
                 return
-            if self._proc.returncode != 0 or len(out) != preview.FRAME_BYTES:
+            if proc.returncode != 0 or len(out) != preview.FRAME_BYTES:
                 raise preview.PreviewError(
                     "ffmpeg 渲染单帧失败：" + preview.err_tail(err))
             image = QImage(out, preview.PREVIEW_W, preview.PREVIEW_H,
@@ -206,7 +226,15 @@ class StillJob(QThread):
             if not self._cancelled:
                 self.failed.emit(self.at_ms, str(exc))
         finally:
-            self._proc = None
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            with self._lock:
+                if self._proc is proc:
+                    self._proc = None
             if self._ass_out is not None:
                 try:
                     self._ass_out.unlink(missing_ok=True)
@@ -229,6 +257,7 @@ class StreamReader(QThread):
         self.cmd = cmd
         self.workdir = workdir
         self.start_ms = int(start_ms)
+        self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
         self._stopped = False
         self._frames: deque[tuple[int, QImage]] = deque()
@@ -240,8 +269,9 @@ class StreamReader(QThread):
         return not self._stopped and self.isRunning()
 
     def stop(self) -> None:
-        self._stopped = True
-        proc = self._proc
+        with self._lock:
+            self._stopped = True
+            proc = self._proc
         if proc is not None and proc.poll() is None:
             try:
                 proc.kill()
@@ -264,43 +294,74 @@ class StreamReader(QThread):
         return self._emitted_first
 
     def run(self) -> None:
+        proc: subprocess.Popen | None = None
         try:
-            self._proc = subprocess.Popen(
-                self.cmd, cwd=str(self.workdir), stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
-                creationflags=CREATE_NO_WINDOW)
+            with self._lock:
+                if self._stopped:
+                    return
+                proc = subprocess.Popen(
+                    self.cmd, cwd=str(self.workdir), stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                    creationflags=CREATE_NO_WINDOW)
+                self._proc = proc
         except OSError as exc:
             self.failed.emit(f"启动 ffmpeg 失败：{exc}")
             return
-        idx = 0
-        while not self._stopped:
-            data = self._proc.stdout.read(preview.FRAME_BYTES)
-            if len(data) < preview.FRAME_BYTES:
-                break
-            image = QImage(data, preview.PREVIEW_W, preview.PREVIEW_H,
-                           preview.PREVIEW_W * 4, QImage.Format_ARGB32).copy()
-            ts = self.start_ms + int(round(idx * 1000.0 / preview.PREVIEW_FPS))
-            idx += 1
-            with self._cond:
-                while len(self._frames) >= self.MAX_AHEAD and not self._stopped:
-                    self._cond.wait(0.05)
-                if self._stopped:
+        try:
+            idx = 0
+            while not self._stopped:
+                assert proc.stdout is not None
+                data = proc.stdout.read(preview.FRAME_BYTES)
+                if len(data) < preview.FRAME_BYTES:
                     break
-                self._frames.append((ts, image))
-            if idx == 1 and not self._emitted_first:
-                self._emitted_first = True
-                self.firstFrame.emit()
-        if not self._stopped:
-            err = b""
+                image = QImage(data, preview.PREVIEW_W, preview.PREVIEW_H,
+                               preview.PREVIEW_W * 4, QImage.Format_ARGB32).copy()
+                ts = self.start_ms + int(round(idx * 1000.0 / preview.PREVIEW_FPS))
+                idx += 1
+                with self._cond:
+                    while len(self._frames) >= self.MAX_AHEAD and not self._stopped:
+                        self._cond.wait(0.05)
+                    if self._stopped:
+                        break
+                    self._frames.append((ts, image))
+                if idx == 1 and not self._emitted_first:
+                    self._emitted_first = True
+                    self.firstFrame.emit()
+            if not self._stopped:
+                err = b""
+                try:
+                    if proc.stderr is not None:
+                        err = proc.stderr.read() or b""
+                except (OSError, ValueError):
+                    pass
+                try:
+                    rc = proc.wait(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    rc = proc.poll()
+                if rc not in (0, None):
+                    self._error = preview.err_tail(err)
+                    self.failed.emit("ffmpeg 播放失败：" + self._error)
+                    return
+                self.finishedStream.emit()
+        finally:
+            if self._stopped and proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
             try:
-                err = self._proc.stderr.read() or b""
-            except (OSError, ValueError):
+                proc.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
                 pass
-            if self._proc.returncode not in (0, None):
-                self._error = preview.err_tail(err)
-                self.failed.emit("ffmpeg 播放失败：" + self._error)
-                return
-            self.finishedStream.emit()
+            with self._lock:
+                if self._proc is proc:
+                    self._proc = None
 
 
 # ---------------------------------------------------------------- 代理
@@ -635,6 +696,7 @@ class RenderPlayer(QWidget):
                 return
 
         # 首次进入、工程切换或 main.ass 内容变化：只重建一次元数据
+        prev_pos = self._position
         self.workdir = new_workdir
         self.ass_path = new_ass
         self.media = new_media
@@ -664,8 +726,8 @@ class RenderPlayer(QWidget):
         self._load_media()
         self._pick_frame_media(info.get("has_video", False))
         default = template_core.preview_time_ms(None, project)
-        if same_assets and self._position > 0:
-            self._position = max(0, min(int(self._position),
+        if same_assets and prev_pos > 0:
+            self._position = max(0, min(int(prev_pos),
                                         self._duration - 1))
         else:
             self._position = max(0, min(int(default), self._duration - 1))
@@ -738,20 +800,22 @@ class RenderPlayer(QWidget):
             return
         self.canvas.set_badge("预览加速准备中…")
         job = ProxyJob(self.media, self.workdir, self._duration, self)
-        job.progressed.connect(self._on_proxy_progress)
-        job.done.connect(self._on_proxy_done)
-        job.failed.connect(self._on_proxy_failed)
-        job.finished.connect(job.deleteLater)
         self._proxy_job = job
+        job.progressed.connect(lambda pct, msg, j=job: self._on_proxy_progress(pct, msg, j))
+        job.done.connect(lambda meta, j=job: self._on_proxy_done(meta, j))
+        job.failed.connect(lambda msg, j=job: self._on_proxy_failed(msg, j))
+        job.finished.connect(job.deleteLater)
         job.start()
 
-    def _on_proxy_progress(self, pct: int, msg: str) -> None:
-        if self._proxy_job is None:
+    def _on_proxy_progress(self, pct: int, msg: str, job=None) -> None:
+        if (job is not None and job is not self._proxy_job) or self._proxy_job is None:
             return
         text = msg if pct <= 1 else f"预览加速 {pct}%"
         self.canvas.set_badge(text)
 
-    def _on_proxy_done(self, meta: dict) -> None:
+    def _on_proxy_done(self, meta: dict, job=None) -> None:
+        if job is not None and job is not self._proxy_job:
+            return
         self._proxy_job = None
         proxy = preview.proxy_path(self.workdir or Path("."))
         if not proxy.is_file():
@@ -763,7 +827,9 @@ class RenderPlayer(QWidget):
             self.render_still(self._position)
         self.notified.emit(f"预览代理已就绪：{meta.get('pipeline', '')}，跳转更快了")
 
-    def _on_proxy_failed(self, msg: str) -> None:
+    def _on_proxy_failed(self, msg: str, job=None) -> None:
+        if job is not None and job is not self._proxy_job:
+            return
         self._proxy_job = None
         self._proxy_failed = True
         self.canvas.set_badge("")
@@ -927,10 +993,11 @@ class RenderPlayer(QWidget):
             return
         self.canvas.set_notice("")
         if not self._playing:
-            self._playing = True
-            self._anchor_ms = self._position
-            self._anchor_t = time.monotonic()
-            self._timer.start()
+            frame = stream.take_due(self._position)
+            if frame is not None:
+                self._last_frame = frame
+                self.canvas.set_frame(frame)
+            return
         if not self._audio_started:
             self._start_audio(self._now())
 

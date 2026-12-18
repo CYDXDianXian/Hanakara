@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import re
@@ -181,7 +182,7 @@ def _detect_nvenc_codecs(nvenc: str) -> dict[str, bool]:
     hit = _NVENC_PROBE_CACHE.get(nvenc)
     if hit is not None:
         return dict(hit)
-    fallback = {"av1": False, "hevc": True, "h264": True}
+    fallback = {c: False for c in CODEC_ORDER}
     try:
         proc = subprocess.run(
             [nvenc, "--check-features"],
@@ -247,7 +248,7 @@ def toolchain_info() -> dict:
         "ffmpeg": ffmpeg or "",
         "version": "",
         "ffmpeg_ok": bool(ffmpeg),
-        "nvenc_ok": bool(nvenc_exists and ffmpeg),
+        "nvenc_ok": bool(nvenc_exists and ffmpeg and any(nvenc_codecs.values())),
         "nvenc_codecs": nvenc_codecs,
         "amf_ok": bool(amf_encs),
         "amf_encoders": amf_encs,
@@ -285,8 +286,11 @@ def _probe(media: Path) -> dict:
                              "r_frame_rate,sample_rate,channels,bit_rate:"
                              "format=duration"),
            "-of", "json", str(media)]
-    proc = subprocess.run(cmd, capture_output=True, timeout=120,
-                          creationflags=CREATE_NO_WINDOW)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=120,
+                              creationflags=CREATE_NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RenderError(f"ffprobe 读取视频失败：{exc}") from None
     if proc.returncode != 0:
         raise RenderError("ffprobe 读取视频失败")
     try:
@@ -296,7 +300,8 @@ def _probe(media: Path) -> dict:
         audio_s = next((s for s in streams if s.get("codec_type") == "audio"), {})
         duration = float((data.get("format") or {}).get("duration") or 0)
         num, _, den = str(video.get("r_frame_rate") or "0/1").partition("/")
-        fps = float(num) / float(den or 1) if float(num or 0) else 0.0
+        den_f = float(den or 0)
+        fps = float(num or 0) / den_f if den_f else 0.0
         return {"duration_s": duration, "fps": fps,
                 "width": int(video.get("width") or 0),
                 "height": int(video.get("height") or 0),
@@ -330,8 +335,11 @@ def _probe_audio_file(path: str | Path) -> dict:
             "bits_per_sample,bits_per_raw_sample,sample_fmt:"
             "format=duration,size"),
            "-of", "json", str(f)]
-    proc = subprocess.run(cmd, capture_output=True, timeout=120,
-                          creationflags=CREATE_NO_WINDOW)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=120,
+                              creationflags=CREATE_NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
     if proc.returncode != 0:
         return {}
     try:
@@ -472,8 +480,11 @@ def _extract_audio(src: Path, out: Path, item: dict, log) -> int:
         cmd += ["-c:a", "copy"]
     cmd.append(str(out))
     log(f"› 提取音轨 {out.name}")
-    proc = subprocess.run(cmd, capture_output=True, timeout=1800,
-                          creationflags=CREATE_NO_WINDOW)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=1800,
+                              creationflags=CREATE_NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RenderError(f"提取音轨失败：{exc}") from None
     if proc.returncode != 0 or not out.is_file():
         err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
         raise RenderError("提取音轨失败：" + (err[-1] if err else "未知错误"))
@@ -636,12 +647,25 @@ def nvenc_command(plan: dict, out: Path) -> list[str]:
     if plan["gop"] > 0:
         cmd += ["--gop-len", str(plan["gop"])]
     if plan["custom"]:
-        try:
-            cmd += shlex.split(plan["custom"])
-        except ValueError:
-            cmd += plan["custom"].split()
+        cmd += _split_custom_args(plan["custom"])
     cmd += ["-o", str(out)]
     return cmd
+
+
+def _split_custom_args(text: str) -> list[str]:
+    try:
+        tokens = shlex.split(text, posix=(os.name != "nt"))
+    except ValueError:
+        return text.split()
+    if os.name == "nt":
+        out: list[str] = []
+        for tok in tokens:
+            if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'"):
+                tok = tok[1:-1]
+            if tok:
+                out.append(tok)
+        return out
+    return tokens
 
 
 def ffmpeg_cpu_command(
@@ -719,10 +743,7 @@ def ffmpeg_cpu_command(
     if plan["gop"] > 0:
         cmd += ["-g", str(plan["gop"])]
     if plan["custom"]:
-        try:
-            cmd += shlex.split(plan["custom"])
-        except ValueError:
-            cmd += plan["custom"].split()
+        cmd += _split_custom_args(plan["custom"])
     cmd += ["-progress", "pipe:1", "-nostats", str(out)]
     return cmd
 
@@ -778,10 +799,7 @@ def ffmpeg_amf_command(
     if plan["gop"] > 0:
         cmd += ["-g", str(plan["gop"])]
     if plan["custom"]:
-        try:
-            cmd += shlex.split(plan["custom"])
-        except ValueError:
-            cmd += plan["custom"].split()
+        cmd += _split_custom_args(plan["custom"])
     cmd += ["-progress", "pipe:1", "-nostats", str(out)]
     return cmd
 
@@ -790,13 +808,14 @@ def ffmpeg_amf_command(
 def _pump_lines(stream, sink: list, limit: int = 60, progress=None) -> None:
     """把子进程输出按回车/换行切行；NVEncC 的进度条只回车不换行。"""
     buf = ""
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
     splitter = "[" + chr(13) + chr(10) + "]"
     try:
         while True:
             chunk = stream.read(256)
             if not chunk:
                 break
-            buf += chunk.decode("utf-8", "replace")
+            buf += decoder.decode(chunk)
             parts = re.split(splitter, buf)
             buf = parts.pop()
             for part in parts:
@@ -810,12 +829,41 @@ def _pump_lines(stream, sink: list, limit: int = 60, progress=None) -> None:
     except (OSError, ValueError):
         pass
     finally:
+        buf += decoder.decode(b"", final=True)
         text = buf.strip()
         if text:
             sink.append(text)
             del sink[:-limit]
             if progress is not None:
                 progress(text)
+
+
+def _cleanup_procs(procs: tuple, threads: tuple, tmp_video: Path | None) -> None:
+    for proc in procs:
+        if proc is None:
+            continue
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    for proc in procs:
+        if proc is None:
+            continue
+        for pipe in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+        try:
+            proc.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    for t in threads:
+        if t is not None:
+            t.join(timeout=3)
+    if tmp_video is not None:
+        _unlink(tmp_video)
 
 
 def _run_ffmpeg_single_pipeline(
@@ -884,6 +932,7 @@ def _run_ffmpeg_single_pipeline(
             break
         time.sleep(0.1)
         if time.monotonic() - started > 12 * 3600:
+            _cleanup_procs((ff_proc,), (t_out, t_err), tmp_video)
             raise RenderError(f"{label} 超时：>12 小时")
     ff_code = ff_proc.wait()
     t_out.join(timeout=3)
@@ -943,7 +992,7 @@ def _run_pipeline(project: dict, workdir: Path, plan: dict, tmp_video: Path,
                                    stderr=subprocess.STDOUT,
                                    creationflags=CREATE_NO_WINDOW)
     except OSError as exc:
-        ff_proc.kill()
+        _cleanup_procs((ff_proc,), (), tmp_video)
         raise RenderError(f"启动 NVEncC 失败：{exc}") from exc
     ff_proc.stdout.close()  # 让 ffmpeg 只把管道交给 NVEncC
 
@@ -988,6 +1037,7 @@ def _run_pipeline(project: dict, workdir: Path, plan: dict, tmp_video: Path,
             break
         time.sleep(0.1)
         if time.monotonic() - started > 6 * 3600:
+            _cleanup_procs((ne_proc, ff_proc), (t_ne, t_ff), tmp_video)
             raise RenderError("编码超时：>6 小时")
     ne_code = ne_proc.wait()
     ff_code = ff_proc.wait()
@@ -1000,7 +1050,7 @@ def _run_pipeline(project: dict, workdir: Path, plan: dict, tmp_video: Path,
         _unlink(tmp_video)
         tail = " | ".join((ne_tail or ff_tail or ["未知错误"])[-4:])
         raise RenderError(f"NVEncC 编码失败，退出码 {ne_code}：{tail[:400]}")
-    if ff_code != 0 and not tmp_video.is_file():
+    if ff_code != 0:
         _unlink(tmp_video)
         tail = " | ".join((ff_tail or ["未知错误"])[-4:])
         raise RenderError(f"ffmpeg 解码/烧字幕失败，退出码 {ff_code}：{tail[:400]}")
@@ -1021,8 +1071,11 @@ def _mux(tmp_video: Path, audio_in: Path, out: Path, label: str,
     cmd += ["-map_metadata", "-1", "-metadata:s:a:0", f"title={label}",
             "-metadata:s:a:0", "language=jpn", str(out)]
     log("› 混流 " + out.name)
-    proc = subprocess.run(cmd, capture_output=True, timeout=1800,
-                          creationflags=CREATE_NO_WINDOW)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=1800,
+                              creationflags=CREATE_NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RenderError(f"混流失败：{exc}") from None
     if proc.returncode != 0 or not out.is_file():
         err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
         raise RenderError("混流失败：" + (err[-1] if err else "未知错误"))
@@ -1398,16 +1451,24 @@ def export_cover(project: dict, name: str | None = None) -> Path:
     target = d / f"{base} - 封面.jpg"
     cover = d / "cover.jpg"
     if cover.is_file():
-        shutil.copyfile(cover, target)
-        return target
+        try:
+            if cover.resolve() != target.resolve():
+                shutil.copyfile(cover, target)
+            return target
+        except OSError as exc:
+            raise RenderError(f"复制封面失败：{exc}") from None
     ffmpeg = shutil.which("ffmpeg")
     media = audio.project_media(project)
     if not ffmpeg or not media:
         raise RenderError("没有封面，也找不到视频或 ffmpeg")
-    proc = subprocess.run(
-        [ffmpeg, "-v", "error", "-y", "-ss", "2", "-i", str(media),
-         "-frames:v", "1", "-q:v", "2", str(target)],
-        capture_output=True, timeout=120, creationflags=CREATE_NO_WINDOW)
-    if proc.returncode != 0 or not target.is_file():
-        raise RenderError("抓取封面失败")
-    return target
+    for ss in ("2", "0"):
+        try:
+            proc = subprocess.run(
+                [ffmpeg, "-v", "error", "-y", "-ss", ss, "-i", str(media),
+                 "-frames:v", "1", "-q:v", "2", str(target)],
+                capture_output=True, timeout=120, creationflags=CREATE_NO_WINDOW)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RenderError(f"抓取封面失败：{exc}") from None
+        if proc.returncode == 0 and target.is_file():
+            return target
+    raise RenderError("抓取封面失败")

@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from core import (alignment, assfile, colors, fa_kara, mili, projects,
+from core import (alignment, assfile, colors, fa_kara, mili, pipeline, projects,
                   separate, settings, singers, template)
 from . import dialogs
 from .ruby_view import RubyLyricsView
@@ -687,11 +687,18 @@ class AutoAlignPage(QWidget):
             self.notified.emit("无法从逐字歌词构建时轴")
             return
         stages = self.project.setdefault("stages", {})
+        prev_rev = int((stages.get("align") or {}).get("rev") or 0)
         stages["align"] = {
             "status": "done",
             "engine": "verbatim",
+            "rev": prev_rev + 1,
             "at": time.time(),
         }
+        pipeline.mark_stale(self.project, "align")
+        try:
+            projects.save(self.project)
+        except OSError:
+            pass
         self.notified.emit(f"已采用逐字歌词时轴：{v_cnt} 行，跳过声学打轴")
         self.nextRequested.emit()
 
@@ -1036,7 +1043,10 @@ class AutoAlignPage(QWidget):
             self._issue_rows.append((pi, li))
             unit_set: set[int] = set()
             for item in items:
-                unit_idx = int(item.get("unit", -1))
+                try:
+                    unit_idx = int(item.get("unit", -1))
+                except (TypeError, ValueError):
+                    continue
                 if unit_idx < 0:
                     continue
                 unit_set.add(unit_idx)
@@ -1063,9 +1073,17 @@ class AutoAlignPage(QWidget):
             self.issue_view.set_model(rows, color_map, default_color)
             self.issue_view.set_issue_highlights(highlights, messages)
             self.issue_view.set_position(1_000_000_000)
-        issue_units = len({(int(i.get("page", -1)), int(i.get("line", -1)),
-                            int(i.get("unit", -1)))
-                           for i in issues if int(i.get("unit", -1)) >= 0})
+        valid_unit_keys: set[tuple[int, int, int]] = set()
+        for item in issues:
+            try:
+                p_idx = int(item.get("page", -1))
+                l_idx = int(item.get("line", -1))
+                u_idx = int(item.get("unit", -1))
+            except (TypeError, ValueError):
+                continue
+            if u_idx >= 0:
+                valid_unit_keys.add((p_idx, l_idx, u_idx))
+        issue_units = len(valid_unit_keys)
         self.chip_issue_count.setText(
             f"问题 {len(issues)}" if issues else "问题 0")
         self.chip_issue_count.set_variant("warn" if issues else "ok")
@@ -1213,13 +1231,14 @@ class AutoAlignPage(QWidget):
         self._show_log_view()
         self._refresh_vocals_state()
         self._refresh_run_state()
+        pid = (self.project or {}).get("id")
         job = VocalJob(self.project, self)
         self.sep_job = job
-        job.progressed.connect(self._on_sep_progress)
-        job.logged.connect(self._append_log)
-        job.done.connect(self._on_sep_done)
-        job.failed.connect(self._on_sep_failed)
-        job.finished.connect(self._clear_sep_job)
+        job.progressed.connect(lambda pct, msg, j=job, p=pid: self._on_sep_progress(pct, msg, j, p))
+        job.logged.connect(lambda line, j=job, p=pid: self._append_log(line) if (j is self.sep_job and p == (self.project or {}).get("id")) else None)
+        job.done.connect(lambda meta, j=job, p=pid: self._on_sep_done(meta, j, p))
+        job.failed.connect(lambda err, j=job, p=pid: self._on_sep_failed(err, j, p))
+        job.finished.connect(lambda j=job: self._clear_sep_job(j))
         job.start()
 
     def _cancel_separation(self) -> None:
@@ -1228,11 +1247,15 @@ class AutoAlignPage(QWidget):
             self.sep_msg.setText("取消中…")
             self._append_log("已请求取消人声剥离")
 
-    def _on_sep_progress(self, pct: int, msg: str) -> None:
+    def _on_sep_progress(self, pct: int, msg: str, job=None, pid=None) -> None:
+        if job is not None and (job is not self.sep_job or pid != (self.project or {}).get("id")):
+            return
         self.sep_progress.setValue(max(0, min(100, pct)))
         self.sep_msg.setText(msg[:16])
 
-    def _on_sep_done(self, meta: dict) -> None:
+    def _on_sep_done(self, meta: dict, job=None, pid=None) -> None:
+        if job is not None and (job is not self.sep_job or pid != (self.project or {}).get("id")):
+            return
         self._separating = False
         self.sep_progress.setValue(100)
         self.sep_msg.setText("完成")
@@ -1252,7 +1275,9 @@ class AutoAlignPage(QWidget):
                 f"人声已就绪：{self._engine_label()} 只对纯人声做对齐。")
         self.notified.emit("人声剥离完成")
 
-    def _on_sep_failed(self, err: str) -> None:
+    def _on_sep_failed(self, err: str, job=None, pid=None) -> None:
+        if job is not None and (job is not self.sep_job or pid != (self.project or {}).get("id")):
+            return
         self._separating = False
         self.sep_progress_row.hide()
         self.sep_msg.setText("取消" if err == "已取消" else "失败")
@@ -1263,7 +1288,10 @@ class AutoAlignPage(QWidget):
         if err != "已取消":
             self.notified.emit(f"人声剥离失败：{err}")
 
-    def _clear_sep_job(self) -> None:
+    def _clear_sep_job(self, job=None) -> None:
+        if job is not None and job is not self.sep_job:
+            job.deleteLater()
+            return
         if self.sep_job is not None:
             self.sep_job.deleteLater()
             self.sep_job = None
@@ -1344,12 +1372,13 @@ class AutoAlignPage(QWidget):
                           vocals=vocals,
                           instrumental=None if imported else instrumental,
                           parent=self)
+        pid = (self.project or {}).get("id")
         self.job = job
-        job.progressed.connect(self._on_progress)
-        job.logged.connect(self._append_log)
-        job.done.connect(self._on_done)
-        job.failed.connect(self._on_failed)
-        job.finished.connect(self._clear_job)
+        job.progressed.connect(lambda pct, msg, j=job, p=pid: self._on_progress(pct, msg, j, p))
+        job.logged.connect(lambda line, j=job, p=pid: self._append_log(line) if (j is self.job and p == (self.project or {}).get("id")) else None)
+        job.done.connect(lambda res, j=job, p=pid: self._on_done(res, j, p))
+        job.failed.connect(lambda err, j=job, p=pid: self._on_failed(err, j, p))
+        job.finished.connect(lambda j=job: self._clear_job(j))
         job.start()
 
     def _cancel(self) -> None:
@@ -1358,10 +1387,34 @@ class AutoAlignPage(QWidget):
             self.msg.setText("取消中…")
             self._append_log("已请求取消")
 
-    def _clear_job(self) -> None:
+    def _clear_job(self, job=None) -> None:
+        if job is not None and job is not self.job:
+            job.deleteLater()
+            return
         if self.job is not None:
             self.job.deleteLater()
             self.job = None
+
+    def shutdown(self) -> None:
+        for attr in ("sep_job", "job"):
+            job = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if job is None:
+                continue
+            for sig in ("progressed", "logged", "done", "failed", "finished"):
+                s = getattr(job, sig, None)
+                if s is not None:
+                    try:
+                        s.disconnect()
+                    except (RuntimeError, TypeError):
+                        pass
+            if job.isRunning():
+                job.cancel()
+                job.wait(4000)
+            if not job.isRunning():
+                job.deleteLater()
+        self._running = False
+        self._separating = False
 
     def _set_running(self, running: bool) -> None:
         self._running = running
@@ -1372,7 +1425,9 @@ class AutoAlignPage(QWidget):
         self._refresh_vocals_state()
         self._refresh_run_state()
 
-    def _on_progress(self, pct: int, msg: str) -> None:
+    def _on_progress(self, pct: int, msg: str, job=None, pid=None) -> None:
+        if job is not None and (job is not self.job or pid != (self.project or {}).get("id")):
+            return
         self.progress.setValue(max(0, min(100, pct)))
         self.msg.setText(msg[:14])
 
@@ -1389,7 +1444,9 @@ class AutoAlignPage(QWidget):
         bar = self.log_view.verticalScrollBar()
         bar.setValue(bar.maximum())
 
-    def _on_done(self, result: dict) -> None:
+    def _on_done(self, result: dict, job=None, pid=None) -> None:
+        if job is not None and (job is not self.job or pid != (self.project or {}).get("id")):
+            return
         meta = result.get("meta") or {}
         if result.get("artifact") and self.project is not None:
             # finished 信号会给主窗口保存；这里先放进工程，问题音节视图
@@ -1403,11 +1460,12 @@ class AutoAlignPage(QWidget):
         self._append_log(f"{time.strftime('%H:%M:%S')} 完成：{meta.get('lines')} 行 / "
                          f"{meta.get('units')} 音 · {meta.get('elapsed_s')}s")
         self._show_result(meta, "done")
-        self.chip_cov.set_variant("ok")
         self.finished.emit(result)
         self.notified.emit(f"自动打轴完成：{meta.get('lines')} 行 / {meta.get('units')} 音")
 
-    def _on_failed(self, err: str) -> None:
+    def _on_failed(self, err: str, job=None, pid=None) -> None:
+        if job is not None and (job is not self.job or pid != (self.project or {}).get("id")):
+            return
         self._set_running(False)
         self.msg.setText("已取消" if err == "已取消" else "失败")
         self._append_log(f"{time.strftime('%H:%M:%S')} "

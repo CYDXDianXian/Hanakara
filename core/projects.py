@@ -71,6 +71,8 @@ def load(pid: str) -> dict | None:
         project = json.loads(f.read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
         return None
+    if not isinstance(project, dict):
+        return None
     return ensure_stages(project)
 
 
@@ -98,18 +100,12 @@ def copy_media(project: dict, src_path, progress=None) -> str:
     d = project_dir(project)
     d.mkdir(parents=True, exist_ok=True)
     dest = d / f"{role}{suffix}"
-    project.setdefault("source", {})[role] = dest.name
     try:
         if src.resolve() == dest.resolve():
+            project.setdefault("source", {})[role] = dest.name
             return dest.name
     except OSError:
         pass
-    try:
-        same = dest.is_file() and dest.stat().st_size == src.stat().st_size
-    except OSError:
-        same = False
-    if same:
-        return dest.name
 
     total = max(1, src.stat().st_size)
     done = 0
@@ -131,6 +127,7 @@ def copy_media(project: dict, src_path, progress=None) -> str:
         except OSError:
             pass
         raise
+    project.setdefault("source", {})[role] = dest.name
     return dest.name
 
 
@@ -159,7 +156,13 @@ def ensure_local_media(project: dict, progress=None) -> bool:
 
 def delete(pid: str) -> None:
     import shutil
-    shutil.rmtree(_dir(pid), ignore_errors=True)
+    pid_str = str(pid or "")
+    if not pid_str or pid_str in (".", "..") or Path(pid_str).name != pid_str:
+        raise ValueError(f"invalid project id: {pid!r}")
+    target = _dir(pid_str).resolve()
+    if target.parent != PROJECTS.resolve():
+        raise ValueError(f"invalid project id: {pid!r}")
+    shutil.rmtree(target, ignore_errors=True)
     _write_index()
 
 
@@ -176,6 +179,8 @@ def list_projects() -> list[dict]:
             p = json.loads(f.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001
             continue
+        if not isinstance(p, dict):
+            continue
         meta = p.get("meta", {})
         cover = p.get("cover")
         if cover:
@@ -187,12 +192,12 @@ def list_projects() -> list[dict]:
             "id": p.get("id", d.name),
             "title": meta.get("title") or "未命名",
             "artist": meta.get("artist") or "",
-            "created": p.get("created", 0),
-            "updated": p.get("updated", 0),
+            "created": p.get("created") or 0,
+            "updated": p.get("updated") or 0,
             "cover": cover,
             "dir": str(d),
         })
-    items.sort(key=lambda x: x["updated"], reverse=True)
+    items.sort(key=lambda x: x["updated"] or 0, reverse=True)
     return items
 
 

@@ -14,6 +14,15 @@ from .theme import C
 from .widgets import Card, button
 
 
+_DETACHED_WORKERS: list[QThread] = []
+
+
+def _forget_worker(worker: QThread) -> None:
+    if worker in _DETACHED_WORKERS:
+        _DETACHED_WORKERS.remove(worker)
+    worker.deleteLater()
+
+
 class _SearchWorker(QThread):
     done = Signal(int, list, str)
     failed = Signal(int, str)
@@ -307,7 +316,9 @@ class LyricSearchPanel(QWidget):
                 item.setTextAlignment(align)
                 item.setToolTip(val)
                 self.result_table.setItem(row_idx, col_idx, item)
+        self.result_table.blockSignals(True)
         self.result_table.selectRow(0)
+        self.result_table.blockSignals(False)
         self._on_result_selected(0)
 
     def _on_search_failed(self, token: int, msg: str) -> None:
@@ -413,9 +424,23 @@ class LyricSearchPanel(QWidget):
         self._search_token += 1
         self._fetch_token += 1
         for w in list(self._workers):
+            for sig in ("done", "failed", "finished"):
+                attr = getattr(w, sig, None)
+                if attr is not None:
+                    try:
+                        attr.disconnect()
+                    except (RuntimeError, TypeError):
+                        pass
             if w.isRunning():
-                w.quit()
-                w.wait(400)
+                w.setParent(None)
+                if w not in _DETACHED_WORKERS:
+                    _DETACHED_WORKERS.append(w)
+                w.finished.connect(lambda worker=w: _forget_worker(worker))
+                if not w.isRunning():
+                    _forget_worker(w)
+            else:
+                w.deleteLater()
+        self._workers.clear()
 
 
 class LyricSearchDialog(dialogs.MiuixDialog):
@@ -451,6 +476,10 @@ class LyricSearchDialog(dialogs.MiuixDialog):
 
     def _on_panel_import(self, *_args) -> None:
         self.accept()
+
+    def done(self, r: int) -> None:  # noqa: N802
+        self.panel.shutdown()
+        super().done(r)
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self.panel.shutdown()

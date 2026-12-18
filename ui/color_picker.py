@@ -503,7 +503,8 @@ class ColorPickerDialog(dialogs.MiuixDialog):
     def _on_hsl_spin(self, _value: int) -> None:
         if self._updating:
             return
-        h = int(self.hsl_h.value() * 359 / 255)
+        h = max(0, min(359, int(self.hsl_h.value() * 359 / 255)))
+        self._hue = h
         c = QColor.fromHsl(h, self.hsl_s.value(), self.hsl_l.value(),
                            255 - self._transparency)
         self._color = c
@@ -512,7 +513,8 @@ class ColorPickerDialog(dialogs.MiuixDialog):
     def _on_hsv_spin(self, _value: int) -> None:
         if self._updating:
             return
-        h = int(self.hsv_h.value() * 359 / 255)
+        h = max(0, min(359, int(self.hsv_h.value() * 359 / 255)))
+        self._hue = h
         c = QColor.fromHsv(h, self.hsv_s.value(), self.hsv_v.value(),
                            255 - self._transparency)
         self._color = c

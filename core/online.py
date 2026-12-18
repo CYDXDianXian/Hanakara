@@ -71,7 +71,7 @@ def _line_needs_annotation(line: str) -> bool:
 
 
 def _is_ascii_word_char(ch: str) -> bool:
-    return bool(ch) and ch.isascii() and (ch.isalnum() or ch in "'’")
+    return bool(ch) and ((ch.isascii() and ch.isalnum()) or ch in "'’")
 
 
 def _validate_item(item: object) -> tuple[str, str, str]:
@@ -277,7 +277,11 @@ def _build_user_prompt(lines: list[tuple[int, str]], reference: str,
 
 def _chat(user: str, base_url: str, model: str, api_key: str,
           timeout: int) -> str:
-    url = base_url.rstrip("/") + "/chat/completions"
+    clean_base = str(base_url or "").strip()
+    low = clean_base.lower()
+    if not (low.startswith("http://") or low.startswith("https://")):
+        raise RuntimeError(f"无效的接口地址（仅支持 http/https）：{clean_base}")
+    url = clean_base.rstrip("/") + "/chat/completions"
     payload = {
         "model": model.strip(),
         "temperature": 0.1,
@@ -316,9 +320,9 @@ def _feedback(failures: dict[int, dict], lines: list[str]) -> str:
         "上一次结构化注音没有通过本地校验。请只重新返回下列失败行，"
         "严格保持原句，不要改字、吞字或吞标点："
     ]
-    for line_no in sorted(failures):
-        item = failures[line_no]
-        parts.append(f"第 {line_no} 行原文：{lines[line_no - 1]}")
+    for index in sorted(failures):
+        item = failures[index]
+        parts.append(f"第 {index + 1} 行原文：{lines[index]}")
         parts.append("问题：" + str(item.get("reason") or "校验失败"))
         previous = item.get("items")
         if previous is not None:

@@ -79,7 +79,7 @@ if (Test-Path $keep) {
 
 # ⑤ 应用模板需要的外部工具：aegisub-cli + automation 脚本，直接放进绿色目录
 $toolsSrc = Join-Path $PSScriptRoot "tools"
-$toolsDst = Join-Path $PSScriptRoot "$distDir\tools"
+$toolsDst = if ($OneFile) { Join-Path $PSScriptRoot "dist\tools" } else { Join-Path $PSScriptRoot "$distDir\tools" }
 if (-not (Test-Path $toolsSrc)) { throw "缺少 tools 目录：$toolsSrc" }
 if (Test-Path $toolsDst) { Remove-Item -Recurse -Force $toolsDst }
 Copy-Item -Recurse -Force $toolsSrc $toolsDst

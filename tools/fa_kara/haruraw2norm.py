@@ -32,7 +32,7 @@ PINYIN_TO_PHONETIC = {
     'y': 'y', 'w': 'w',
     
     # 韵母
-    'a': 'a', 'o': 'o', 'e': 'e', 'i': 'i', 'u': 'u', 'ü': 'yu',
+    'a': 'a', 'i': 'i', 'u': 'u', 'ü': 'yu',
     'ai': 'ai', 'ei': 'ei', 'ao': 'ao', 'ou': 'ou',
     'an': 'an', 'en': 'en', 'ang': 'ang', 'eng': 'eng', 'ong': 'ong',
     'ia': 'ya', 'ie': 'ye', 'iao': 'yao', 'iu': 'yu', 

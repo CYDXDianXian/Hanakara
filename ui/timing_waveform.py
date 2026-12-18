@@ -777,7 +777,8 @@ class RealWaveform(QFrame):
         if n / max(1, w) >= 1:
             spp = n / max(1, w)
             use_np = HAS_NUMPY and _np is not None and self._pcm_np is not None
-            pyr = self._pyr_np if use_np and self._pyr_np else self._pyramid
+            use_pyr_np = use_np and bool(self._pyr_np)
+            pyr = self._pyr_np if use_pyr_np else self._pyramid
             level = None
             if spp >= 2048 and len(pyr) > 1:
                 level = pyr[1]
@@ -796,7 +797,7 @@ class RealWaveform(QFrame):
                     i1 = min(level["count"], max(i0 + 1, (s1 + block - 1) // block))
                     if i0 >= level["count"]:
                         continue
-                    if use_np:
+                    if use_pyr_np:
                         mn = int(level["mins"][i0:i1].min())
                         mx = int(level["maxs"][i0:i1].max())
                         if level.get("rms") is not None:

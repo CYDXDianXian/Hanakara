@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, QThread, Qt, Signal
@@ -165,14 +166,48 @@ class OneImageJob(QThread):
 
     def _base(self) -> Path:
         base = self.out_path.with_name("oneimage_base.mp4")
-        res = subprocess.run(
-            oneimage.base_command(self.still, base),
-            capture_output=True, timeout=120,
-            creationflags=oneimage.CREATE_NO_WINDOW,
-        )
+        with self._lock:
+            self._check_cancel()
+            proc = subprocess.Popen(
+                oneimage.base_command(self.still, base),
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
+                creationflags=oneimage.CREATE_NO_WINDOW,
+            )
+            self._proc = proc
+        started = time.monotonic()
+        err_bytes = b""
+        timed_out = False
+        try:
+            while True:
+                try:
+                    _, err_bytes = proc.communicate(timeout=0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    if self._cancelled:
+                        proc.kill()
+                        proc.communicate()
+                        raise _Cancelled from None
+                    if time.monotonic() - started > 120:
+                        proc.kill()
+                        proc.communicate()
+                        timed_out = True
+                        break
+        finally:
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            with self._lock:
+                if self._proc is proc:
+                    self._proc = None
         self._check_cancel()
-        if res.returncode != 0 or not base.is_file() or base.stat().st_size <= 0:
-            err = _decode(res.stderr).strip()
+        if timed_out:
+            raise oneimage.OneImageError("生成一图流基础画面超时")
+        if proc.returncode != 0 or not base.is_file() or base.stat().st_size <= 0:
+            err = _decode(err_bytes).strip()
             raise oneimage.OneImageError(err or "生成一图流基础画面失败")
         return base
 
@@ -180,11 +215,12 @@ class OneImageJob(QThread):
         part = self.out_path.with_suffix(".part.mp4")
         seconds = max(1, duration_ms) / 1000
         cmd = oneimage.mux_command(base, self.audio, part, duration_ms)
-        proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            creationflags=oneimage.CREATE_NO_WINDOW,
-        )
         with self._lock:
+            self._check_cancel()
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                creationflags=oneimage.CREATE_NO_WINDOW,
+            )
             self._proc = proc
         tail: list[str] = []
         try:
@@ -212,10 +248,23 @@ class OneImageJob(QThread):
                         tail.pop(0)
             proc.wait()
         finally:
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
             if proc.stdout is not None:
-                proc.stdout.close()
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
             with self._lock:
-                self._proc = None
+                if self._proc is proc:
+                    self._proc = None
         self._check_cancel()
         if proc.returncode != 0 or not part.is_file() or part.stat().st_size <= 0:
             err = "\n".join(tail[-3:]).strip()

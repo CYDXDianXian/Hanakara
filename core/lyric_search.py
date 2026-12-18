@@ -8,6 +8,7 @@ import importlib
 import json
 import re
 import sys
+import urllib.parse
 import zlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -34,7 +35,7 @@ _LRC_TIME_RE = re.compile(r"\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]")
 _ENHANCED_TOKEN_RE = re.compile(r"<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>([^<\r\n]*)")
 _YRC_LINE_RE = re.compile(r"^\[(\d+),(\d+)\](.*)$")
 _YRC_WORD_RE = re.compile(r"\((\d+),(\d+),\d+\)([^(]*)")
-_QRC_LINE_RE = re.compile(r"^\[(\d+),(\d+)\](.*)$")
+_QRC_LINE_RE = re.compile(r"^\[(\d+),(\d+)\](.*)$", re.M)
 _QRC_WORD_RE = re.compile(r"([^(]*?)\((\d+),(\d+)\)")
 _KRC_LINE_RE = re.compile(r"^\[(\d+),(\d+)\](.*)$")
 _KRC_WORD_RE = re.compile(r"<(\d+),(\d+),\d+>([^<]*)")
@@ -42,7 +43,10 @@ _ASS_EVENT_RE = re.compile(
     r"^(?:Dialogue|Comment):\s*[^,]*,([^,]*),([^,]*),(?:[^,]*,){6}(.*)$",
     re.I,
 )
-_ASS_K_RE = re.compile(r"\{[^{}]*?\\(?:kf|ko|k|K)(\d+)[^{}]*?\}([^{]*)")
+_ASS_K_RE = re.compile(
+    r"\{[^{}]*?\\(?:kf|ko|k|K)(\d+)[^{}]*?\}"
+    r"((?:[^{]|\{(?![^{}]*?\\(?:kf|ko|k|K)\d)[^{}]*\})*)"
+)
 _ASS_ANY_TAG_RE = re.compile(r"\{[^{}]*\}")
 _KRC_KEY = (64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105)
 _CREDIT_RE = re.compile(
@@ -147,11 +151,21 @@ def lddc_status(lddc_dir: str = "", force: bool = False) -> dict[str, Any]:
     return dict(res)
 
 
+def _fmt_ms_parts(ms: int) -> tuple[int, int, int]:
+    cs = int(round(max(0, int(ms)) / 10.0))
+    mins, rem = divmod(cs, 6000)
+    secs, frac = divmod(rem, 100)
+    return mins, secs, frac
+
+
 def _fmt_lrc_ts(ms: int) -> str:
-    ms = max(0, int(ms))
-    mins = ms // 60000
-    secs = (ms % 60000) / 1000.0
-    return f"[{mins:02d}:{secs:05.2f}]"
+    mins, secs, frac = _fmt_ms_parts(ms)
+    return f"[{mins:02d}:{secs:02d}.{frac:02d}]"
+
+
+def _fmt_enh_ts(ms: int) -> str:
+    mins, secs, frac = _fmt_ms_parts(ms)
+    return f"<{mins:02d}:{secs:02d}.{frac:02d}>"
 
 
 def _lddc_source_enum(models, code: str):
@@ -371,13 +385,14 @@ def parse_enhanced_lrc_line(raw: str, next_start: int | None = None) -> dict[str
         tokens.append((l_start, prefix))
     for m in matches:
         t_ms = _parse_lrc_ms(m.group(1), m.group(2), m.group(3))
-        if m.group(4):
-            tokens.append((t_ms, m.group(4)))
+        tokens.append((t_ms, m.group(4)))
     if not tokens:
         return None
     tail_ref = next_start if next_start is not None else (l_start + 3000)
     words: list[dict[str, Any]] = []
     for idx, (t_ms, w_txt) in enumerate(tokens):
+        if not w_txt:
+            continue
         end_ms = tokens[idx + 1][0] if idx + 1 < len(tokens) else max(tail_ref, t_ms + 250)
         dur = max(10, end_ms - t_ms)
         words.append({"text": w_txt, "start": t_ms, "dur": dur})
@@ -624,7 +639,7 @@ def _lddc_fetch(item: SearchResult, lddc_dir: str, *, prefer_verbatim: bool = Tr
         raw_src = "\n".join(
             f"{_fmt_lrc_ts(int(v['start']))}"
             + "".join(
-                f"<{int(w['start']) // 60000:02d}:{(int(w['start']) % 60000) / 1000.0:05.2f}>{w['text']}"
+                f"{_fmt_enh_ts(int(w['start']))}{w['text']}"
                 for w in (v.get("words") or [])
             )
             for v in vlines
@@ -695,7 +710,8 @@ def _fetch_lrclib(item: SearchResult) -> LyricPayload:
     plain = str(item.extra.get("plain") or "").strip()
     if not synced and not plain and item.song_id:
         with _client() as cli:
-            resp = cli.get(f"https://lrclib.net/api/get/{item.song_id}")
+            sid = urllib.parse.quote(str(item.song_id), safe="")
+            resp = cli.get(f"https://lrclib.net/api/get/{sid}")
             resp.raise_for_status()
             row = resp.json()
         synced = str(row.get("syncedLyrics") or "").strip()

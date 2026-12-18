@@ -391,6 +391,10 @@ class StyleManagerDialog(dialogs.MiuixDialog):
         if isinstance(self.project, dict):
             mapping = self.project.setdefault("page_style_groups", {})
             mapping[page_name] = group_name
+            try:
+                projects.save(self.project)
+            except OSError as exc:
+                dialogs.show_warning(self, "样式管理器", f"保存工程失败：{exc}")
         self.bindings_changed = True
         self._refresh_project_table()
         self.status.setText(f"已将「{page_name}」绑定到「{group_name}」")
@@ -406,6 +410,10 @@ class StyleManagerDialog(dialogs.MiuixDialog):
         page_name = str(info.get("page_name") or "").strip()
         if isinstance(self.project, dict) and isinstance(self.project.get("page_style_groups"), dict):
             self.project["page_style_groups"].pop(page_name, None)
+            try:
+                projects.save(self.project)
+            except OSError as exc:
+                dialogs.show_warning(self, "样式管理器", f"保存工程失败：{exc}")
         self.bindings_changed = True
         self._refresh_project_table()
         self.status.setText(f"已解除「{page_name}」的样式组绑定")
@@ -441,6 +449,31 @@ class StyleManagerDialog(dialogs.MiuixDialog):
             else:
                 self.doc.styles.append(assfile.Style(vals))
             style_lib.add_or_replace(vals)
+        group_name = str(grp.get("group_name") or "").strip()
+        if group_name:
+            no_trans_names = [
+                v["Name"] for v in created if v["Name"].endswith("无翻译")
+            ]
+            main_names = [
+                v["Name"] for v in created
+                if not v["Name"].endswith("翻译") and not v["Name"].endswith("无翻译")
+            ]
+            if main_names:
+                data = app_settings.load()
+                groups_map = app_settings.load_style_groups(data)
+                prev_grp = groups_map.get(group_name) or {}
+                groups_map[group_name] = app_settings.normalize_style_group({
+                    **prev_grp,
+                    "mode": "dual" if len(main_names) >= 2 else "single",
+                    "styles": main_names,
+                    "no_trans_styles": no_trans_names,
+                    "trans_styles": [
+                        app_settings.derive_translation_style(s) for s in main_names
+                    ],
+                })
+                data["style_groups"] = groups_map
+                app_settings.save(data)
+                self.bindings_changed = True
         self._mark_script_changed()
         self._refresh_project_table()
         self.status.setText(f"已更新样式组「{grp.get('group_name')}」")

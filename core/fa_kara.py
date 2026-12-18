@@ -11,6 +11,8 @@ FA-Kara: https://github.com/moriwx/FA-Kara，MIT License
 """
 from __future__ import annotations
 
+import codecs
+import copy
 import json
 import os
 import queue
@@ -79,6 +81,20 @@ def detect_dir(explicit: str | Path | None = None) -> Path | None:
     return None
 
 
+def _decode_cmd_out(raw: bytes) -> str:
+    encs = ["utf-8"]
+    if os.name == "nt":
+        encs.extend(["mbcs", "gb18030"])
+    else:
+        encs.append("gb18030")
+    for enc in encs:
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", "replace")
+
+
 def _python_candidates(explicit: str | Path | None = None) -> list[Path]:
     out: list[Path] = []
 
@@ -99,7 +115,7 @@ def _python_candidates(explicit: str | Path | None = None) -> list[Path]:
             ["py", "-0p"], capture_output=True, timeout=8,
             creationflags=CREATE_NO_WINDOW)
         if proc.returncode == 0:
-            text = proc.stdout.decode("utf-8", "replace")
+            text = _decode_cmd_out(proc.stdout or b"")
             for match in re.finditer(r"([A-Za-z]:\\[^\r\n]*?python\.exe)",
                                      text, re.IGNORECASE):
                 add(match.group(1))
@@ -110,7 +126,7 @@ def _python_candidates(explicit: str | Path | None = None) -> list[Path]:
             ["where", "python"], capture_output=True, timeout=8,
             creationflags=CREATE_NO_WINDOW)
         if proc.returncode == 0:
-            for line in proc.stdout.decode("utf-8", "replace").splitlines():
+            for line in _decode_cmd_out(proc.stdout or b"").splitlines():
                 add(line.strip())
     except (OSError, subprocess.SubprocessError):
         pass
@@ -248,6 +264,8 @@ def runtime_info(directory: Path | None = None,
         info["model_ready"] = True
     if not directory:
         info["error"] = "找不到内置 FA-Kara 代码目录：tools\\fa_kara"
+    elif not _valid_dir(directory):
+        info["error"] = f"FA-Kara 代码目录不完整：{directory}"
     elif not python:
         info["error"] = ("未找到可用的 Python：FA-Kara 需要外部 Python 环境，"
                          "点「选择 Python」指到 python.exe")
@@ -291,18 +309,25 @@ def _has_unannotated_kanji(lines: list[dict]) -> bool:
 
 # ---------------------------------------------------------------- 运行
 def _pump(stream, sink: queue.Queue) -> None:
+    buf = ""
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
     try:
         while True:
             chunk = stream.read(256)
             if not chunk:
                 break
-            for part in re.split(r"[\r\n]",
-                                 chunk.decode("utf-8", "replace")):
+            buf += decoder.decode(chunk)
+            parts = re.split(r"[\r\n]", buf)
+            buf = parts.pop()
+            for part in parts:
                 if part.strip():
                     sink.put(part)
     except (OSError, ValueError):
         pass
     finally:
+        buf += decoder.decode(b"", final=True)
+        if buf.strip():
+            sink.put(buf)
         sink.put(None)
 
 
@@ -329,6 +354,29 @@ def _run_runner(info: dict, workdir: Path, feed: Path, audio: Path,
         "PYTHONDONTWRITEBYTECODE": "1",
     })
     settings.apply_gpu_env(env)
+    model_str = str(info.get("model") or "").strip()
+    if model_str:
+        mp = Path(model_str)
+        if mp.is_file():
+            env["KARA_FA_MODEL"] = str(mp)
+            if (mp.parent.name == "checkpoints"
+                    and mp.parent.parent.name == "hub"):
+                env["TORCH_HOME"] = str(mp.parents[2])
+            else:
+                torch_dir = home / "torch"
+                ckpt_dir = torch_dir / "hub" / "checkpoints"
+                ckpt_dir.mkdir(parents=True, exist_ok=True)
+                ckpt = ckpt_dir / "model.pt"
+                if not ckpt.exists():
+                    try:
+                        os.link(mp, ckpt)
+                    except OSError:
+                        try:
+                            os.symlink(mp, ckpt)
+                        except OSError:
+                            pass
+                if ckpt.exists():
+                    env["TORCH_HOME"] = str(torch_dir)
     cmd = [str(python), "-u", str(fa_dir / "fa_kara_runner.py"),
            "--fa-dir", str(fa_dir), "--audio", str(audio),
            "--text", str(feed), "--out", str(result_path),
@@ -423,6 +471,8 @@ def _mk_units(items: list[dict], our_units: list[dict] | None = None) -> list[di
                          "end_ms": end} for k in range(count)]
             cursor[0] += count
             return rows
+        if cursor[0] < len(ours):
+            cursor[0] += 1
         return [{"reading": reading, "start_ms": start, "end_ms": end}]
 
     cursor = [0]
@@ -578,10 +628,15 @@ def align_project(project: dict, workdir: Path, info: dict, progress, log,
     lines = [line for line in all_lines if int(line["page"]) in runnable_ids]
     mode = ("lrc" if any(int(p["anchors"]) > 0 for p in runnable)
             else "plain")
-    anchors = mili._fill_starts(lines) if mode == "lrc" else 0  # noqa: SLF001
     if mode == "lrc":
+        by_page: dict[int, list[dict]] = {}
+        for line in lines:
+            by_page.setdefault(int(line["page"]), []).append(line)
+        anchors = sum(mili._fill_starts(pl) for pl in by_page.values())  # noqa: SLF001
         lines.sort(key=lambda line: (int(line.get("start") or 0),
                                      int(line["page"])))
+    else:
+        anchors = 0
     if skipped:
         log(f"跳过无锚点歌词页：{'、'.join(skipped)}")
     log(f"FA-Kara · 歌词 {len(lines)} 行 · {len(runnable)} 页 · "
@@ -616,7 +671,7 @@ def align_project(project: dict, workdir: Path, info: dict, progress, log,
             if name in skipped:
                 old = old_pages.get(name)
                 if old and old.get("lines"):
-                    artifact["pages"][idx] = old
+                    artifact["pages"][idx] = copy.deepcopy(old)
     meta.update({
         "mode": mode, "anchors": anchors,
         "runtime": str(runtime.get("path") or ""),

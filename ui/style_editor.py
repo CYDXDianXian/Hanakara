@@ -247,6 +247,7 @@ class StyleEditorDialog(dialogs.MiuixDialog):
         self._build(preview_text)
         self._load_values(values)
         self._updating = False
+        self._values = self.values()
         self._update_preview()
 
     def _build(self, preview_text: str) -> None:
@@ -427,7 +428,7 @@ class StyleEditorDialog(dialogs.MiuixDialog):
         self.underline.setChecked(StylePreview._ass_bool(values.get("Underline")))
         self.strike.setChecked(StylePreview._ass_bool(values.get("StrikeOut")))
         for key, swatch in self.colors.items():
-            swatch._ass = values.get(key) or "&H00FFFFFF&"
+            swatch._ass = values.get(key) or swatch.ass()
             swatch._sync()
         self._set_float(self.outline_spin, values.get("Outline"), 2)
         self._set_float(self.shadow_spin, values.get("Shadow"), 2)
@@ -540,10 +541,10 @@ class StyleEditorDialog(dialogs.MiuixDialog):
         if "," in name or "\n" in name or "\r" in name:
             dialogs.show_warning(self, "样式编辑器", "样式名称不能包含英文逗号或换行符")
             return False
-        self._values = values
         if self._on_apply is not None:
             if self._on_apply(dict(values)) is False:
                 return False
+        self._values = values
         return True
 
     def _confirm(self) -> None:
