@@ -217,7 +217,7 @@ class TimingPage(QWidget):
         self.page_tabs: Segmented | None = None
         self.status_label = QLabel("未开始")
         self.status_label.setStyleSheet(f"color:{C['sub']}; font-size:11px;")
-        self.btn_back_auto = button("返回自动打轴", "Secondary")
+        self.btn_back_auto = button("返回自动打轴", "Primary")
         self.btn_back_auto.setFixedHeight(34)
         self.btn_back_auto.hide()
         self.btn_back_auto.clicked.connect(self._on_return_auto)
@@ -950,9 +950,32 @@ class TimingPage(QWidget):
                     out.setdefault(f"{self.page_index}:{i}", start)
         return out
 
+    def _manual_edits_pending(self) -> bool:
+        """从 ③ 进入行模式后，是否真的动过时轴（不是“只来看一眼”）。"""
+        if any(self._undo.values()):
+            return True
+        line = self.current_line()
+        if not line:
+            return False
+        try:
+            start = parse_time(self.start_edit.text())
+            end = parse_time(self.end_edit.text())
+        except ValueError:
+            return True
+        if end <= start:
+            end = start + 100
+        try:
+            saved = (int(line.get("start", 0)), int(line.get("end", 0)))
+        except (TypeError, ValueError):
+            saved = (0, 0)
+        if (start, end) != saved:
+            return True
+        return bool(self.draft_units and self.draft_units != (line.get("units") or []))
+
     def _on_return_auto(self) -> None:
         self._flush_pending_text_edit()
-        self._commit(manual=True)
+        if self._manual_edits_pending():
+            self._commit(manual=True)
         self.btn_back_auto.hide()
         self.returnToAutoRequested.emit()
 

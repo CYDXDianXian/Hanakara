@@ -132,6 +132,7 @@ class AutoAlignPage(QWidget):
     finished = Signal(dict)
     issueActivated = Signal(int, int, int)
     manualRequested = Signal(int, int)
+    restoreAlignRequested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -266,7 +267,7 @@ class AutoAlignPage(QWidget):
         self.btn_import_vocals.setToolTip(
             "导入现成的人声分轨，支持 wav / flac / mp3 / m4a…，不用再剥离")
         self.btn_import_vocals.clicked.connect(self._import_vocals)
-        self.btn_manual = button("手动补时轴", "Secondary")
+        self.btn_manual = button("手动补时轴", "Primary")
         self.btn_manual.setEnabled(False)
         self.btn_manual.clicked.connect(self._manual_timing)
         self.btn_use_verbatim = button("直接采用逐字时轴", "Secondary")
@@ -377,7 +378,11 @@ class AutoAlignPage(QWidget):
         self.btn_skip = button("跳过，手动打轴", "Ghost")
         self.btn_next = button("下一步：编辑时轴", "Primary")
         self.btn_next.setEnabled(False)
+        self.btn_restore_align = button("恢复上一版时轴", "Secondary")
+        self.btn_restore_align.setToolTip("恢复重新自动打轴前的时轴")
+        self.btn_restore_align.hide()
         btns.addWidget(self.btn_skip)
+        btns.addWidget(self.btn_restore_align)
         btns.addStretch(1)
         btns.addWidget(self.btn_next)
         card.v.addStretch(1)
@@ -1151,6 +1156,10 @@ class AutoAlignPage(QWidget):
                 and not self._separating)
         if hasattr(self, "btn_manual"):
             self._update_page_hint()
+        if hasattr(self, "btn_restore_align"):
+            has_backup = bool((self.project or {}).get("align_backup"))
+            self.btn_restore_align.setVisible(has_backup)
+            self.btn_restore_align.setEnabled(has_backup and not busy)
 
     def _import_vocals(self) -> None:
         """导入现成的人声分轨：转成 vocals.flac，后续直接对齐。"""
@@ -1309,11 +1318,13 @@ class AutoAlignPage(QWidget):
             self.notified.emit("人声分轨不完整，请重新剥离或导入人声")
             return
         if (self.project.get("stages", {}).get("align", {}).get("status") == "done"):
+            msg = ("④ 编辑时轴已有校对过的结果。\n"
+                   "重新自动打轴会生成新草稿替换当前时轴。")
+            if self.project.get("manual_anchors"):
+                msg += "\n你手动补时轴保存的时间会作为 LRC 软锚点继续参与对齐。"
+            msg += "\n当前时轴会先备份，可在结果卡「恢复上一版时轴」找回。\n继续吗？"
             if not dialogs.ask_confirm(
-                    self, "重新自动打轴",
-                    "④ 编辑时轴已经有校对过的结果。\n"
-                    "重新自动打轴会用新草稿覆盖它，继续吗？",
-                    ok_text="继续打轴"):
+                    self, "重新自动打轴", msg, ok_text="继续打轴"):
                 return
         self._show_log_view()
         self.log_view.clear()
@@ -1432,6 +1443,10 @@ class AutoAlignPage(QWidget):
         self.issue_view.set_furigana_offset(
             int(settings.load_template_defaults().get("furigana_offset", 18)))
 
+    def _request_restore_align(self) -> None:
+        self.restoreAlignRequested.emit()
+
     def _wire_nav(self) -> None:
         self.btn_next.clicked.connect(self.next_clicked)
         self.btn_skip.clicked.connect(self.skip_clicked)
+        self.btn_restore_align.clicked.connect(self._request_restore_align)

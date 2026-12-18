@@ -501,6 +501,7 @@ class MainWindow(QWidget):
         self.auto_page.finished.connect(self._on_auto_done)
         self.auto_page.issueActivated.connect(self._on_auto_issue)
         self.auto_page.manualRequested.connect(self._on_auto_manual)
+        self.auto_page.restoreAlignRequested.connect(self._on_align_restore_backup)
         self.align_page.returnToAutoRequested.connect(
             self._on_align_return_auto)
 
@@ -907,6 +908,12 @@ class MainWindow(QWidget):
         now = time.time()
         p["artifacts"]["autoalign"] = meta
         if artifact:
+            old_align = p["artifacts"].get("align")
+            if old_align:
+                p["align_backup"] = {
+                    "artifact": copy.deepcopy(old_align),
+                    "stage": copy.deepcopy(p["stages"].get("align") or {}),
+                }
             p["artifacts"]["align"] = artifact
         old = p["stages"].get("autoalign") or {}
         p["stages"]["autoalign"] = {"status": "done", "rev": int(old.get("rev", 0)) + 1,
@@ -917,6 +924,7 @@ class MainWindow(QWidget):
         projects.save(p)
         self._capture_undo_point("自动打轴", "autoalign")
         self._refresh()
+        self.auto_page._refresh_run_state()
         self._toast(f"自动打轴完成：{meta.get('lines', 0)} 行 / {meta.get('units', 0)} 音")
 
     def _on_auto_next(self) -> None:
@@ -953,6 +961,33 @@ class MainWindow(QWidget):
         self.align_page.show_return_to_auto(False)
         self._note("行时间已保存为 LRC 软锚点，回到自动打轴")
         self.show_step("autoalign")
+
+    def _on_align_restore_backup(self) -> None:
+        if not self.project:
+            return
+        p = self.project
+        backup = p.get("align_backup") or {}
+        artifact = backup.get("artifact")
+        if not artifact:
+            return
+        if not dialogs.ask_confirm(
+                self, "恢复上一版时轴",
+                "恢复自动打轴前的时轴？\n当前自动打轴生成的草稿会被替换。",
+                ok_text="恢复时轴"):
+            return
+        p.setdefault("artifacts", {})["align"] = copy.deepcopy(artifact)
+        stage = backup.get("stage") or {}
+        if isinstance(stage, dict) and stage:
+            p.setdefault("stages", {})["align"] = copy.deepcopy(stage)
+        p.pop("align_backup", None)
+        pipeline.mark_stale(p, "align")
+        projects.save(p)
+        self._capture_undo_point("恢复上一版时轴", "align")
+        self.show_step("align")
+        self._refresh()
+        self.auto_page._refresh_run_state()
+        self._note("已恢复自动打轴前的时轴")
+        self._toast("已恢复自动打轴前的时轴")
 
     def _on_align_autosave(self, payload: dict) -> None:
         p = self.project
@@ -1104,6 +1139,7 @@ class MainWindow(QWidget):
         p["lyrics"]["raw"] = ""
         p["stages"] = pipeline.new_project()["stages"]
         p["artifacts"] = {}
+        p.pop("align_backup", None)
         projects.save(p)
         self.edit_page.set_pages([{"name": "主词", "original": "",
                                    "translation": "", "combined": ""}])
@@ -1125,6 +1161,7 @@ class MainWindow(QWidget):
             for k in (
                 "lyrics", "artifacts", "stages", "page_style_groups",
                 "translation", "template_extras", "manual_anchors",
+                "align_backup",
             )
             if k in project
         }
@@ -1163,6 +1200,7 @@ class MainWindow(QWidget):
             for k in (
                 "lyrics", "artifacts", "stages", "page_style_groups",
                 "translation", "template_extras", "manual_anchors",
+                "align_backup",
             ):
                 if k in snap:
                     self.project[k] = copy.deepcopy(snap[k])
@@ -1199,15 +1237,11 @@ class MainWindow(QWidget):
         if stage == "reading" and self.reading_page.result_view.isVisible():
             return self.reading_page.result_view
         if stage == "align":
-            return self.align_page.k_edit
+            return self.align_page.line_edit
         return None
 
     def _edit_undo(self) -> None:
         if not self.project:
-            return
-        stage = self._current_stage_key()
-        if stage == "align" and getattr(self.align_page, "_undo_stack", None):
-            self.align_page._undo()
             return
         ed = self._active_text_editor()
         if ed is not None and ed.hasFocus() and (
@@ -1226,10 +1260,6 @@ class MainWindow(QWidget):
 
     def _edit_redo(self) -> None:
         if not self.project:
-            return
-        stage = self._current_stage_key()
-        if stage == "align" and getattr(self.align_page, "_redo_stack", None):
-            self.align_page._redo()
             return
         ed = self._active_text_editor()
         if ed is not None and ed.hasFocus() and (

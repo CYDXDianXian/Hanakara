@@ -1019,7 +1019,7 @@ class StyleAndColorUITests(unittest.TestCase):
     def test_main_window_edit_menu_find_replace_and_global_undo_redo(self) -> None:
         from PySide6.QtWidgets import QPlainTextEdit
         from ui.main_window import _FindReplaceDialog, MainWindow
-        from core import projects, settings
+        from core import alignment, projects, settings
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1056,7 +1056,136 @@ class StyleAndColorUITests(unittest.TestCase):
                 win._edit_redo()
                 self.assertEqual(win._current_stage_key(), "edit")
                 self.assertEqual(win.edit_page.text(), "line1")
+                # 回归：④ 页「编辑」菜单曾引用不存在的 k_edit，点按钮即崩溃。
+                win.edit_page.set_text("[00:01.00]あ\n[00:03.00]い")
+                win._commit_text()
+                win.show_step("align")
+                win.show()
+                win.align_page._apply_pending_refresh()
+                QApplication.processEvents()
+                self.assertIs(win._active_text_editor(), win.align_page.line_edit)
+
+                class _FakeMenu:
+                    def __init__(self, *args, **kwargs):
+                        pass
+
+                    def setStyleSheet(self, *args, **kwargs):
+                        pass
+
+                    def addAction(self, *args, **kwargs):
+                        return mock.Mock()
+
+                    def addSeparator(self):
+                        pass
+
+                    def exec(self, *args, **kwargs):
+                        return None
+
+                with mock.patch("ui.main_window.QMenu", _FakeMenu):
+                    win._open_edit_menu()
+
+                # ④ 页菜单的撤销/重做走工程级快照栈，恢复时轴内容并留在当前阶段。
+                ed = win.align_page.line_edit
+                original = ed.toPlainText()
+                original_text = win.align_page.current_line().get("text")
+                ed.setPlainText("あ|12/い|12")
+                win.align_page._commit_full_text()
+                self.assertEqual(win.align_page.current_line().get("text"), "あ|12/い|12")
+                win._edit_undo()
+                win.align_page._apply_pending_refresh()
+                QApplication.processEvents()
+                self.assertEqual(win._current_stage_key(), "align")
+                self.assertEqual(win.align_page.current_line().get("text"), original_text)
+                self.assertEqual(ed.toPlainText(), original)
+                win._edit_redo()
+                win.align_page._apply_pending_refresh()
+                QApplication.processEvents()
+                self.assertEqual(win._current_stage_key(), "align")
+                self.assertEqual(win.align_page.current_line().get("text"), "あ|12/い|12")
+                self.assertEqual(ed.toPlainText(),
+                                 alignment.line_to_karaoke_text(win.align_page.current_line()))
                 win.close()
+
+    def test_auto_align_skip_return_and_restore_backup(self) -> None:
+        import copy
+        from core import projects, settings
+        from ui import dialogs
+        from ui.main_window import MainWindow
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.object(projects, "PROJECTS", root / "projects"), \
+                    mock.patch.object(settings, "SETTINGS_PATH", root / "settings.json"), \
+                    mock.patch("ui.main_window.shutil.which", return_value=None):
+                win = MainWindow()
+                p = projects.create("SkipReturn", "Artist", {"path": ""})
+                p["lyrics"] = {
+                    "raw": "あいうえお\nかきくけこ",
+                    "language_mode": "bilingual",
+                    "pages": [{"name": "主词", "original": "あいうえお\nかきくけこ",
+                               "translation": "", "combined": ""}],
+                }
+                p["stages"]["edit"].update(status="done", rev=1)
+                projects.save(p)
+                win._open_project(p["id"])
+                win.show()
+                QApplication.processEvents()
+                win.show_step("autoalign")
+                QApplication.processEvents()
+
+                self.assertEqual(win.align_page.btn_back_auto.kind, "primary")
+                self.assertEqual(win.auto_page.btn_manual.kind, "primary")
+
+                # 跳过 → ④行模式：只看不改直接返回，不应标成 done 或写 0:0 假锚点
+                self.assertTrue(win.auto_page.btn_skip.isEnabled())
+                win.auto_page.btn_skip.click()
+                win.align_page._apply_pending_refresh()
+                QApplication.processEvents()
+                self.assertEqual(win._current_stage_key(), "align")
+                self.assertFalse(win.align_page._manual_edits_pending())
+                win.align_page._on_return_auto()
+                QApplication.processEvents()
+                self.assertEqual(win._current_stage_key(), "autoalign")
+                self.assertEqual(win.project["stages"]["align"]["status"], "pending")
+                self.assertFalse(win.project.get("manual_anchors"))
+                self.assertEqual(win.auto_page._plan.get("anchors"), 0)
+                self.assertEqual(win.auto_page._plan.get("mode"), "plain")
+
+                # 真正改了行时间：正常提交并留作 LRC 软锚点
+                win.auto_page.btn_skip.click()
+                win.align_page._apply_pending_refresh()
+                QApplication.processEvents()
+                a = win.align_page
+                a.start_edit.setText("0:00:01.00")
+                a.end_edit.setText("0:00:02.00")
+                self.assertTrue(a._manual_edits_pending())
+                a._on_return_auto()
+                QApplication.processEvents()
+                self.assertEqual(win._current_stage_key(), "autoalign")
+                self.assertEqual(win.project["stages"]["align"]["status"], "done")
+                self.assertTrue(win.project.get("manual_anchors"))
+                self.assertEqual(win.auto_page._plan.get("anchors"), 1)
+
+                # 自动打轴覆盖前先备份；结果卡可恢复上一版时轴
+                old_align = copy.deepcopy(win.project["artifacts"]["align"])
+                new_art = copy.deepcopy(old_align)
+                new_art["pages"][0]["lines"][0]["start"] = 12345
+                new_art["pages"][0]["lines"][0]["end"] = 13345
+                win._on_auto_done({"artifact": new_art, "meta": {"lines": 2, "units": 2}})
+                self.assertEqual(win.project["artifacts"]["align"], new_art)
+                self.assertEqual(win.project["align_backup"]["artifact"], old_align)
+                self.assertFalse(win.auto_page.btn_restore_align.isHidden())
+
+                with mock.patch.object(dialogs, "ask_confirm", return_value=True) as ask:
+                    win._on_align_restore_backup()
+                ask.assert_called_once()
+                self.assertEqual(win.project["artifacts"]["align"], old_align)
+                self.assertNotIn("align_backup", win.project)
+                self.assertEqual(win._current_stage_key(), "align")
+                self.assertEqual(win.project["stages"]["align"]["status"], "done")
+                self.assertTrue(win.auto_page.btn_restore_align.isHidden())
+                win.close()
+
 
     def test_shift_times_dialog_logic_history_and_undo(self) -> None:
         from core import projects, settings
